@@ -1011,15 +1011,12 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     }
     userRow.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
     val mine = TextView(this).apply {
-        setTextColor(Color.WHITE)
-        textSize = 16f
+        setTextColor(Color.rgb(36, 52, 71))
+        textSize = 15.5f
         setLineSpacing(0f, 1.18f)
-        setPadding(dp(16), dp(11), dp(16), dp(11))
+        setPadding(dp(14), dp(10), dp(14), dp(10))
         maxWidth = max(dp(160), wakeW - dp(120))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(22).toFloat()
-            setColor(Color.rgb(245, 247, 250))
-        }
+        background = floatingBubbleBg(mine = true, dp = ::dp)
     }
     wakeUserBubble = mine
     userRow.addView(mine, LinearLayout.LayoutParams(
@@ -1233,11 +1230,6 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     capsule.addView(btn, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.WRAP_CONTENT,
         LinearLayout.LayoutParams.WRAP_CONTENT))
-    capsule.addView(smallButton(this, ::dp, "×") {
-        closeWakeSheet()
-    }, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
     box.addView(capsule, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })

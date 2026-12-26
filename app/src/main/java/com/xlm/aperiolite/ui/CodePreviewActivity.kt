@@ -39,22 +39,28 @@ class CodePreviewActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
             setBackgroundColor(0xFF070B1D.toInt())
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(28, 14, 14, 14)
+            setPadding(20, 18, 20, 14)
         }
+        bar.addView(Button(this).apply {
+            text = "← 返回"
+            setOnClickListener { finish() }
+        })
         bar.addView(TextView(this).apply {
-            text = "代码预览 · $title"
+            text = "  $title"
             textSize = 16f
             setTextColor(Color.WHITE)
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         bar.addView(Button(this).apply {
-            text = "关闭"
+            text = "×"
             setOnClickListener { finish() }
         })
         root.addView(bar)

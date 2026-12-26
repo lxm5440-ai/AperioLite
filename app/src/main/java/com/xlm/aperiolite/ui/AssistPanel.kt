@@ -396,12 +396,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             gravity = Gravity.CENTER_VERTICAL
         }
         titleRow.addView(TextView(appCtx).apply {
-            text = "问当前屏幕"
+            text = "Aperio"
             textSize = 17f
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
         }, rowParams(1f))
-        titleRow.addView(chip("关闭") { closePanel() },
+        titleRow.addView(chip("×") { closePanel() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -414,9 +414,11 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         }
         sheet.addView(statusView)
 
-        // 常用动作采用两列轻量网格，避免四个按钮挤在同一行。
+        // 常用动作默认收起，保持底部手势语音面板简洁清晰。
         val actionGrid = LinearLayout(appCtx).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
         }
         val actionTop = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -505,11 +507,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         settingRow.visibility = View.GONE
         var settingsExpanded = false
         lateinit var settingsToggle: TextView
-        settingsToggle = chip("更多设置  ＋") {
+        settingsToggle = chip("快捷 · 设置  ＋") {
             settingsExpanded = !settingsExpanded
-            settingRow.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
+            val vis = if (settingsExpanded) View.VISIBLE else View.GONE
+            actionGrid.visibility = vis
+            settingRow.visibility = vis
             settingsToggle.text = if (settingsExpanded)
-                "收起设置  −" else "更多设置  ＋"
+                "收起  −" else "快捷 · 设置  ＋"
         }
         sheet.addView(settingsToggle, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -597,14 +601,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         bottomRow.addView(stopBtn, rowParams(0.6f, 8))
         sheet.addView(bottomRow)
 
-        sheet.addView(TextView(appCtx).apply {
-            text = "屏幕内容仅在勾选时附带；回复草稿需自行复制发送。"
-            textSize = 11f
-            setTextColor(0xFF8A8F98.toInt())
-            setPadding(0, dp(6), 0, 0)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
+        // Footer clutter removed for minimal gesture voice UI; privacy rule remains enforced in code.
 
         val root = FrameLayout(appCtx)
         root.addView(sheet, FrameLayout.LayoutParams(

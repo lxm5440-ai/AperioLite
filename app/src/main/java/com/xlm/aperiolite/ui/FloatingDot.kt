@@ -905,6 +905,29 @@ class FloatingDotService : Service() {
     /** 弹出/展开底部胶囊窗。expanded=false 只有倾听胶囊。 */
     internal fun showWakeSheet(expanded: Boolean) {
         if (root == null) return
+        // 发送消息来源是悬浮小窗 PANEL 时，保持在 PANEL 视图与原始尺寸/按钮布局，
+        // 避免切换到 wakeSheet 导致原有按钮/头部/入口消失。
+        if (wakeKeepPanelGeometry && FloatingPanelStateLogic.shouldStayInPanelOnSend(mode.name, wakeKeepPanelGeometry)) {
+            mode = Mode.PANEL
+            handler.removeCallbacks(idleRunnable)
+            root?.visibility = View.VISIBLE
+            val lp = params
+            val w = panelW
+            val currentH = panelH
+            val originY = clampY(wakePanelOriginY, currentH)
+            val y = if (imeBottomInset > 0)
+                clampY(min(originY, screenH - imeBottomInset - currentH - dp(12)), currentH)
+            else originY
+            moveTo(lp?.x ?: panelX(), y, w, currentH, false)
+            applyModeVisuals()
+            val wakeReply = wakeAnswer?.text?.toString().orEmpty()
+            if (wakeReply.isNotBlank()) {
+                setBody(wakeReply)
+                scrollChatToBottom()
+            }
+            if (!listening && !sending && pendingWakeTool == null) scheduleIdle()
+            return
+        }
         mode = Mode.WAKE
         wakeExpanded = expanded
         // 旋转/分屏后按当前屏宽刷新，旧maxWidth会把暂停键挤出窗
@@ -1709,7 +1732,14 @@ class FloatingDotService : Service() {
             hint = "正在响应…可打字或说话插话"
         }
         userBubble?.apply { this.text = clean; visibility = View.VISIBLE }
-        inputView?.setText(clean)
+        if (FloatingPanelStateLogic.shouldStayInPanelOnSend(mode.name, wakeKeepPanelGeometry)) {
+            if (inputView?.text?.toString()?.trim() == clean) inputView?.setText("")
+            setStatus("正在响应…")
+            setBody("正在响应…")
+            scrollChatToBottom()
+        } else {
+            inputView?.setText(clean)
+        }
         showWakeSheet(expanded = true)
         refreshWakeCapsuleBtn()
         // 旧网页模型模式已去掉：唤醒一律窗内直达/当前模型处理，
@@ -2823,10 +2853,16 @@ class FloatingDotService : Service() {
         // 上屏只说人话：直达标注内部标记不进小窗
         // （存盘仍带标注，防仿冒/历史清洗照旧认它）；
         // 生成结果的相册 URI 标记也不显示一串地址
-        wakeAnswer?.text = WakeAnswerLogic.displayText(answer)
+        val shownAnswer = WakeAnswerLogic.displayText(answer)
             .ifBlank { "办好了。" }
+        wakeAnswer?.text = shownAnswer
+        if (FloatingPanelStateLogic.shouldSyncReplyToPanel(mode.name, wakeKeepPanelGeometry)) {
+            setStatus("在线 · 陪你一起 ☁")
+            setBody(shownAnswer)
+            scrollChatToBottom()
+        }
         wakeChipsRow?.visibility = View.VISIBLE
-        if (mode == Mode.WAKE) showWakeSheet(expanded = true)
+        if (mode == Mode.WAKE || wakeKeepPanelGeometry) showWakeSheet(expanded = true)
         // 语音问的语音答（自动播报关也读），打字问的只认
         // 自动播报开关，和主聊天同一规矩；以前唤醒窗只出
         // 文字不朗读，问完像没回答。续听等念完再开麦

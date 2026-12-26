@@ -18,6 +18,7 @@ object UiInteractionGuard {
         TOP_MENU,
         SETTINGS_SHEET,
         VOICE_SETTINGS,
+        IMAGE_PREVIEW,
         EDIT_CONTENT_DIALOG,
         DELETE_CONFIRM_DIALOG,
         CLEAR_CONFIRM_DIALOG,
@@ -48,7 +49,8 @@ object UiInteractionGuard {
         OverlayKind.ATTACHMENT_MENU,
         OverlayKind.TOP_MENU,
         OverlayKind.SETTINGS_SHEET,
-        OverlayKind.VOICE_SETTINGS -> DismissPolicy(
+        OverlayKind.VOICE_SETTINGS,
+        OverlayKind.IMAGE_PREVIEW -> DismissPolicy(
             dismissOnOutsideTap = true,
             dismissOnBackPress = true,
             requireExplicitAction = false

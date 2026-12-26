@@ -1910,9 +1910,24 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Modifier.verticalScroll(rememberScrollState()).padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(if ((target == "avatar" || target == "userAvatar")) "裁剪头像" else "裁剪背景",
-                            color = Ink, fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(if ((target == "avatar" || target == "userAvatar")) "裁剪头像" else "裁剪背景",
+                                color = Ink, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f))
+                            Box(
+                                Modifier.size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFF1F5F9))
+                                    .clickable { cropTarget = null; cropBitmap = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("×", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
                         Box(
                             Modifier.fillMaxWidth()
                                 .aspectRatio(if ((target == "avatar" || target == "userAvatar")) 1f else 0.52f)

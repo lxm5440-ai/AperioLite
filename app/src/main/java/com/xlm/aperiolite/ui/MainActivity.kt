@@ -11755,21 +11755,29 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val t = thumb
+                            var showImagePreview by remember(mediaUri) { mutableStateOf(false) }
                             if (t != null) {
                                 Image(t, contentDescription = "生成的图片",
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            openGeneratedMedia(this@MainActivity, mediaUri, false)
-                                        })
+                                        .clickable { showImagePreview = true })
                             } else {
                                 Text("🖼 图片加载中…点开看",
                                     color = Accent, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.clickable { showImagePreview = true }
+                                        .padding(vertical = 4.dp))
+                            }
+                            if (showImagePreview) {
+                                ImagePreviewDialog(
+                                    uriText = mediaUri,
+                                    title = "图片预览",
+                                    onDismiss = { showImagePreview = false },
+                                    onOpenExternal = {
                                         openGeneratedMedia(this@MainActivity, mediaUri, false)
-                                    }.padding(vertical = 4.dp))
+                                    }
+                                )
                             }
                         } else {
                             Text("▶ 打开生成的视频",

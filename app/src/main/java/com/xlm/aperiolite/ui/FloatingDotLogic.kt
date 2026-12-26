@@ -393,3 +393,20 @@ object OrbActivityStateLogic {
         }
     }
 }
+
+/**
+ * Floating dot panel state retention rules (pure, unit-testable):
+ * When the user sends a message from PANEL mode, the overlay must stay in PANEL
+ * mode with its canonical size, position, header, voice/send/expand/close controls
+ * intact instead of switching to WAKE mode and hiding the panel layout.
+ */
+object FloatingPanelStateLogic {
+    fun shouldStayInPanelOnSend(originModeName: String, keepPanelGeometry: Boolean): Boolean =
+        keepPanelGeometry || originModeName == "PANEL"
+
+    fun resolvePostSendModeName(originModeName: String, keepPanelGeometry: Boolean): String =
+        if (shouldStayInPanelOnSend(originModeName, keepPanelGeometry)) "PANEL" else "WAKE"
+
+    fun shouldSyncReplyToPanel(currentModeName: String, keepPanelGeometry: Boolean): Boolean =
+        currentModeName == "PANEL" || keepPanelGeometry
+}
