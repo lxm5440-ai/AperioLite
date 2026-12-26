@@ -166,6 +166,10 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private val automationPoll = object : Runnable {
         override fun run() {
             if (automationDestroyed) return
+            // 手动接管期间完全停止轮询，避免每 500ms 空扫队列。
+            // 用户点击“交回 AP”时 startAutomationPoll() 会重新启动。
+            if (BrowserAutomation.isManualTakeover(this@BaseBrowserActivity))
+                return
             val waiting = if (!automationBusy)
                 processNextAutomation() else true
             automationIdleStreak = if (waiting) 0
@@ -185,6 +189,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         if (!automationEnabled || automationDestroyed) return
         automationHandler.removeCallbacks(automationPoll)
         automationIdleStreak = 0
+        // Activity 重建/回前台不能绕过持久化的手动接管状态。
+        if (BrowserAutomation.isManualTakeover(this)) return
         automationHandler.post(automationPoll)
     }
     // 多标签/历史（单 WebView 切标签重载，逻辑在 TabManager；
@@ -756,8 +762,10 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             automationBusy = false
             // 队列里可能已排着下一条：立刻接上，不等轮询
             // 退避周期；post 出去免同步连环认领递归
-            if (!automationDestroyed) automationHandler.post {
-                if (!automationBusy && !automationDestroyed)
+            if (!automationDestroyed &&
+                !BrowserAutomation.isManualTakeover(this)) automationHandler.post {
+                if (!automationBusy && !automationDestroyed &&
+                    !BrowserAutomation.isManualTakeover(this))
                     processNextAutomation()
             }
         }
