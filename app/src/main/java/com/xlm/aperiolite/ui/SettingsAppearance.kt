@@ -593,8 +593,7 @@ internal fun MainActivity.buildSettingsAppearance(s: MainActivity.AppState): @Co
                             ) {
                                 OrbAppearancePresets.ALL.forEach { preset ->
                                     val swatchColor = remember(preset.tintHex) {
-                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }
-                                            .getOrDefault(Accent)
+                                        Color(android.graphics.Color.parseColor(preset.tintHex))
                                     }
                                     val active = !dotUseAppTheme && dotTint == "custom" &&
                                         dotCustomColor.equals(preset.tintHex, ignoreCase = true)
