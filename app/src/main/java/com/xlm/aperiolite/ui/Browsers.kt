@@ -344,7 +344,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                     takeoverBtn?.text = if (enabled) "交回 AP" else "手动接管"
                     toast(if (enabled)
                         "已暂停自动操作。当前正在执行的单步可能完成，之后不会继续派发。" 
-                    else "已交回 AP。AP 将读取当前网页状态后继续。")
+                    else "已交回 AP。下一次任务会先读取当前网页状态，再决定下一步。")
                     if (!enabled) startAutomationPoll()
                 } else toast("接管状态保存失败，请重试")
             }.also { bar.addView(it) }
