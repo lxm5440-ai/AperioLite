@@ -998,6 +998,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotTint by remember {
                             mutableStateOf(store.dotTint)
                         }
+                        var dotCustomColor by remember {
+                            mutableStateOf(store.dotCustomColor)
+                        }
                         var dotSize by remember {
                             mutableFloatStateOf(store.dotSize.toFloat())
                         }
@@ -1007,6 +1010,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotStyle by remember {
                             mutableStateOf(store.dotStyle)
                         }
+                        var dotGlow by remember { mutableFloatStateOf(store.dotGlow) }
+                        var dotMotion by remember { mutableFloatStateOf(store.dotMotion) }
+                        var dotCoreScale by remember { mutableFloatStateOf(store.dotCoreScale) }
                         SectionCard("悬浮光点", "可选形态，并自定义颜色、尺寸与透明度") {
                             Text("光点形态", color = SubInk, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1057,11 +1063,15 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             }
                             if (!dotUseAppTheme) {
                                 Text("光点独立颜色", color = SubInk, fontSize = 13.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())) {
                                     listOf("sky" to "蓝", "violet" to "紫",
                                         "mint" to "绿", "rose" to "粉",
-                                        "amber" to "金").forEach { (id, label) ->
-                                        Box(Modifier.weight(1f)
+                                        "amber" to "金", "ice" to "冰",
+                                        "indigo" to "靛", "coral" to "珊瑚",
+                                        "lime" to "青柠", "white" to "银白").forEach { (id, label) ->
+                                        Box(Modifier.width(48.dp)
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (dotTint == id) Accent
                                                 else Color.White.copy(alpha = 0.85f))
@@ -1078,6 +1088,33 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     }
                                 }
                             }
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("自定义 HEX 颜色", color = SubInk, fontSize = 12.sp)
+                                    BasicTextField(value = dotCustomColor,
+                                        onValueChange = { dotCustomColor = it.take(9) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                                        cursorBrush = SolidColor(Accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp))
+                                }
+                                OutlinedButton(onClick = {
+                                    if (dotCustomColor.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))) {
+                                        store.dotCustomColor = dotCustomColor
+                                        dotTint = "custom"
+                                        dotUseAppTheme = false
+                                        store.dotTint = "custom"
+                                        store.dotUseAppTheme = false
+                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                        notice = "已应用自定义光点颜色"
+                                    } else {
+                                        notice = "颜色格式应为 #RRGGBB"
+                                    }
+                                }) { Text("应用", color = Ink) }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("大小", color = Ink, fontSize = 14.sp,
                                     modifier = Modifier.width(42.dp))
@@ -1086,7 +1123,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     store.dotSize = it.roundToInt()
                                     FloatingDotService.refreshAppearance(
                                         this@settingsContent)
-                                }, valueRange = 52f..84f,
+                                }, valueRange = 40f..112f,
                                     modifier = Modifier.weight(1f))
                                 Text(dotSize.roundToInt().toString() + "dp",
                                     color = SubInk, fontSize = 12.sp,
@@ -1108,12 +1145,42 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     modifier = Modifier.width(42.dp),
                                     textAlign = TextAlign.End)
                             }
+                            Text("高级光效", color = SubInk, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            listOf(
+                                Triple("光晕强度", dotGlow, 0f..1f),
+                                Triple("动画速度", dotMotion, 0f..2f),
+                                Triple("核心大小", dotCoreScale, 0.65f..1.35f)
+                            ).forEach { (label, value, range) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(label, color = Ink, fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f))
+                                        Text((value * 100).roundToInt().toString() + "%",
+                                            color = SubInk, fontSize = 12.sp)
+                                    }
+                                    Slider(value = value, onValueChange = { next ->
+                                        when (label) {
+                                            "光晕强度" -> { dotGlow = next; store.dotGlow = next }
+                                            "动画速度" -> { dotMotion = next; store.dotMotion = next }
+                                            else -> { dotCoreScale = next; store.dotCoreScale = next }
+                                        }
+                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                    }, valueRange = range)
+                                }
+                            }
                             OutlinedButton(onClick = {
                                 dotUseAppTheme = true
                                 dotTint = "sky"
                                 dotSize = 68f
                                 dotOpacity = 0.94f
                                 dotStyle = "halo"
+                                dotGlow = 0.72f
+                                dotMotion = 1f
+                                dotCoreScale = 1f
+                                store.dotGlow = 0.72f
+                                store.dotMotion = 1f
+                                store.dotCoreScale = 1f
                                 store.dotUseAppTheme = true
                                 store.dotTint = "sky"
                                 store.dotSize = 68

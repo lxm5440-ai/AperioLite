@@ -64,6 +64,13 @@ class ExternalConnectorHub(
     companion object {
         private const val EXPIRING_SOON_WINDOW_MS = 24L * 60 * 60 * 1000L
 
+        private const val MAX_PENDING_OAUTH_SESSIONS = 64
+
+        internal fun isOAuthSessionExpired(
+            createdAtMs: Long, ttlMs: Long, nowMs: Long
+        ): Boolean = ttlMs <= 0L || nowMs < createdAtMs ||
+            (nowMs - createdAtMs) >= ttlMs
+
         /** 校验外部请求 URL：强制 HTTPS，并阻断指向环回/内网/链路本地地址的 SSRF 风险（显式 allowLocal除外）。 */
         fun validateOutboundUrl(rawUrl: String, allowLocal: Boolean = false): Result<URI> {
             val uri = runCatching { URI(rawUrl.trim()) }
@@ -162,6 +169,15 @@ class ExternalConnectorHub(
 
     /** 发起 OAuth 2.0 PKCE 授权会话（生成加密随机 state 与 S256 challenge）。 */
     fun startOAuthSession(connector: ConnectorType): PendingOAuthSession {
+        val now = clockMs()
+        // Abandoned login attempts must not accumulate indefinitely in memory.
+        pendingOAuth.values.filter {
+            isOAuthSessionExpired(it.createdAtMs, it.ttlMs, now)
+        }.forEach { pendingOAuth.remove(it.state, it) }
+        while (pendingOAuth.size >= MAX_PENDING_OAUTH_SESSIONS) {
+            val oldest = pendingOAuth.values.minByOrNull { it.createdAtMs } ?: break
+            pendingOAuth.remove(oldest.state, oldest)
+        }
         val rng = SecureRandom()
         val stateBytes = ByteArray(16).also { rng.nextBytes(it) }
         val verifierBytes = ByteArray(32).also { rng.nextBytes(it) }
@@ -171,7 +187,7 @@ class ExternalConnectorHub(
         val challenge = encoder.encodeToString(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII))
         )
-        val session = PendingOAuthSession(state, verifier, challenge, connector, clockMs())
+        val session = PendingOAuthSession(state, verifier, challenge, connector, now)
         pendingOAuth[state] = session
         return session
     }
@@ -180,7 +196,7 @@ class ExternalConnectorHub(
     fun consumeOAuthState(state: String): Result<PendingOAuthSession> {
         val session = pendingOAuth.remove(state)
             ?: return Result.failure(SecurityException("OAuth state 无效或已被使用"))
-        if ((clockMs() - session.createdAtMs) > session.ttlMs) {
+        if (isOAuthSessionExpired(session.createdAtMs, session.ttlMs, clockMs())) {
             return Result.failure(SecurityException("OAuth 授权会话已过期，请重新发起"))
         }
         return Result.success(session)

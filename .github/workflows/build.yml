@@ -7,6 +7,14 @@ on:
       - 'app/src/main/**'
       - 'app/src/test/**'
       - 'app/src/androidTest/**'
+      - 'app/build.gradle.kts'
+      - '.github/workflows/build.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/src/main/**'
+      - 'app/src/test/**'
+      - 'app/src/androidTest/**'
       - 'app/src/main/java/com/xlm/aperiolite/ui/FloatingDot.kt'
       - 'app/src/main/java/com/xlm/aperiolite/core/ModelShortlist.kt'
       - 'app/src/test/java/com/xlm/aperiolite/CapabilityHubTest.kt'

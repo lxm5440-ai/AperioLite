@@ -37,6 +37,10 @@ class Part3ConnectorsSecurityNotificationTest {
         assertTrue(session.codeChallengeS256.isNotBlank())
         assertTrue(hub.consumeOAuthState(session.state).isSuccess)
         assertTrue(hub.consumeOAuthState(session.state).isFailure)
+        assertFalse(ExternalConnectorHub.isOAuthSessionExpired(now, 10_000L, now + 9_999L))
+        assertTrue(ExternalConnectorHub.isOAuthSessionExpired(now, 10_000L, now + 10_000L))
+        assertTrue(ExternalConnectorHub.isOAuthSessionExpired(now, 10_000L, now - 1L))
+        assertTrue(ExternalConnectorHub.isOAuthSessionExpired(now, 0L, now))
 
         // HTTPS + SSRF 拦截
         assertTrue(ExternalConnectorHub.validateOutboundUrl("https://api.github.com/user").isSuccess)

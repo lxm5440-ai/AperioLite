@@ -1,8 +1,6 @@
 package com.xlm.aperiolite.ui
-
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ServiceGuard
-
 import com.xlm.aperiolite.core.AppExecutors
 import android.Manifest
 import android.animation.ValueAnimator
@@ -118,16 +116,13 @@ import com.xlm.aperiolite.voice.SpokenTape
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-
 // 顶层缓存正则与六个纯逻辑对象已拆到同包 FloatingDotLogic.kt。
-
 /**
  * 流光玻璃悬浮光点：贴边半隐藏→完整光点→小窗；可收回边缘、
  * 拖入底部取消区隐藏，也可拖到屏幕中间进入圈选翻译/搜索。
  */
 class FloatingDotService : Service() {
     internal enum class Mode { EDGE, DOT, PANEL, WAKE, CALL }
-
     internal val handler = Handler(Looper.getMainLooper())
     internal var wm: WindowManager? = null
     internal var root: FrameLayout? = null
@@ -225,16 +220,13 @@ class FloatingDotService : Service() {
             },
             handler = { onBargeIn() })
     }
-
     internal fun releaseBarge() {
         CallBargeIn.release(this, bargeToken)
     }
-
     /** 打字聚焦持有待命让开（令牌，不靠 15 秒租约）：
      *  聚焦不打字租约到期待命回来录音=麦克风一直占用。 */
     internal fun holdMicForTyping() =
         WakeService.holdStandbyForSession(micHoldToken)
-
     /** 失焦且会话真闲着才放持有；忙时归会话结束路放。 */
     internal fun releaseMicForTyping() {
         if (!listening && !sending && !wakeContinuous &&
@@ -242,7 +234,6 @@ class FloatingDotService : Service() {
             wakeSpeaker?.isSpeaking() != true)
             WakeService.releaseStandbyForSession(micHoldToken, this)
     }
-
     /**
      * 会话真结束统一收口：释放插话监听、撤麦克风前台服务、
      * 销毁预建识别器、放待命回来（马上能再喊）。以前各结束
@@ -257,7 +248,6 @@ class FloatingDotService : Service() {
         destroyPreparedRecognizer()
         WakeService.releaseStandbyForSession(micHoldToken, this)
     }
-
     /**
      * 生成/朗读中用户插话：停播+停生成（代次作废在飞请求），
      * 立刻转听把插话录下来当新一句，不用等念完、不用点暂停。
@@ -293,7 +283,6 @@ class FloatingDotService : Service() {
             micSettleMs = 200L)
         scheduleFollowUpSilenceCheck(wakeGen) // 认新代次
     }
-
     /** 销毁预建未听的识别器：会话结束真释放，不留绑定占麦。 */
     private fun destroyPreparedRecognizer() {
         if (listening) return
@@ -382,7 +371,6 @@ class FloatingDotService : Service() {
     internal var callSheet: LinearLayout? = null
     private var callStatusView: TextView? = null
     private var callScreenBtn: TextView? = null
-
     // 光点外观状态由 FloatingDotAppearance.kt 统一计算。
     internal var dotBaseSize = 68
     internal var dotTintColor = Color.rgb(64, 160, 255)
@@ -396,7 +384,6 @@ class FloatingDotService : Service() {
         max(dp(36), screenH - h - dp(12) - imeBottomInset)
     private val callW get() = min(dp(316), screenW - dp(16))
     private val callH get() = textDp(58)
-
     internal val idleRunnable = object : Runnable {
         override fun run() {
             if (mode == Mode.CALL) return // 通话胶囊不自动收，挂断才走
@@ -482,9 +469,7 @@ class FloatingDotService : Service() {
             handler.postDelayed(this, 500)
         }
     }
-
     override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onStartCommand(intent: Intent?, flags: Int,
                                 startId: Int): Int =
         ServiceGuard.guard("FloatingDot", START_NOT_STICKY) {
@@ -696,8 +681,11 @@ class FloatingDotService : Service() {
                         if (!destroyed && (mode == Mode.PANEL || mode == Mode.WAKE)) {
                             val lp = params
                             if (mode == Mode.PANEL) {
-                                val w = lp?.width ?: panelW
-                                val h = lp?.height ?: panelH
+                                // The IME can temporarily shrink this overlay's LayoutParams.
+                                // Keep the canonical chat geometry for both keyboard transitions;
+                                // otherwise the post-send panel can inherit the reduced height.
+                                val w = panelW
+                                val h = panelH
                                 if (imeBottomInset > 0) {
                                     val originY = panelImeOriginY ?: (lp?.y
                                         ?: clampY(anchorY - dp(40), h))
@@ -713,8 +701,11 @@ class FloatingDotService : Service() {
                                     panelImeOriginY = null
                                 }
                             } else if (wakeKeepPanelGeometry) {
-                                val w = lp?.width ?: panelW
-                                val h = lp?.height ?: panelH
+                                // Android/IME may have temporarily resized the overlay while
+                                // the editor was focused. Restore the panel's canonical size;
+                                // never treat the keyboard-shrunk LayoutParams as its new size.
+                                val w = panelW
+                                val h = panelH
                                 val originY = clampY(wakePanelOriginY, h)
                                 val y = if (imeBottomInset > 0)
                                     FloatingImeLayoutLogic.fitAboveIme(
@@ -795,7 +786,6 @@ class FloatingDotService : Service() {
             }
             .isSuccess
     }
-
 
 
     // 底部胶囊窗构建已拆到同包 FloatingDotViews.kt
@@ -925,11 +915,12 @@ class FloatingDotService : Service() {
         val h = wakeH()
         root?.visibility = View.VISIBLE
         if (wakeKeepPanelGeometry) {
-            // 复用当前 WindowManager 窗口：保持发送前的小窗宽高和横向位置，
-            // 键盘出现只上移，不重建窗口、不切到底部胶囊的尺寸/位置。
+            // 复用当前 WindowManager 窗口：保持发送前的小窗位置与标准尺寸。
+            // 关键：键盘显示期间系统可能缩小 LayoutParams.height；
+            // 不能把这个临时高度带进聊天态，否则只剩底部输入栏可见。
             val lp = params
-            val w = lp?.width ?: panelW
-            val currentH = lp?.height ?: panelH
+            val w = panelW
+            val currentH = panelH
             val originY = clampY(wakePanelOriginY, currentH)
             val y = if (imeBottomInset > 0)
                 clampY(min(originY, screenH - imeBottomInset - currentH - dp(12)), currentH)
@@ -1230,9 +1221,18 @@ class FloatingDotService : Service() {
 
     /** 光点外部点击可收回；PANEL/WAKE 不监听窗外点击，保持小窗。 */
     private fun onOutsideTouch(e: MotionEvent) {
-        if (e.actionMasked == MotionEvent.ACTION_OUTSIDE &&
-            mode == Mode.DOT && !appForeground)
-            showEdge(animated = true)
+        if (e.actionMasked != MotionEvent.ACTION_OUTSIDE) return
+        // 点到悬浮窗外应能继续操作底层应用，同时收起 AP 窗口。
+        // 输入法打开/输入框仍聚焦时不因误触键盘区域丢失草稿。
+        val editorFocused = inputView?.hasFocus() == true ||
+            wakeInput?.hasFocus() == true
+        if (imeBottomInset > 0 || editorFocused) return
+        when (mode) {
+            Mode.DOT -> if (!appForeground) showEdge(animated = true)
+            Mode.PANEL -> showEdge(animated = true)
+            Mode.WAKE -> closeWakeSheet()
+            else -> Unit
+        }
     }
 
     internal fun scheduleIdle() {

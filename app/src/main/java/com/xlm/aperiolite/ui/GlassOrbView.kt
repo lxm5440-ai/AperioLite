@@ -37,6 +37,13 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         set(value) { if (field != value) { field = value; invalidate() } }
     var opacity: Float = 0.96f
         set(value) { val next = value.coerceIn(0.55f, 1f); if (field != next) { field = next; invalidate() } }
+
+    var glowStrength: Float = 0.72f
+        set(value) { val next = value.coerceIn(0f, 1f); if (field != next) { field = next; invalidate() } }
+    var motionSpeed: Float = 1f
+        set(value) { val next = value.coerceIn(0f, 2f); if (field != next) { field = next; invalidate() } }
+    var coreScale: Float = 1f
+        set(value) { val next = value.coerceIn(0.65f, 1.35f); if (field != next) { field = next; invalidate() } }
     var busy = false
         set(value) {
             if (field == value) return
@@ -130,10 +137,11 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             else -> radius * 0.72f
         }
         val cy = h * 0.5f
-        val motion = phase * (Math.PI * 2.0).toFloat()
+        val motion = phase * (Math.PI * 2.0).toFloat() * motionSpeed
         val breathe = if (edgeMode) 0f else
             (sin(motion.toDouble()) * if (activityState == OrbActivityState.LISTENING) 0.055 else 0.025).toFloat()
-        val coreRadius = radius * (0.49f + breathe)
+        val coreRadius = radius * (0.49f + breathe) * coreScale
+        // motion already includes the user-selected speed; do not apply it twice.
         val orbitAngle = motion * activityState.orbitSpeed
 
         // 两种可选形态：星环能量与星芒粒子；默认使用星环，不再只是单颗球。
@@ -141,7 +149,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             val ring = min(radius * 0.96f, min(w, h) * 0.48f)
             val glow = min(ring * 1.25f, min(w, h) * 0.5f)
             halo.shader = RadialGradient(cx, cy, glow,
-                intArrayOf(tint(1.2f, 105), tint(0.75f, 35), Color.TRANSPARENT),
+                intArrayOf(tint(1.2f, (105 * glowStrength).toInt()), tint(0.75f, (35 * glowStrength).toInt()), Color.TRANSPARENT),
                 floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, glow, halo)
             rim.shader = null
@@ -173,7 +181,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
         if (style == "spark") {
             halo.shader = RadialGradient(cx, cy, radius * 1.12f,
-                intArrayOf(tint(1.25f, 105), tint(0.72f, 30), Color.TRANSPARENT),
+                intArrayOf(tint(1.25f, (105 * glowStrength).toInt()), tint(0.72f, (30 * glowStrength).toInt()), Color.TRANSPARENT),
                 floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, radius * 1.12f, halo)
             rim.shader = null
@@ -214,11 +222,11 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             min(cx, w - cx).coerceAtLeast(0f),
             min(cy, h - cy).coerceAtLeast(0f)
         )
-        val haloRadius = min(radius * 1.12f, available)
+        val haloRadius = min(radius * (0.72f + glowStrength * 0.55f), available)
         if (haloRadius > 2f) {
             halo.shader = RadialGradient(
                 cx, cy, haloRadius,
-                intArrayOf(tint(1.18f, 100), tint(0.82f, 42), Color.TRANSPARENT),
+                intArrayOf(tint(1.18f, (100 * glowStrength).toInt()), tint(0.82f, (42 * glowStrength).toInt()), Color.TRANSPARENT),
                 floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, haloRadius, halo)

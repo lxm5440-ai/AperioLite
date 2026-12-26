@@ -1118,11 +1118,21 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putBoolean("dot_use_app_theme", v).apply() }
     var dotTint: String
         get() = str("dot_tint", "sky").takeIf {
-            it in setOf("sky", "violet", "mint", "rose", "amber")
+            it in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white", "custom")
         } ?: "sky"
         set(v) { sp.edit().putString("dot_tint",
-            if (v in setOf("sky", "violet", "mint", "rose", "amber"))
+            if (v in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white", "custom"))
                 v else "sky").apply() }
+    var dotCustomColor: String
+        get() = str("dot_custom_color", "#40A0FF").takeIf {
+            it.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))
+        } ?: "#40A0FF"
+        set(v) {
+            val safe = v.trim().uppercase().takeIf {
+                it.matches(Regex("#[0-9A-F]{6}([0-9A-F]{2})?"))
+            } ?: "#40A0FF"
+            sp.edit().putString("dot_custom_color", safe).apply()
+        }
     var dotStyle: String
         get() = str("dot_style", "halo").takeIf {
             it in setOf("core", "halo", "spark")
@@ -1130,11 +1140,22 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("dot_style",
             if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
     var dotSize: Int
-        get() = int("dot_size", 68).coerceIn(52, 84)
-        set(v) { sp.edit().putInt("dot_size", v.coerceIn(52, 84)).apply() }
+        get() = int("dot_size", 68).coerceIn(40, 112)
+        set(v) { sp.edit().putInt("dot_size", v.coerceIn(40, 112)).apply() }
     var dotOpacity: Float
         get() = StoreLitePrefs.safeFloat(sp, "dot_opacity", 0.94f, 0.55f, 1f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_opacity", v, 0.94f, 0.55f, 1f) }
+
+    /** Advanced floating orb appearance controls. */
+    var dotGlow: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_glow", 0.72f, 0f, 1f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_glow", v, 0.72f, 0f, 1f) }
+    var dotMotion: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_motion", 1f, 0f, 2f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_motion", v, 1f, 0f, 2f) }
+    var dotCoreScale: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_core_scale", 1f, 0.65f, 1.35f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_core_scale", v, 1f, 0.65f, 1.35f) }
 
     // ---- 外观自定义：壁纸式背景 + 头像，图片复制到应用目录，不依赖相册权限 ----
     /** unified 一张图统一用；separate 对话/侧边栏/设置分别用。 */
@@ -2669,6 +2690,8 @@ class Store(ctx: Context) {
             !sameAccountId(type, accountId(type), id) ->
                 e.remove("acct_${type}_secret_enc")
         }
+        // Any credential/account edit invalidates the previous remote verification.
+        e.remove("acct_${type}_verified_at")
         return e.commit()
     }
 
@@ -2687,11 +2710,26 @@ class Store(ctx: Context) {
     fun accountConfigured(type: String): Boolean =
         accountId(type).isNotEmpty() && accountSecret(type).isNotEmpty()
 
+    /** GitHub verification timestamp; cleared whenever its credential is replaced. */
+    fun accountVerifiedAt(type: String): Long =
+        if (type in ACCOUNT_TYPES) long("acct_${type}_verified_at", 0L).coerceAtLeast(0L) else 0L
+
+    fun markAccountVerified(type: String, atMs: Long = System.currentTimeMillis()) {
+        if (type !in ACCOUNT_TYPES || !accountConfigured(type)) return
+        sp.edit().putLong("acct_${type}_verified_at", atMs.coerceAtLeast(1L)).apply()
+    }
+
+    fun clearAccountVerification(type: String) {
+        if (type !in ACCOUNT_TYPES) return
+        sp.edit().remove("acct_${type}_verified_at").apply()
+    }
+
     fun clearAccount(type: String) {
         if (type !in ACCOUNT_TYPES) return
         commitSecret(sp.edit().remove("acct_${type}_id")
             .remove("acct_${type}_server")
-            .remove("acct_${type}_secret_enc"), "账号清除")
+            .remove("acct_${type}_secret_enc")
+            .remove("acct_${type}_verified_at"), "账号清除")
     }
 
     // ---- 云备份设置：自动周期 + 上次状态；备份密码加密存（自动备份要用）----

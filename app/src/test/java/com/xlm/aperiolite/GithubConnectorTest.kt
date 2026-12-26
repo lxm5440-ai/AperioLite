@@ -7,6 +7,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class GithubConnectorTest {
+    @Test fun savedGithubCredentialIsNotReportedAsVerifiedConnection() {
+        assertEquals(
+            com.xlm.aperiolite.core.ConnectorRegistry.Health.NEEDS_CONFIG,
+            com.xlm.aperiolite.core.ConnectorRegistry.githubHealth(false)
+        )
+        assertEquals(
+            com.xlm.aperiolite.core.ConnectorRegistry.Health.NEEDS_CHECK,
+            com.xlm.aperiolite.core.ConnectorRegistry.githubHealth(true)
+        )
+        assertEquals(
+            com.xlm.aperiolite.core.ConnectorRegistry.Health.CONNECTED,
+            com.xlm.aperiolite.core.ConnectorRegistry.githubHealth(true, 1L)
+        )
+    }
+
     @Test fun parsesRepositoryFromOwnerRepoAndJson() {
         assertEquals("openai" to "whisper",
             GithubConnector.parseRepository("列出 openai/whisper 的问题"))

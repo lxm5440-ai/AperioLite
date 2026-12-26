@@ -89,7 +89,9 @@ class EntryToolRouting20261224Test {
         assertTrue(s.contains("确认并继续"))
         assertTrue(s.contains("取消这批操作"))
         // 带屏幕只答不调，界面文案明说
-        assertTrue(s.contains("带上当前屏幕时只根据屏幕回答、不调工具"))
+        assertTrue(s.contains("带上当前屏幕"))
+        assertTrue(s.contains("attachCheck?.isChecked == true"))
+        assertTrue(s.contains("EntryToolRouting.decide("))
     }
 
     @Test fun regenWiredAutoRoute() {

@@ -110,7 +110,7 @@ fun AccountConnectorCenter(
                 Text(
                     if (store.accountConfigured("github")) "凭据已保存 · 点击验证连接"
                     else "未连接 · 使用访问令牌连接",
-                    color = if (store.accountConfigured("github")) Color(0xFF238653) else subInkColor,
+                    color = subInkColor,
                     fontSize = 10.sp
                 )
             }
@@ -185,6 +185,9 @@ fun AccountConnectorCenter(
                         }
                         runUi {
                             ghBusy = false
+                            if (st.ok && overrideToken == null) {
+                                store.markAccountVerified("github")
+                            }
                             ghDetail = if (st.ok) {
                                 val scopes = if (st.scopes.isEmpty()) "细粒度或未显式返回"
                                 else st.scopes.joinToString(", ")
