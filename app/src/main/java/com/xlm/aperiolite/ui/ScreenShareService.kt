@@ -37,6 +37,9 @@ class ScreenShareService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopCapture()
+            android.widget.Toast.makeText(
+                this, "已结束屏幕共享", android.widget.Toast.LENGTH_SHORT
+            ).show()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -46,6 +49,11 @@ class ScreenShareService : Service() {
             ScreenShareSession.active = !paused
             if (!paused) lastFrameAt = 0L
             updateNotification()
+            android.widget.Toast.makeText(
+                this,
+                if (paused) "屏幕共享已暂停" else "● 已继续屏幕共享",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
             return START_NOT_STICKY
         }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
@@ -117,6 +125,11 @@ class ScreenShareService : Service() {
                 }
             }, android.os.Handler(mainLooper))
             ScreenShareSession.active = true
+            android.widget.Toast.makeText(
+                this,
+                "● 已开启屏幕共享（可点「说话」边看边问，通知栏可停止）",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
             return START_NOT_STICKY
         } catch (t: Throwable) {
             AppLog.swallowed("ScreenShare", t)
