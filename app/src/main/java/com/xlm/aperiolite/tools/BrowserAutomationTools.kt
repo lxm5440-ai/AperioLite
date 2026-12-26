@@ -87,7 +87,9 @@ object BrowserAutomationTools {
 }
 
 private const val SEQ_HINT =
-    "操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，" +
+    "用户手动接管后交回 AP 时，必须先读取并依据最新页面快照重新规划，" +
+        "不能继续接管前的旧步骤。" +
+        "操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，" +
         "再 browser_fill 填、browser_click 点，最后 browser_read 确认结果。" +
         "通用浏览器会到前台，用户看得见可接管；登录态保留，登过一次不用重登。" +
         "验证码/扫码/短信码模型过不了，要让用户在前台手动完成后再继续。"

@@ -97,6 +97,23 @@ object BrowserAutomation {
         return true
     }
 
+    private const val HANDOFF_SNAPSHOT_FILE = "handoff_snapshot.txt"
+
+    /** 交回 AP 时由浏览器进程保存最新页面快照，供主进程下一次工具调用消费。 */
+    fun saveHandoffSnapshot(ctx: Context, snapshot: String): Boolean {
+        val safe = snapshot.trim().take(MAX_RESULT_LEN)
+        if (safe.isEmpty()) return false
+        return writeAtomic(File(dir(ctx), HANDOFF_SNAPSHOT_FILE), safe)
+    }
+
+    private fun consumeHandoffSnapshot(ctx: Context): String? {
+        val file = File(dir(ctx), HANDOFF_SNAPSHOT_FILE)
+        if (!file.isFile) return null
+        val content = runCatching { file.readText() }.getOrNull()
+        file.delete()
+        return content?.take(MAX_RESULT_LEN)
+    }
+
     // ---------- 工具侧（主进程） ----------
 
     /**
@@ -115,6 +132,17 @@ object BrowserAutomation {
                 "用户正在手动接管浏览器，自动操作已暂停，未派发新命令。" +
                     "交回 AP 后必须先读取当前网页状态，再根据新状态规划；" +
                     "不能重放接管前的旧步骤。")
+        val handoffSnapshot = File(dir(ctx), HANDOFF_SNAPSHOT_FILE)
+        if (handoffSnapshot.isFile) {
+            val fresh = consumeHandoffSnapshot(ctx)
+            if (fresh != null) {
+                return if (action == "read") Outcome(true, fresh)
+                else Outcome(false,
+                    "用户刚刚交回浏览器控制权。为避免按旧页面状态误操作，" +
+                        "本次动作尚未执行。以下是交回时读取的最新页面快照，" +
+                        "请先依据它重新判断目标和步骤，再发起新操作：\n" + fresh)
+            }
+        }
         if (action !in ACTIONS)
             return Outcome(false, "不认识的网页动作「$action」，未执行")
         val cleanUrl = if (action == "open") {

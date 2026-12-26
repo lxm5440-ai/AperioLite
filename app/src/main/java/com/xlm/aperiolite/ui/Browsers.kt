@@ -348,10 +348,29 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 val saved = BrowserAutomation.setManualTakeover(this, enabled)
                 if (saved) {
                     takeoverBtn?.text = if (enabled) "交回 AP" else "手动接管"
-                    toast(if (enabled)
-                        "已暂停自动操作。当前正在执行的单步可能完成，之后不会继续派发。" 
-                    else "已交回 AP。下一次任务会先读取当前网页状态，再决定下一步。")
-                    if (!enabled) startAutomationPoll()
+                    if (enabled) {
+                        toast("已暂停自动操作。当前正在执行的单步可能完成，之后不会继续派发。")
+                    } else {
+                        // 先在浏览器进程读取当前 WebView，再把快照写入共享私有目录；
+                        // 主进程下一次网页工具调用会先消费快照，避免按旧页面状态操作。
+                        toast("正在读取当前网页并交回 AP…")
+                        readSnapshot { snap ->
+                            val snapshotText = BrowserAutomation.formatSnapshot(
+                                snap, "用户手动接管后当前网页快照（请据此重新规划）：")
+                                .ifBlank {
+                                    "无法读取页面正文。当前网址：" +
+                                        web?.url.orEmpty() + "；标题：" +
+                                        web?.title.orEmpty() +
+                                        "。请重新读取页面后再操作。"
+                                }
+                            val stored = BrowserAutomation.saveHandoffSnapshot(
+                                this, snapshotText)
+                            toast(if (stored)
+                                "已交回 AP，当前网页状态已同步。"
+                            else "已交回 AP，但页面快照保存失败；请先说「读当前网页」。")
+                            startAutomationPoll()
+                        }
+                    }
                 } else toast("接管状态保存失败，请重试")
             }.also { bar.addView(it) }
         }
