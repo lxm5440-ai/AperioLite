@@ -437,6 +437,14 @@ object MailConnectorFacade {
         return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$").matches(clean)
     }
 
+    /** 判断当前 OAuth 配置是否包含显式授予的邮件发送权限。 */
+    internal fun hasSendPermission(config: OAuthConfig): Boolean {
+        val required = if (config.provider == Provider.GMAIL)
+            "https://www.googleapis.com/auth/gmail.send"
+        else "https://graph.microsoft.com/Mail.Send"
+        return required in config.scopes
+    }
+
     /** 写操作闸门：发送邮件必须显式传入 confirmed = true，避免静默外发。 */
     fun sendMessage(
         ctx: Context,
@@ -457,6 +465,11 @@ object MailConnectorFacade {
                 false,
                 "待确认操作：将通过 ${provider.displayName} 发送邮件至 $recipient，主题「$cleanSubject」。请用户确认后再执行。"
             )
+        }
+        val config = getConfig(ctx, provider)
+            ?: return ToolResult(false, "${provider.displayName} OAuth 配置不存在，未发送。")
+        if (!hasSendPermission(config)) {
+            return ToolResult(false, "当前授权没有邮件发送权限。请在连接器配置中启用发送权限并重新授权，未发送。")
         }
         val token = readValidAccessToken(ctx, provider)
             ?: return ToolResult(false, "${provider.displayName} 尚未连接或令牌已过期，未发送。")
