@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.tools
 
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.Request
 import java.util.Locale
@@ -77,7 +78,8 @@ internal object GitHubTrending {
                     }))
                 }
             }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        AppLog.swallowed("GitHubTrendingFetch", e)
         ToolResult(false, "GitHub Trending 暂时无法访问，请检查网络。")
     }
 
