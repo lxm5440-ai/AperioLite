@@ -84,6 +84,16 @@ class LongTermMemorySystem(
             Regex("""(?<![0-9])[0-9]{17}[0-9Xx](?![0-9Xx])""")
         )
 
+        private val EPHEMERAL_PATTERNS = listOf(
+            Regex("""(今天|明天|后天|今晚|明早|刚才|刚刚|现在|此刻|待会儿|待会|一会儿|一会|马上|这次|这一次|临时|暂且|暂时)"""),
+            Regex("""([0-9一二三四五六七八九十半]+\s*(分钟|小时|秒)后)"""),
+            Regex("""(今天|明天|今晚).{0,6}(开会|出门|吃饭|买|提醒|取件|出发)""")
+        )
+
+        private val DURABLE_OVERRIDE_PATTERNS = listOf(
+            Regex("""(每天|每日|每周|每月|每年|长期|一直|总是|向来|默认|以后都|今后都|每次都)""")
+        )
+
         private val EXTRACT_PREF_PATTERNS = listOf(
             Regex("""^(以后|今后|默认|每次)(请|都|要|尽量|不要|别)(.+)$"""),
             Regex("""^(我习惯|我偏好|我喜欢|我不喜欢|我讨厌)(.+)$"""),
@@ -100,6 +110,14 @@ class LongTermMemorySystem(
     }
 
     private val store = ConcurrentHashMap<String, LongTermMemoryEntry>()
+
+    /** 判定是否属于一次性/临时状态信息，避免误写入长期记忆。 */
+    fun isTransientMemory(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return true
+        if (DURABLE_OVERRIDE_PATTERNS.any { it.containsMatchIn(clean) }) return false
+        return EPHEMERAL_PATTERNS.any { it.containsMatchIn(clean) }
+    }
 
     fun containsSensitiveData(text: String): Boolean {
         if (text.isBlank()) return false
@@ -295,7 +313,7 @@ class LongTermMemorySystem(
             .filter { it.length in 4..200 }
         val saved = ArrayList<LongTermMemoryEntry>()
         for (s in sentences) {
-            if (containsSensitiveData(s)) continue
+            if (containsSensitiveData(s) || isTransientMemory(s)) continue
             val isPref = EXTRACT_PREF_PATTERNS.any { it.containsMatchIn(s) }
             val isProfile = EXTRACT_PROFILE_PATTERNS.any { it.containsMatchIn(s) }
             when {
