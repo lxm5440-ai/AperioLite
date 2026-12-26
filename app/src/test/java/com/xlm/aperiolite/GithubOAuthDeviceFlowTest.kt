@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GithubOAuthDeviceFlowTest {
+    @Test fun acceptsRealisticGitHubOAuthClientIdFormats() {
+        assertTrue(GithubOAuthDeviceFlow.isValidClientId("Iv1.0123456789abcdef"))
+        assertTrue(GithubOAuthDeviceFlow.isValidClientId("Ov23liExample123"))
+        assertTrue(!GithubOAuthDeviceFlow.isValidClientId("client id with spaces"))
+    }
+
     @Test fun parsesPendingAndSlowDownResponses() {
         assertTrue(GithubOAuthDeviceFlow.parsePollResponse(
             """{"error":"authorization_pending"}"""
