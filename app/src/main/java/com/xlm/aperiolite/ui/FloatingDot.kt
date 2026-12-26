@@ -1225,7 +1225,7 @@ class FloatingDotService : Service() {
         animator?.cancel()
         val lp = params
         val view = root
-        val sheetW = max(dp(260), screenW - dp(16))
+        val sheetW = WindowManager.LayoutParams.MATCH_PARENT
         val sheetH = min(textDp(380), max(dp(260), screenH * 46 / 100))
         if (lp != null && view != null) {
             lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL

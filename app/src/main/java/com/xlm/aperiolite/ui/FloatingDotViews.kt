@@ -512,7 +512,8 @@ internal fun FloatingDotService.refreshTaskStopPill() {
         FloatingTaskNotification.externalTaskRunning,
         sending, Stop.stopped,
         appForeground, mode == FloatingDotService.Mode.WAKE ||
-            mode == FloatingDotService.Mode.CALL)
+            mode == FloatingDotService.Mode.CALL ||
+            mode == FloatingDotService.Mode.PANEL)
     if (!show) {
         if (lastPillShown) {
             stopPill?.visibility = View.INVISIBLE
@@ -688,12 +689,6 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         background = floatingBubbleBg(mine = false, dp = ::dp, fillColorHex = apPrefs.aiBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
     }
     bodyView = body
-    chatCol.addView(body, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        gravity = Gravity.START
-        rightMargin = dp(36)
-    })
     val mine = TextView(this).apply {
         setTextColor(Color.rgb(40, 58, 84))
         textSize = 14f
@@ -709,6 +704,13 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         gravity = Gravity.END
         leftMargin = dp(36)
+        topMargin = dp(4)
+    })
+    chatCol.addView(body, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.START
+        rightMargin = dp(36)
         topMargin = dp(8)
     })
     val scroll = ScrollView(this).apply {
@@ -796,7 +798,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(9), 0, 0)
     }
-    actions.addView(actionButton(this, ::dp, "▣ 共享屏幕") {
+    actions.addView(actionButton(this, ::dp, "▣ 共享") {
         runCatching {
             startActivity(Intent(this, ScreenShareActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -805,18 +807,20 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     actions.addView(actionButton(this, ::dp, "🎙 说话") { startListening() },
         LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(6)
+        })
     actions.addView(actionButton(this, ::dp, "发送") { sendFromPanel() },
         LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = dp(8)
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            leftMargin = dp(6)
         })
-    actions.addView(actionButton(this, ::dp, "打开 Aperio") {
+    actions.addView(actionButton(this, ::dp, "打开") {
         startActivity(Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }, LinearLayout.LayoutParams(0,
-        LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-        leftMargin = dp(8)
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+        leftMargin = dp(6)
     })
     box.addView(actions)
     // 语音预览行：识别完不立刻发，先看/改再发（Mimir 预览态）

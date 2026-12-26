@@ -3754,4 +3754,78 @@ class Store(ctx: Context) {
             RestoreOutcome(false)
         }
     }
+
+    // ---------- 整套外观预设（可保存多套并一键切换） ----------
+    fun saveAppearancePreset(name: String): Boolean {
+        val clean = name.trim().take(24)
+        if (clean.isEmpty()) return false
+        val root = runCatching {
+            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+        }.getOrDefault(org.json.JSONObject())
+        val item = org.json.JSONObject().apply {
+            put("themeName", themeName)
+            put("bgMode", bgMode)
+            put("chatBgPath", chatBgPath)
+            put("sidebarBgPath", sidebarBgPath)
+            put("settingsBgPath", settingsBgPath)
+            put("chatBgBlur", chatBgBlur)
+            put("chatBgDim", chatBgDim)
+            put("sidebarBgBlur", sidebarBgBlur)
+            put("sidebarBgDim", sidebarBgDim)
+            put("settingsBgBlur", settingsBgBlur)
+            put("settingsBgDim", settingsBgDim)
+            put("aiAvatarPath", aiAvatarPath)
+            put("userAvatarPath", userAvatarPath)
+            put("bubbleStyle", bubbleStyle)
+            put("bubbleOpacity", bubbleOpacity)
+            put("userBubbleColor", userBubbleColor)
+            put("aiBubbleColor", aiBubbleColor)
+        }
+        root.put(clean, item)
+        prefs.edit().putString("appearance_presets_json", root.toString()).apply()
+        return true
+    }
+
+    fun listAppearancePresets(): List<String> {
+        val root = runCatching {
+            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+        }.getOrDefault(org.json.JSONObject())
+        val out = mutableListOf<String>()
+        val it = root.keys()
+        while (it.hasNext()) out.add(it.next())
+        return out
+    }
+
+    fun applyAppearancePreset(name: String): Boolean {
+        val root = runCatching {
+            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+        }.getOrDefault(org.json.JSONObject())
+        val item = root.optJSONObject(name) ?: return false
+        themeName = item.optString("themeName", themeName)
+        bgMode = item.optString("bgMode", bgMode)
+        chatBgPath = item.optString("chatBgPath", chatBgPath)
+        sidebarBgPath = item.optString("sidebarBgPath", sidebarBgPath)
+        settingsBgPath = item.optString("settingsBgPath", settingsBgPath)
+        chatBgBlur = item.optInt("chatBgBlur", chatBgBlur)
+        chatBgDim = item.optInt("chatBgDim", chatBgDim)
+        sidebarBgBlur = item.optInt("sidebarBgBlur", sidebarBgBlur)
+        sidebarBgDim = item.optInt("sidebarBgDim", sidebarBgDim)
+        settingsBgBlur = item.optInt("settingsBgBlur", settingsBgBlur)
+        settingsBgDim = item.optInt("settingsBgDim", settingsBgDim)
+        aiAvatarPath = item.optString("aiAvatarPath", aiAvatarPath)
+        userAvatarPath = item.optString("userAvatarPath", userAvatarPath)
+        bubbleStyle = item.optString("bubbleStyle", bubbleStyle)
+        bubbleOpacity = item.optInt("bubbleOpacity", bubbleOpacity)
+        userBubbleColor = item.optString("userBubbleColor", userBubbleColor)
+        aiBubbleColor = item.optString("aiBubbleColor", aiBubbleColor)
+        return true
+    }
+
+    fun deleteAppearancePreset(name: String) {
+        val root = runCatching {
+            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+        }.getOrDefault(org.json.JSONObject())
+        root.remove(name)
+        prefs.edit().putString("appearance_presets_json", root.toString()).apply()
+    }
 }
