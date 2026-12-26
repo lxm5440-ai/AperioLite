@@ -205,6 +205,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private var progressBar: ProgressBar? = null
     private var backBtn: TextView? = null
     private var forwardBtn: TextView? = null
+    private var takeoverBtn: TextView? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooser = registerForActivityResult(
@@ -333,6 +334,21 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         bar.addView(address, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(navButton("⌂") { web?.loadUrl(homeUrl) })
+        if (automationEnabled) {
+            takeoverBtn = navButton(
+                if (BrowserAutomation.isManualTakeover(this)) "交回 AP" else "手动接管"
+            ) {
+                val enabled = !BrowserAutomation.isManualTakeover(this)
+                val saved = BrowserAutomation.setManualTakeover(this, enabled)
+                if (saved) {
+                    takeoverBtn?.text = if (enabled) "交回 AP" else "手动接管"
+                    toast(if (enabled)
+                        "已暂停自动操作。当前正在执行的单步可能完成，之后不会继续派发。" 
+                    else "已交回 AP。AP 将读取当前网页状态后继续。")
+                    if (!enabled) startAutomationPoll()
+                } else toast("接管状态保存失败，请重试")
+            }.also { bar.addView(it) }
+        }
         bar.addView(navButton("⋯") { showMenu() })
         bar.addView(navButton("✕") { finish() })
         val strip = ComposeView(this).apply {
@@ -719,6 +735,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private fun processNextAutomation(): Boolean {
         if (!automationEnabled || automationDestroyed) return false
         if (automationBusy) return true
+        // 手动接管优先于队列认领：用户操作期间不向 WebView 派发新命令。
+        if (BrowserAutomation.isManualTakeover(this)) return true
         val cmd = BrowserAutomation.peekPending(this) ?: return false
         if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id) &&
             System.currentTimeMillis() - cmd.createdAt < 4_000) return true
