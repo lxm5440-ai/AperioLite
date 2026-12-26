@@ -2690,6 +2690,8 @@ class Store(ctx: Context) {
             !sameAccountId(type, accountId(type), id) ->
                 e.remove("acct_${type}_secret_enc")
         }
+        // Any credential/account edit invalidates the previous remote verification.
+        e.remove("acct_${type}_verified_at")
         return e.commit()
     }
 
@@ -2708,11 +2710,26 @@ class Store(ctx: Context) {
     fun accountConfigured(type: String): Boolean =
         accountId(type).isNotEmpty() && accountSecret(type).isNotEmpty()
 
+    /** GitHub verification timestamp; cleared whenever its credential is replaced. */
+    fun accountVerifiedAt(type: String): Long =
+        if (type in ACCOUNT_TYPES) long("acct_${type}_verified_at", 0L).coerceAtLeast(0L) else 0L
+
+    fun markAccountVerified(type: String, atMs: Long = System.currentTimeMillis()) {
+        if (type !in ACCOUNT_TYPES || !accountConfigured(type)) return
+        sp.edit().putLong("acct_${type}_verified_at", atMs.coerceAtLeast(1L)).apply()
+    }
+
+    fun clearAccountVerification(type: String) {
+        if (type !in ACCOUNT_TYPES) return
+        sp.edit().remove("acct_${type}_verified_at").apply()
+    }
+
     fun clearAccount(type: String) {
         if (type !in ACCOUNT_TYPES) return
         commitSecret(sp.edit().remove("acct_${type}_id")
             .remove("acct_${type}_server")
-            .remove("acct_${type}_secret_enc"), "账号清除")
+            .remove("acct_${type}_secret_enc")
+            .remove("acct_${type}_verified_at"), "账号清除")
     }
 
     // ---- 云备份设置：自动周期 + 上次状态；备份密码加密存（自动备份要用）----
