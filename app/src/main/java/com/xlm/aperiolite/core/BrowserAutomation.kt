@@ -80,9 +80,21 @@ object BrowserAutomation {
         File(dir(ctx), MANUAL_TAKEOVER_FILE).isFile
 
     fun setManualTakeover(ctx: Context, enabled: Boolean): Boolean {
-        val marker = File(dir(ctx), MANUAL_TAKEOVER_FILE)
-        return if (enabled) writeAtomic(marker, "1")
-        else !marker.exists() || marker.delete()
+        val commandDir = dir(ctx)
+        val marker = File(commandDir, MANUAL_TAKEOVER_FILE)
+        if (!enabled) return !marker.exists() || marker.delete()
+        if (!writeAtomic(marker, "1")) return false
+
+        // 接管开始时取消尚未认领的旧命令，防止用户交回后重放
+        // 接管前排队的步骤。正在执行的 .running 单步不强杀。
+        commandDir.listFiles { file ->
+            file.name.startsWith("cmd_") && file.name.endsWith(".json")
+        }?.forEach { pending ->
+            val id = pending.name.removePrefix("cmd_").removeSuffix(".json")
+            if (id.matches(cachedRegexBrowserAutomation1))
+                writeAtomic(File(commandDir, "cancel_$id"), "1")
+        }
+        return true
     }
 
     // ---------- 工具侧（主进程） ----------
@@ -158,6 +170,11 @@ object BrowserAutomation {
                 return Outcome(false,
                     "已停止等待网页结果。命令若已被浏览器执行，那一下可能已生效，" +
                         "看一眼通用浏览器当前页面确认")
+            }
+            if (isCancelled(ctx, id)) {
+                return Outcome(false,
+                    "用户已接管浏览器：这条尚未执行的旧命令已取消。" +
+                        "交回 AP 后会基于当前网页状态重新规划，不会重放旧步骤。")
             }
             if (resultFile.isFile) {
                 val raw = runCatching { resultFile.readText() }.getOrDefault("")
