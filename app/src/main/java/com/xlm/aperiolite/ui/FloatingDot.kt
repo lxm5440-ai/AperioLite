@@ -176,6 +176,8 @@ class FloatingDotService : Service() {
     // 连续对话：这一轮是语音唤醒进来的（打字/暂停/收窗就清），
     // 答完自动接着听下一句，不用再点「再说一句」/再喊唤醒词
     internal var wakeVoiceSession = false
+    @Volatile internal var liveCallMode = false
+    internal var liveCallBtn: TextView? = null
     internal var wakeContinuous = false
     internal var wakeFollowUpListening = false
     private var wakeSilentLeft = 0
@@ -2420,8 +2422,10 @@ class FloatingDotService : Service() {
                 com.xlm.aperiolite.data.ModelCapabilities.YES
         else store.currentCapabilities().vision ==
             com.xlm.aperiolite.data.ModelCapabilities.YES
+        val liveShareFrame = if (screenImageUri.isBlank() && ScreenShareSession.active)
+            ScreenShareSession.latestImageDataUri else screenImageUri
         val effectiveImage =
-            if (visionOk) screenImageUri else ""
+            if (visionOk) liveShareFrame else ""
         // 自动工具路由：纯聊天 + toolcall 已配对时，唤醒窗也先自动选
         // 工具、聊天模型说话；当前选中 toolcall 也不用先切回聊天模型
         val route = route0
@@ -2895,6 +2899,31 @@ class FloatingDotService : Service() {
     /** 一轮答完：展开窗留着看、存进对话历史。语音唤醒进来的
      *  自动接着听下一句（连续对话，不用点、不用再喊唤醒词）；
      *  打字进来的/打开应用这类不自动开麦，恢复待命。 */
+    internal fun toggleLiveCall() {
+        if (liveCallMode) {
+            liveCallMode = false
+            wakeVoiceSession = false
+            wakeContinuous = false
+            liveCallBtn?.text = "通话"
+            runCatching { wakeSpeaker?.stop() }
+            runCatching { stopListening() }
+            setStatus("已挂断实时通话")
+            releaseMicSession()
+            scheduleIdle()
+            return
+        }
+        liveCallMode = true
+        wakeVoiceSession = true
+        wakeContinuous = true
+        liveCallBtn?.text = "挂断"
+        setStatus(
+            if (ScreenShareSession.active) "● 实时通话中（共享画面）· 直接说话"
+            else "● 实时通话中 · 直接说话"
+        )
+        handler.removeCallbacks(idleRunnable)
+        startListening(wake = true)
+    }
+
     internal fun finishWake(gen: Int, userText: String, answer: String,
                            continueListening: Boolean = true) {
         if (gen != wakeGen || destroyed) return
@@ -2915,7 +2944,7 @@ class FloatingDotService : Service() {
             scrollChatToBottom(force = true)
         }
         wakeChipsRow?.visibility = View.VISIBLE
-        if (mode == Mode.WAKE || wakeKeepPanelGeometry) showWakeSheet(expanded = true)
+        if ((mode == Mode.WAKE || wakeKeepPanelGeometry) && !liveCallMode) showWakeSheet(expanded = true)
         // 语音问的语音答（自动播报关也读），打字问的只认
         // 自动播报开关，和主聊天同一规矩；以前唤醒窗只出
         // 文字不朗读，问完像没回答。续听等念完再开麦
@@ -2946,8 +2975,8 @@ class FloatingDotService : Service() {
                 refreshWakeConversationHistory()
             }.onFailure { AppLog.swallowed("FloatingDot", it) }
         }
-        if (continueListening && wakeVoiceSession &&
-            mode == Mode.WAKE) {
+        if (continueListening && (wakeVoiceSession || liveCallMode) &&
+            (mode == Mode.WAKE || liveCallMode)) {
             // 连续对话：待命先别回来抢麦，250ms 后自动接着听；
             // 静默两轮/说「没事了」/点暂停才停（见 onError/
             // onListenFinal/pauseWake）

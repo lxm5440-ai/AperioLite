@@ -512,8 +512,7 @@ internal fun FloatingDotService.refreshTaskStopPill() {
         FloatingTaskNotification.externalTaskRunning,
         sending, Stop.stopped,
         appForeground, mode == FloatingDotService.Mode.WAKE ||
-            mode == FloatingDotService.Mode.CALL ||
-            mode == FloatingDotService.Mode.PANEL)
+            mode == FloatingDotService.Mode.CALL)
     if (!show) {
         if (lastPillShown) {
             stopPill?.visibility = View.INVISIBLE
@@ -689,6 +688,12 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         background = floatingBubbleBg(mine = false, dp = ::dp, fillColorHex = apPrefs.aiBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
     }
     bodyView = body
+    chatCol.addView(body, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.START
+        rightMargin = dp(36)
+    })
     val mine = TextView(this).apply {
         setTextColor(Color.rgb(40, 58, 84))
         textSize = 14f
@@ -704,13 +709,6 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         gravity = Gravity.END
         leftMargin = dp(36)
-        topMargin = dp(4)
-    })
-    chatCol.addView(body, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        gravity = Gravity.START
-        rightMargin = dp(36)
         topMargin = dp(8)
     })
     val scroll = ScrollView(this).apply {
@@ -798,28 +796,41 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(9), 0, 0)
     }
-    actions.addView(actionButton(this, ::dp, "▣ 共享") {
+    actions.addView(actionButton(this, ::dp, "共享屏") {
         runCatching {
-            startActivity(Intent(this, ScreenShareActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (ScreenShareSession.active) {
+                startService(Intent(this, ScreenShareService::class.java)
+                    .setAction(ScreenShareService.ACTION_STOP))
+            } else {
+                startActivity(Intent(this, ScreenShareActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         }.onFailure { AppLog.swallowed("FloatingDot", it) }
     }, LinearLayout.LayoutParams(0,
-        LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    actions.addView(actionButton(this, ::dp, "🎙 说话") { startListening() },
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f))
+    val callBtn = actionButton(this, ::dp, if (liveCallMode) "挂断" else "通话") {
+        toggleLiveCall()
+    }
+    liveCallBtn = callBtn
+    actions.addView(callBtn, LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+        leftMargin = dp(6)
+    })
+    actions.addView(actionButton(this, ::dp, "说话") { startListening() },
         LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
     actions.addView(actionButton(this, ::dp, "发送") { sendFromPanel() },
         LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
             leftMargin = dp(6)
         })
     actions.addView(actionButton(this, ::dp, "打开") {
         startActivity(Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }, LinearLayout.LayoutParams(0,
-        LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+        LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply {
         leftMargin = dp(6)
     })
     box.addView(actions)
@@ -1112,6 +1123,11 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
         leftMargin = dp(8)
     })
+    chips.addView(smallButton(this, ::dp, "打开 Aperio") { openAperioFromWake() },
+        LinearLayout.LayoutParams(0,
+            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8)
+        })
     content.addView(chips)
 
     val scroll = ScrollView(this).apply {
