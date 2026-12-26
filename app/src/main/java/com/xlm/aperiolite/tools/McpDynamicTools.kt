@@ -1,0 +1,178 @@
+package com.xlm.aperiolite.tools
+
+import android.content.Context
+import com.xlm.aperiolite.core.Plugin
+import com.xlm.aperiolite.core.PluginManifest
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.Stop
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 将最近一次成功验证发现的 MCP tools/list 结果注册为真正的 Agent 工具。
+ * 服务器/工具名称全部命名空间化；每次执行仍回到 McpManager 做服务器、
+ * 验证时间、工具清单和目标地址检查。远端 schema/description 均视为不可信数据。
+ */
+internal object McpDynamicTools {
+    private const val PREFIX = "mcp_server_"
+    private const val MAX_TOOLS_PER_SERVER = 80
+
+    fun sync(ctx: Context, hostVersionCode: Int) {
+        // 动态目录由 MCP 服务器开关与验证状态决定；先移除旧快照，
+        // 再从本地验证缓存重建，不在注册阶段发起网络请求。
+        PluginRegistry.manifests().filter { it.id.startsWith(PREFIX) }
+            .forEach { PluginRegistry.unregister(it.id) }
+
+        McpManager.listServers(ctx).filter { server ->
+            server.enabled && McpManager.canInvokeTools(
+                server.lastCheckedAtMs, server.lastError)
+        }.forEach { server ->
+            val tools = McpManager.cachedTools(ctx, server.name)
+                .take(MAX_TOOLS_PER_SERVER)
+            if (tools.isEmpty()) return@forEach
+            val packId = PREFIX + slug(server.name, 28) + "_" +
+                stableSuffix(server.name)
+            val plugin = object : Plugin {
+                override val name: String = "MCP · " + server.name.take(40)
+                override fun tools(): List<Tool> = tools.map { remote ->
+                    McpDynamicTool(server.name, remote)
+                }
+            }
+            val manifest = PluginManifest(
+                id = packId,
+                name = "MCP · " + server.name.take(40),
+                version = "1.0.0",
+                apiVersion = 1,
+                minHostVersionCode = 1,
+                permissions = listOf("调用已验证的远程 MCP 工具"),
+                description = "来自已验证 MCP 服务器「" +
+                    server.name.take(40) + "」的动态工具目录",
+                source = "MCP远程"
+            )
+            val result = PluginRegistry.register(manifest, plugin, hostVersionCode)
+            if (result.ok || "已注册" in result.text) {
+                PluginRegistry.setEnabled(packId, true)
+            }
+        }
+    }
+
+    internal fun toolNameFor(serverName: String, remoteName: String): String {
+        val prefix = "mcp_" + slug(serverName, 18) + "_"
+        val suffix = "_" + stableSuffix(serverName + "|" + remoteName)
+        val remote = slug(remoteName, (64 - prefix.length - suffix.length)
+            .coerceAtLeast(1))
+        return (prefix + remote + suffix).take(64)
+    }
+
+    internal fun safeInputSchema(raw: String): String {
+        if (raw.length > 12000) return EMPTY_SCHEMA
+        return runCatching {
+            val schema = JSONObject(raw)
+            if (schema.optString("type") != "object") return EMPTY_SCHEMA
+            val properties = schema.optJSONObject("properties") ?: JSONObject()
+            val safeProperties = JSONObject()
+            val keys = properties.keys()
+            var count = 0
+            while (keys.hasNext() && count < 48) {
+                val key = keys.next()
+                if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) continue
+                val value = properties.optJSONObject(key) ?: continue
+                val type = value.optString("type")
+                if (type !in setOf("string", "number", "integer", "boolean", "array", "object")) continue
+                val safe = JSONObject().put("type", type)
+                value.optString("description").take(240).takeIf { it.isNotBlank() }
+                    ?.let { safe.put("description", it) }
+                value.optString("format").takeIf { it in setOf("date", "date-time", "time", "uri") }
+                    ?.let { safe.put("format", it) }
+                if (type == "array") {
+                    val items = value.optJSONObject("items")
+                    val itemType = items?.optString("type").orEmpty()
+                    if (itemType in setOf("string", "number", "integer", "boolean"))
+                        safe.put("items", JSONObject().put("type", itemType))
+                }
+                safeProperties.put(key, safe)
+                count++
+            }
+            val required = JSONArray()
+            schema.optJSONArray("required")?.let { arr ->
+                for (i in 0 until minOf(arr.length(), 32)) {
+                    val key = arr.optString(i)
+                    if (safeProperties.has(key)) required.put(key)
+                }
+            }
+            JSONObject().put("type", "object")
+                .put("properties", safeProperties)
+                .put("required", required)
+                .toString()
+        }.getOrDefault(EMPTY_SCHEMA)
+    }
+
+    private fun slug(raw: String, max: Int): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_').take(max).ifBlank { "tool" }
+
+    private fun stableSuffix(raw: String): String =
+        raw.hashCode().toUInt().toString(16).takeLast(8).padStart(8, '0')
+
+    private const val EMPTY_SCHEMA =
+        """{"type":"object","properties":{},"required":[]}"""
+}
+
+private class McpDynamicTool(
+    private val serverName: String,
+    private val remote: McpManager.McpToolInfo
+) : Tool {
+    override val name: String = "MCP · " + serverName.take(24) +
+        " · " + remote.name.take(32)
+    override val nameEn: String =
+        McpDynamicTools.toolNameFor(serverName, remote.name)
+    override val description: String =
+        "通过已验证的 MCP 服务器「" + serverName.take(40) +
+            "」调用远程工具「" + remote.name.take(60) + "」。" +
+            remote.description.take(200)
+    override val paramsSchema: String =
+        McpDynamicTools.safeInputSchema(remote.inputSchemaJson)
+    override val risk: Risk = Risk.CONFIRM
+
+    override fun match(text: String): Boolean = false
+    override fun describe(text: String): String =
+        "调用 MCP「" + serverName.take(40) + "」的工具「" +
+            remote.name.take(60) + "」"
+    override fun run(ctx: Context, text: String): ToolResult =
+        ToolResult(false, "此 MCP 工具需要 Agent 提供符合 schema 的结构化参数，未执行。")
+
+    override fun runTyped(ctx: Context, call: ToolCallRequest): ToolOutcome {
+        if (Stop.shouldAbort()) return ToolOutcome.Cancelled("已停止，MCP工具未执行")
+        val issues = call.args.validate(typedArgSpecs())
+        if (issues.isNotEmpty()) return ToolOutcome.Refused(
+            "MCP工具参数不符合要求：" + issues.take(4).joinToString("；") { it.message }
+        )
+        return try {
+            val result = McpManager.call(
+                ctx, serverName, "tools/call",
+                JSONObject().put("name", remote.name)
+                    .put("arguments", call.args.toJSONObject())
+            )
+            val content = result.optJSONArray("content")
+            val summary = if (content == null) result.toString() else
+                (0 until content.length()).mapNotNull { i ->
+                    content.optJSONObject(i)?.optString("text")
+                        ?.takeIf { it.isNotBlank() }
+                }.joinToString("\n")
+            if (result.optBoolean("isError")) ToolOutcome.Failure(
+                "MCP工具「" + remote.name + "」执行失败：" +
+                    summary.ifBlank { "远端返回错误" }.take(5000),
+                retryable = false
+            ) else ToolOutcome.Success(
+                "MCP工具「" + remote.name + "」结果：" +
+                    summary.ifBlank { "（远端未返回文本内容）" }.take(6000)
+            )
+        } catch (e: Exception) {
+            ToolOutcome.Failure(
+                "MCP工具调用被安全检查拒绝或执行失败：" +
+                    (e.message ?: "未知错误").take(300),
+                retryable = false
+            )
+        }
+    }
+}
