@@ -57,8 +57,14 @@ object BrowserAutomation {
 
     data class Outcome(
         val ok: Boolean, val text: String,
-        val url: String = "", val title: String = ""
+        val url: String = "", val title: String = "",
+        /** True only when this result is the fresh page snapshot consumed at handoff. */
+        val handoffSnapshot: Boolean = false
     )
+
+    /** A consumed handoff snapshot invalidates the remainder of a pre-handoff batch. */
+    internal fun shouldStopStepsAfterHandoff(outcome: Outcome): Boolean =
+        outcome.handoffSnapshot
 
     /** 一条命令。sensitive 时 value 为空，真值只在浏览器进程内存里。 */
     data class Command(
@@ -268,6 +274,14 @@ object BrowserAutomation {
                 direction = s.optString("direction"),
                 amount = s.optInt("amount", 0))
             last = out
+            if (shouldStopStepsAfterHandoff(out)) {
+                return Outcome(false,
+                    "用户刚刚交回浏览器控制权，已读取最新页面快照。" +
+                        "接管前剩余的旧步骤队列已全部终止，没有继续执行。" +
+                        "请根据下面的当前页面状态重新规划后再操作：\n" +
+                        out.text.take(MAX_RESULT_LEN),
+                    out.url, out.title)
+            }
             val head = out.text.lineSequence().firstOrNull().orEmpty()
             // 步数多时每件回执缩短，保全部件都进汇总
             // 不被尾部截断吞掉（失败件全文另附在下面）
