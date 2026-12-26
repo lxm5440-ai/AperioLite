@@ -79,6 +79,39 @@ class MessageVariantsTest {
     }
 
     @Test
+    fun historyBudgetKeepsNewestCompleteTurn() {
+        val history = listOf(
+            Msg("user", "旧问题"),
+            Msg("assistant", "旧回答"),
+            Msg("user", "新问题"),
+            Msg("assistant", "新回答")
+        )
+        val prepared = historyForModel(history, maxMsgs = 20,
+            maxChars = 6)
+        assertEquals(listOf("新问题", "新回答"),
+            prepared.map { it.text })
+        assertEquals(listOf("user", "assistant"),
+            prepared.map { it.role })
+    }
+
+    @Test
+    fun historyBudgetDoesNotSkipOversizedMiddleTurn() {
+        val history = listOf(
+            Msg("user", "更早问题"),
+            Msg("assistant", "更早回答"),
+            Msg("user", "中间这条特别特别长"),
+            Msg("assistant", "中间回复"),
+            Msg("user", "当前问题"),
+            Msg("assistant", "当前回复")
+        )
+        val prepared = historyForModel(history, maxMsgs = 20,
+            maxChars = 10)
+        assertEquals(listOf("当前问题", "当前回复"),
+            prepared.map { it.text })
+        assertTrue(prepared.none { "更早" in it.text || "中间" in it.text })
+    }
+
+    @Test
     fun legacySingleHasNoSwitcher() {
         val m = Msg("assistant", "老数据")
         assertEquals(1, m.variantCount())
