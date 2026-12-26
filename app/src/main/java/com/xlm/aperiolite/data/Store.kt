@@ -1130,8 +1130,8 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("dot_style",
             if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
     var dotSize: Int
-        get() = int("dot_size", 68).coerceIn(52, 84)
-        set(v) { sp.edit().putInt("dot_size", v.coerceIn(52, 84)).apply() }
+        get() = int("dot_size", 68).coerceIn(40, 112)
+        set(v) { sp.edit().putInt("dot_size", v.coerceIn(40, 112)).apply() }
     var dotOpacity: Float
         get() = StoreLitePrefs.safeFloat(sp, "dot_opacity", 0.94f, 0.55f, 1f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_opacity", v, 0.94f, 0.55f, 1f) }
