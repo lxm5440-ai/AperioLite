@@ -1063,7 +1063,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf("sky" to "蓝", "violet" to "紫",
                                         "mint" to "绿", "rose" to "粉",
-                                        "amber" to "金").forEach { (id, label) ->
+                                        "amber" to "金", "ice" to "冰",
+                                        "indigo" to "靛", "coral" to "珊瑚",
+                                        "lime" to "青柠", "white" to "银白").forEach { (id, label) ->
                                         Box(Modifier.weight(1f)
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (dotTint == id) Accent
