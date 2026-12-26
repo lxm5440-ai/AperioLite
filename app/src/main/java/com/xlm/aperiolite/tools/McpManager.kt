@@ -92,9 +92,19 @@ object McpManager {
         return if (promptInjectionSignal.containsMatchIn(clean)) "工具描述含疑似指令注入内容，原文已隐藏；仅依据工具名称和参数结构判断用途。" else clean
     }
 
+    internal fun canInvokeTools(lastCheckedAtMs: Long, lastError: String): Boolean =
+        lastCheckedAtMs > 0L && lastError.isBlank()
+
     fun call(ctx: Context, name: String, method: String, params: JSONObject? = null): JSONObject {
         val server = McpClient.servers(ctx).firstOrNull { it.name == name && it.enabled }
             ?: throw IllegalStateException("未找到已启用的 MCP 服务器「$name」")
+        if (method == "tools/call") {
+            val meta = loadMeta(ctx)[name]
+            if (!canInvokeTools(meta?.optLong("checkedAt", 0L) ?: 0L,
+                    meta?.optString("lastError").orEmpty())) {
+                throw SecurityException("MCP「$name」尚未通过当前配置的连接验证，请先测试连接再调用工具")
+            }
+        }
         validateRuntimeTarget(server.url, server.tokenEnc.isNotBlank())?.let { throw SecurityException(it) }
         return McpClient.call(server, method, params)
     }
