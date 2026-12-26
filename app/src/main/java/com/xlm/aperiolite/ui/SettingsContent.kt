@@ -1016,7 +1016,120 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotGlow by remember { mutableFloatStateOf(store.dotGlow) }
                         var dotMotion by remember { mutableFloatStateOf(store.dotMotion) }
                         var dotCoreScale by remember { mutableFloatStateOf(store.dotCoreScale) }
-                        SectionCard("悬浮光点", "可选形态，并自定义颜色、尺寸与透明度") {
+                        val orbSliderColors = SliderDefaults.colors(
+                            thumbColor = Accent,
+                            activeTrackColor = Accent,
+                            inactiveTrackColor = Accent.copy(alpha = 0.22f)
+                        )
+                        val previewTintInt = remember(dotUseAppTheme, theme, dotTint, dotCustomColor) {
+                            val key = if (dotUseAppTheme) theme else dotTint
+                            if (key == "custom") {
+                                runCatching { android.graphics.Color.parseColor(dotCustomColor) }
+                                    .getOrDefault(android.graphics.Color.rgb(64, 160, 255))
+                            } else when (key) {
+                                "cream", "amber" -> android.graphics.Color.rgb(230, 160, 65)
+                                "mint" -> android.graphics.Color.rgb(54, 184, 145)
+                                "pink", "rose" -> android.graphics.Color.rgb(235, 105, 157)
+                                "violet" -> android.graphics.Color.rgb(150, 116, 235)
+                                "ice" -> android.graphics.Color.rgb(125, 220, 245)
+                                "indigo" -> android.graphics.Color.rgb(92, 104, 220)
+                                "coral" -> android.graphics.Color.rgb(255, 125, 105)
+                                "lime" -> android.graphics.Color.rgb(165, 210, 85)
+                                "white" -> android.graphics.Color.rgb(235, 242, 255)
+                                else -> android.graphics.Color.rgb(64, 160, 255)
+                            }
+                        }
+                        val previewAccentInt = remember(dotAccentColor) {
+                            runCatching { android.graphics.Color.parseColor(dotAccentColor) }
+                                .getOrDefault(android.graphics.Color.rgb(184, 230, 255))
+                        }
+                        SectionCard("悬浮光点", "实时预览，所有形态、颜色、光效与尺寸均可自由定制") {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF101828))
+                                    .border(1.dp, Color(0xFF26334D), RoundedCornerShape(18.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val previewPx = dotSize.roundToInt().coerceIn(40, 104)
+                                AndroidView(
+                                    factory = { ctx -> GlassOrbView(ctx) },
+                                    update = { orb ->
+                                        orb.edgeMode = false
+                                        orb.style = dotStyle
+                                        orb.tintColor = previewTintInt
+                                        orb.accentColor = previewAccentInt
+                                        orb.opacity = dotOpacity
+                                        orb.glowStrength = dotGlow
+                                        orb.motionSpeed = dotMotion
+                                        orb.coreScale = dotCoreScale
+                                        orb.invalidate()
+                                    },
+                                    modifier = Modifier.size(previewPx.dp)
+                                )
+                                Text(
+                                    "实时预览 · ${dotSize.roundToInt()}dp · ${(dotOpacity * 100).roundToInt()}%",
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                        .padding(bottom = 8.dp)
+                                )
+                            }
+                            Text("一键风格预设", color = SubInk, fontSize = 13.sp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                OrbAppearancePresets.ALL.forEach { preset ->
+                                    val swatchColor = remember(preset.tintHex) {
+                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }
+                                            .getOrDefault(Accent)
+                                    }
+                                    val active = !dotUseAppTheme && dotTint == "custom" &&
+                                        dotCustomColor.equals(preset.tintHex, ignoreCase = true)
+                                    Row(
+                                        Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(if (active) Accent else Color.White.copy(alpha = 0.9f))
+                                            .border(1.dp, if (active) Accent else SettingsVisuals.borderColor, RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                dotUseAppTheme = false
+                                                dotTint = "custom"
+                                                dotCustomColor = preset.tintHex
+                                                dotAccentColor = preset.accentHex
+                                                dotGlow = preset.glow
+                                                dotMotion = preset.motion
+                                                dotCoreScale = preset.coreScale
+                                                store.dotUseAppTheme = false
+                                                store.dotTint = "custom"
+                                                store.dotCustomColor = preset.tintHex
+                                                store.dotAccentColor = preset.accentHex
+                                                store.dotGlow = preset.glow
+                                                store.dotMotion = preset.motion
+                                                store.dotCoreScale = preset.coreScale
+                                                FloatingDotService.refreshAppearance(this@settingsContent)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            Modifier.size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                        )
+                                        Text(
+                                            preset.label,
+                                            color = if (active) Color.White else Ink,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                             Text("光点形态", color = SubInk, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier.fillMaxWidth()) {
@@ -1094,15 +1207,27 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("自定义 HEX 颜色", color = SubInk, fontSize = 12.sp)
-                                    BasicTextField(value = dotCustomColor,
-                                        onValueChange = { dotCustomColor = it.take(9) },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = Ink, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(Accent),
+                                    Text("自定义 HEX 主色", color = SubInk, fontSize = 12.sp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                             .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Box(
+                                            Modifier.size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(previewTintInt))
+                                                .border(1.dp, Color.Black.copy(alpha = 0.12f), CircleShape)
+                                        )
+                                        BasicTextField(value = dotCustomColor,
+                                            onValueChange = { dotCustomColor = it.take(9) },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                                            cursorBrush = SolidColor(Accent),
+                                            modifier = Modifier.weight(1f))
+                                    }
                                 }
                                 OutlinedButton(onClick = {
                                     if (dotCustomColor.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))) {
@@ -1122,14 +1247,26 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text("渐变 / 高光颜色", color = SubInk, fontSize = 12.sp)
-                                    BasicTextField(value = dotAccentColor,
-                                        onValueChange = { dotAccentColor = it.take(7) },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = Ink, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(Accent),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                             .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Box(
+                                            Modifier.size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(previewAccentInt))
+                                                .border(1.dp, Color.Black.copy(alpha = 0.12f), CircleShape)
+                                        )
+                                        BasicTextField(value = dotAccentColor,
+                                            onValueChange = { dotAccentColor = it.take(7) },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                                            cursorBrush = SolidColor(Accent),
+                                            modifier = Modifier.weight(1f))
+                                    }
                                 }
                                 OutlinedButton(onClick = {
                                     if (dotAccentColor.matches(Regex("#[0-9A-Fa-f]{6}"))) {
@@ -1150,6 +1287,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     FloatingDotService.refreshAppearance(
                                         this@settingsContent)
                                 }, valueRange = 40f..112f,
+                                    colors = orbSliderColors,
                                     modifier = Modifier.weight(1f))
                                 Text(dotSize.roundToInt().toString() + "dp",
                                     color = SubInk, fontSize = 12.sp,
@@ -1165,6 +1303,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     FloatingDotService.refreshAppearance(
                                         this@settingsContent)
                                 }, valueRange = 0.55f..1f,
+                                    colors = orbSliderColors,
                                     modifier = Modifier.weight(1f))
                                 Text((dotOpacity * 100).roundToInt().toString() + "%",
                                     color = SubInk, fontSize = 12.sp,
@@ -1192,7 +1331,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                             else -> { dotCoreScale = next; store.dotCoreScale = next }
                                         }
                                         FloatingDotService.refreshAppearance(this@settingsContent)
-                                    }, valueRange = range)
+                                    }, valueRange = range, colors = orbSliderColors)
                                 }
                             }
                             OutlinedButton(onClick = {
@@ -1277,6 +1416,11 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     wallpaperBlur = it; store.wallpaperBlur = it
                                 },
                                 valueRange = 0f..24f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Accent,
+                                    activeTrackColor = Accent,
+                                    inactiveTrackColor = Accent.copy(alpha = 0.22f)
+                                ),
                                 modifier = Modifier.weight(1f))
                             Text(wallpaperBlur.toInt().toString(),
                                 color = SubInk, fontSize = 13.sp,
@@ -1291,6 +1435,11 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     wallpaperDim = it; store.wallpaperDim = it
                                 },
                                 valueRange = 0f..0.65f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Accent,
+                                    activeTrackColor = Accent,
+                                    inactiveTrackColor = Accent.copy(alpha = 0.22f)
+                                ),
                                 modifier = Modifier.weight(1f))
                             Text((wallpaperDim * 100).toInt().toString() + "%",
                                 color = SubInk, fontSize = 13.sp,
