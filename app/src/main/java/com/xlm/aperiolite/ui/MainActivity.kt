@@ -11378,6 +11378,65 @@ class MainActivity : ComponentActivity() {
                                                 showTopMenu = false
                                             }.padding(8.dp))
                                     }
+                                    // 思考深度必须放在实际显示的顶部模型切换面板中；
+                                    // AppDialogs 中的旧选择器不由此处渲染。
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White.copy(alpha = 0.72f))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Text("思考深度", color = Ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold)
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement =
+                                                Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(
+                                                ThinkingLevel.FAST to "快速",
+                                                ThinkingLevel.AUTO to "自动",
+                                                ThinkingLevel.STANDARD to "标准",
+                                                ThinkingLevel.DEEP to "深入"
+                                            ).forEach { (id, label) ->
+                                                val selected = thinking == id
+                                                Box(
+                                                    Modifier.weight(1f)
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(
+                                                            if (selected) Accent
+                                                            else Color(0xFFF0F4F8))
+                                                        .border(
+                                                            1.dp,
+                                                            if (selected) Accent
+                                                            else Color(0xFFDCE5EF),
+                                                            RoundedCornerShape(9.dp))
+                                                        .clickable {
+                                                            thinking = id
+                                                            store.thinkingLevel = id
+                                                            profiles = store.profiles()
+                                                            if (busy) notice =
+                                                                "思考深度已修改，下一次请求生效"
+                                                        }
+                                                        .padding(vertical = 10.dp,
+                                                            horizontal = 2.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(label,
+                                                        color = if (selected)
+                                                            Color.White else Ink,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (selected)
+                                                            FontWeight.Bold
+                                                            else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
                                     OutlinedTextField(
                                         value = modelQuery,
                                         onValueChange = { modelQuery = it },
