@@ -11267,12 +11267,16 @@ class MainActivity : ComponentActivity() {
                                 color = Color(0xB8F8FBFF),
                                 tonalElevation = 0.dp
                             ) {
+                                var modelQuery by remember { mutableStateOf("") }
+                                val filteredProfiles = remember(profiles, modelQuery) {
+                                    ModelSwitcherLogic.filterProfiles(profiles, modelQuery)
+                                }
                                 Column(
                                     Modifier.padding(
                                         start = 14.dp, end = 14.dp,
-                                        top = 10.dp, bottom = 12.dp
+                                        top = 12.dp, bottom = 12.dp
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -11283,7 +11287,7 @@ class MainActivity : ComponentActivity() {
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                if (useLocal) localName.ifBlank { "本地模型" }
+                                                "当前：" + if (useLocal) localName.ifBlank { "本地模型" }
                                                 else profileName.ifBlank { model },
                                                 color = SubInk, fontSize = 11.sp,
                                                 maxLines = 1,
@@ -11295,71 +11299,199 @@ class MainActivity : ComponentActivity() {
                                                 showTopMenu = false
                                             }.padding(8.dp))
                                     }
-                                    if (profiles.isEmpty()) {
-                                        Text("还没有云端模型配置",
-                                            color = SubInk, fontSize = 13.sp)
-                                    } else {
-                                        profiles.take(12).forEach { profile ->
-                                            val selected = !useLocal &&
-                                                profile.id == currentProfileId
+                                    OutlinedTextField(
+                                        value = modelQuery,
+                                        onValueChange = { modelQuery = it },
+                                        singleLine = true,
+                                        placeholder = {
+                                            Text("搜索模型名、提供商或 ID…", fontSize = 12.sp, color = SubInk)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .heightIn(max = 320.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (localName.isNotBlank() &&
+                                            (modelQuery.isBlank() ||
+                                                localName.contains(modelQuery, ignoreCase = true) ||
+                                                "本地".contains(modelQuery))) {
                                             Row(
                                                 Modifier.fillMaxWidth()
                                                     .clip(RoundedCornerShape(13.dp))
                                                     .background(
-                                                        if (selected)
-                                                            AccentLight.copy(alpha = 0.38f)
-                                                        else Color.White.copy(alpha = 0.58f)
+                                                        if (useLocal) AccentLight.copy(alpha = 0.42f)
+                                                        else Color.White.copy(alpha = 0.65f)
                                                     )
                                                     .clickable {
-                                                        if (store.switchProfile(profile.id)) {
-                                                            store.useLocalModel = false
-                                                            refreshModelState()
-                                                            showTopMenu = false
-                                                        } else {
-                                                            notice = "切换模型失败，请重试"
-                                                        }
+                                                        store.useLocalModel = true
+                                                        refreshModelState()
+                                                        showTopMenu = false
                                                     }
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Box(Modifier.size(6.dp).clip(CircleShape)
-                                                    .background(if (selected) Accent
-                                                        else SubInk.copy(alpha = 0.35f)))
+                                                Box(Modifier.size(7.dp).clip(CircleShape)
+                                                    .background(if (useLocal) Color(0xFF16A34A)
+                                                        else SubInk.copy(alpha = 0.4f)))
                                                 Spacer(Modifier.width(10.dp))
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(profile.name.ifBlank { profile.model },
-                                                        color = Ink, fontSize = 13.sp,
-                                                        fontWeight = if (selected)
-                                                            FontWeight.SemiBold
+                                                    Text(localName, color = Ink, fontSize = 13.sp,
+                                                        fontWeight = if (useLocal) FontWeight.SemiBold
                                                         else FontWeight.Normal,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis)
-                                                    Text(profile.model.ifBlank { profile.baseUrl },
-                                                        color = SubInk, fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis)
+                                                    Text("本地推理 · 离线可用", color = SubInk, fontSize = 10.sp)
                                                 }
-                                                if (selected) Text("当前", color = Accent,
+                                                Text(if (useLocal) "当前" else "本地",
+                                                    color = if (useLocal) Accent else SubInk,
                                                     fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (filteredProfiles.isEmpty()) {
+                                            Text(
+                                                if (profiles.isEmpty()) "还没有云端模型配置"
+                                                else "没有匹配的模型",
+                                                color = SubInk, fontSize = 13.sp,
+                                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                            )
+                                        } else {
+                                            filteredProfiles.forEach { profile ->
+                                                val selected = !useLocal &&
+                                                    profile.id == currentProfileId
+                                                val connState = ModelSwitcherLogic.connectionState(profile)
+                                                val statusColor = when (connState) {
+                                                    ModelSwitcherLogic.ConnectionState.CONNECTED -> Color(0xFF16A34A)
+                                                    ModelSwitcherLogic.ConnectionState.FAILED -> Color(0xFFDC2626)
+                                                    ModelSwitcherLogic.ConnectionState.UNTESTED -> Color(0xFFD97706)
+                                                    ModelSwitcherLogic.ConnectionState.UNCONFIGURED -> Color(0xFF94A3B8)
+                                                }
+                                                val caps = ModelSwitcherLogic.capabilityTags(profile.caps)
+                                                Row(
+                                                    Modifier.fillMaxWidth()
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(
+                                                            if (selected)
+                                                                AccentLight.copy(alpha = 0.42f)
+                                                            else Color.White.copy(alpha = 0.65f)
+                                                        )
+                                                        .clickable {
+                                                            if (store.switchProfile(profile.id)) {
+                                                                store.useLocalModel = false
+                                                                refreshModelState()
+                                                                showTopMenu = false
+                                                            } else {
+                                                                notice = "切换模型失败，请重试"
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Box(Modifier.size(7.dp).clip(CircleShape)
+                                                        .background(statusColor))
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(
+                                                        Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                profile.name.ifBlank { profile.model.ifBlank { "未命名模型" } },
+                                                                color = Ink, fontSize = 13.sp,
+                                                                fontWeight = if (selected)
+                                                                    FontWeight.SemiBold
+                                                                else FontWeight.Normal,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false)
+                                                            )
+                                                            Text(
+                                                                ModelSwitcherLogic.providerLabel(profile),
+                                                                color = Accent, fontSize = 10.sp,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(6.dp))
+                                                                    .background(AccentLight.copy(alpha = 0.35f))
+                                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                        Text(
+                                                            profile.model.ifBlank { profile.baseUrl },
+                                                            color = SubInk, fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (caps.isNotEmpty()) {
+                                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                caps.forEach { tag ->
+                                                                    Text(
+                                                                        tag,
+                                                                        color = SubInk,
+                                                                        fontSize = 9.sp,
+                                                                        modifier = Modifier
+                                                                            .clip(RoundedCornerShape(5.dp))
+                                                                            .background(Color(0xFFEFF3F8))
+                                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    Column(horizontalAlignment = Alignment.End) {
+                                                        Text(
+                                                            if (selected) "当前"
+                                                            else ModelSwitcherLogic.connectionStatusLabel(profile),
+                                                            color = if (selected) Accent else statusColor,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = if (selected) FontWeight.SemiBold
+                                                            else FontWeight.Normal
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                     Row(
-                                        Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(Color.White.copy(alpha = 0.62f))
-                                            .clickable {
-                                                showTopMenu = false
-                                                settingsSection = "model"
-                                                showSettings = true
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text("模型管理与配置", color = Ink,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.weight(1f))
-                                        Text("›", color = SubInk, fontSize = 18.sp)
+                                        Row(
+                                            Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White.copy(alpha = 0.7f))
+                                                .clickable {
+                                                    showTopMenu = false
+                                                    settingsSection = "model"
+                                                    showSettings = true
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("模型配置", color = Ink, fontSize = 13.sp,
+                                                modifier = Modifier.weight(1f))
+                                            Text("›", color = SubInk, fontSize = 16.sp)
+                                        }
+                                        Row(
+                                            Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White.copy(alpha = 0.7f))
+                                                .clickable {
+                                                    showTopMenu = false
+                                                    settingsSection = "account"
+                                                    showSettings = true
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("连接器", color = Ink, fontSize = 13.sp,
+                                                modifier = Modifier.weight(1f))
+                                            Text("›", color = SubInk, fontSize = 16.sp)
+                                        }
                                     }
                                 }
                             }
@@ -11792,6 +11924,17 @@ class MainActivity : ComponentActivity() {
                                     .padding(horizontal = 12.dp,
                                         vertical = 7.dp))
                         }
+                    }
+                    // 网页任务卡片：执行浏览器任务时提供查看、手动接管、交回 AP 与取消入口
+                    if (!isUser && WebTaskCardLogic.isWebTaskMessage(m.text, m.trace)) {
+                        WebTaskCard(
+                            text = m.text,
+                            trace = m.trace,
+                            accent = Accent,
+                            ink = Ink,
+                            subInk = SubInk,
+                            onNotice = { notice = it }
+                        )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么
                     if (m.attachments.isNotEmpty()) {
