@@ -927,6 +927,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         Stop.reset()
         busy = true
         val gen = ++askGen
+        // 直达路由可能需要初始化/发现工具；停止必须能在
+        // 路由返回后阻止尚未开始的工具动作。
+        val cancel = OneShotCancel()
+        cancelSignal = cancel
         statusView?.text = "正在办…"
         answerScroll?.visibility = View.VISIBLE
         answerView?.text = "你问：" + question.trim() +
@@ -944,11 +948,16 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 DirectRouter.route(question, tools)
                     ?: dormantDirectTool(question)
             }.getOrNull()
+            // 用户停止/关闭面板后，路由结果即使迟到也不能
+            // 再启动一个新工具；代次检查同时挡住旧面板回调。
+            if (cancel.cancelled || gen != askGen) return@launch
             if (tool == null) {
                 main.post {
                     ServiceGuard.guardUnit("AssistPanel") {
-                        if (gen != askGen) return@guardUnit
+                        if (gen != askGen || cancel.cancelled)
+                            return@guardUnit
                         busy = false
+                        cancelSignal = null
                         stopBtn?.visibility = View.GONE
                         askModel(null, question)
                     }
@@ -964,6 +973,10 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         "发送/删除），面板里不直接办，未执行。" +
                         "此面板不会保存这次待确认操作或剩余步骤。请回 AP 主聊天重新发起操作并再次确认；原队列不会自动续跑。"
                 else -> {
+                    // 最后一道本地取消检查：若用户在路由完成后、
+                    // 真执行前点了停止，不再启动该工具。
+                    if (cancel.cancelled || gen != askGen)
+                        return@launch
                     val r = ToolPipeline.runSingle(
                         appCtx, tool, question, Stop.token())
                     com.xlm.aperiolite.core.ResultAudience
@@ -976,6 +989,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 ServiceGuard.guardUnit("AssistPanel") {
                     if (gen != askGen) return@guardUnit
                     busy = false
+                    cancelSignal = null
                     stopBtn?.visibility = View.GONE
                     lastAnswer = shown
                     turns += AssistTurn("user", question.trim())
