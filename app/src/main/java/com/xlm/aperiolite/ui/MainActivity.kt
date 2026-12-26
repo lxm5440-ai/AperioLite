@@ -8213,7 +8213,7 @@ class MainActivity : ComponentActivity() {
                         { peerInviteCode = it },
                         label = "对方邀请码",
                         secretName = "邀请码",
-                        onNotice = { notice = it },
+                        onNotice = { onNotice?.invoke(it) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp))
                     Button(onClick = {
@@ -11793,6 +11793,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TimelineMsg(m: Msg, fontScale: Float = 1f,
+        onNotice: ((String) -> Unit)? = null,
         avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         // live=正在回复的流式气泡：过程摘要的用时要实时走秒，
@@ -11806,6 +11807,13 @@ class MainActivity : ComponentActivity() {
         onCopyCode: ((String) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
         onVariantStep: ((Int, Int) -> Unit)? = null) {
+        val store = remember { Store(this@MainActivity) }
+        val appearanceTick = listOf(
+            store.bubbleStyle, store.bubbleOpacity, store.userBubbleColor,
+            store.aiBubbleColor, store.bubbleTextMode, store.bubbleTextColor,
+            store.bubbleBorderEnabled, store.wallpaperMode, store.wallpaperBlur,
+            store.wallpaperDim
+        ).hashCode()
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -11864,7 +11872,7 @@ class MainActivity : ComponentActivity() {
             "dark" -> false
             "custom" -> false
             else -> (bubbleStylePref == "minimal" || bubbleOpacityPref < 0.35f) &&
-                (wallpaperFor("chat") != null)
+                (store.appearanceFile("chat") != null || store.appearanceFile("all") != null)
         }
         val resolvedBubbleTextColor = when (bubbleTextModePref) {
             "light" -> Color.White
