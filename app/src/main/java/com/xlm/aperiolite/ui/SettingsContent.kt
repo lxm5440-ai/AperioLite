@@ -967,6 +967,122 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         if (settingsSection == "appearance") {
                         SectionCard("外观", "",
                             listOf(Color.White.copy(alpha = 0.92f), Color(0xFFFFF0C9))) {
+
+                        // ---------- 整套外观预设（保存 / 一键切换 / 删除） ----------
+                        var presetNameInput by remember { mutableStateOf("") }
+                        var savedPresets by remember(appearanceTick) {
+                            mutableStateOf(store.listAppearancePresets())
+                        }
+                        var appearanceTab by remember { mutableStateOf("theme") }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "theme" to "主题气泡",
+                                "bg" to "背景头像",
+                                "dot" to "悬浮光点",
+                                "preset" to "我的预设"
+                            ).forEach { (tabId, tabLabel) ->
+                                val active = appearanceTab == tabId
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) Accent else Color.White.copy(alpha = 0.85f))
+                                        .clickable { appearanceTab = tabId }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        tabLabel,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (active) Color.White else Ink
+                                    )
+                                }
+                            }
+                        }
+
+                        if (appearanceTab == "preset") {
+                            SectionCard("我的外观预设", "保存当前整套搭配（主题、壁纸、模糊/暗度、头像、气泡），随时一键切换") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = presetNameInput,
+                                        onValueChange = { presetNameInput = it },
+                                        placeholder = { Text("输入预设名称，如：深色极简", fontSize = 12.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val name = presetNameInput.trim()
+                                            if (store.saveAppearancePreset(name)) {
+                                                presetNameInput = ""
+                                                savedPresets = store.listAppearancePresets()
+                                                notice = "已保存预设「$name」"
+                                            } else {
+                                                notice = "请输入预设名称"
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
+                                    ) {
+                                        Text("保存", color = Color.White, fontSize = 13.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                if (savedPresets.isEmpty()) {
+                                    Text("还没有保存过预设，先调好搭配再点上方「保存」即可。", color = SubInk, fontSize = 12.sp)
+                                } else {
+                                    savedPresets.forEach { pName ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White.copy(alpha = 0.85f))
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(pName, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = {
+                                                    if (store.applyAppearancePreset(pName)) {
+                                                        theme = store.theme
+                                                        bubbleStyle = store.bubbleStyle
+                                                        bubbleOpacity = store.bubbleOpacity
+                                                        userBubbleColor = store.userBubbleColor
+                                                        aiBubbleColor = store.aiBubbleColor
+                                                        appearanceTick++
+                                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                                        notice = "已切换到预设「$pName」"
+                                                    }
+                                                }) {
+                                                    Text("应用", color = Accent, fontSize = 12.sp)
+                                                }
+                                                TextButton(onClick = {
+                                                    store.deleteAppearancePreset(pName)
+                                                    savedPresets = store.listAppearancePresets()
+                                                    notice = "已删除预设「$pName」"
+                                                }) {
+                                                    Text("删除", color = Color(0xFFD9534F), fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Text("主题色", color = SubInk, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("sky" to "浅蓝", "cream" to "奶油",
