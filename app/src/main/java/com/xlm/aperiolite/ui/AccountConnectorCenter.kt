@@ -87,13 +87,320 @@ fun AccountConnectorCenter(
     var expandedMailProvider by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
     var disconnectMailTarget by remember { mutableStateOf<MailConnectorFacade.Provider?>(null) }
     var mailBusyId by remember { mutableStateOf<String?>(null) }
+    var mcpPrefill by remember { mutableStateOf<OneTapConnectorHelper.DetectedCredential.McpEndpoint?>(null) }
 
     val lineColor = SettingsVisuals.borderColor
+
+    fun startGithubDeviceFlow(clientIdInput: String = ghClientId) {
+        val clientId = clientIdInput.trim()
+        if (clientId.isBlank()) {
+            githubExpanded = true
+            onNotice("请先填写 GitHub OAuth App Client ID（或复制后点「从剪贴板识别」）")
+            return
+        }
+        if (ghOAuthBusy) {
+            onNotice("GitHub 授权正在进行中，请在浏览器输入验证码")
+            return
+        }
+        if (!Store.putStringSync(ctx, "github_oauth_client_id", clientId)) {
+            onNotice("Client ID 保存失败，请重试")
+            return
+        }
+        ghClientId = clientId
+        ghOAuthCancelled.set(false)
+        ghOAuthBusy = true
+        githubExpanded = true
+        ghOAuthStatus = "正在向 GitHub 申请设备授权码…"
+        AppExecutors.launch {
+            val deviceResult = GithubOAuthDeviceFlow.requestDeviceCode(clientId)
+            if (deviceResult.isFailure) {
+                val message = deviceResult.exceptionOrNull()?.message ?: "设备授权申请失败"
+                runUi { ghOAuthBusy = false; ghOAuthStatus = message }
+                return@launch
+            }
+            val device = deviceResult.getOrThrow()
+            runUi {
+                ghOAuthUserCode = device.userCode
+                // 自动复制设备码，打开授权页后直接粘贴即可
+                copyToClipboard(ctx, device.userCode)
+                ghOAuthStatus = "设备码已自动复制：${device.userCode}
+请在打开的 GitHub 页面粘贴并确认授权"
+                onNotice("设备码已复制：${device.userCode}，请在浏览器粘贴")
+                onOpenUrl(device.verificationUri)
+            }
+            var interval = device.intervalSeconds
+            val expiresAt = System.currentTimeMillis() + device.expiresInSeconds * 1000L
+            while (!ghOAuthCancelled.get() && System.currentTimeMillis() < expiresAt) {
+                try {
+                    Thread.sleep(interval * 1000L)
+                } catch (e: InterruptedException) {
+                    runUi {
+                        ghOAuthBusy = false
+                        ghOAuthStatus = "授权等待已中断"
+                    }
+                    return@launch
+                }
+                if (ghOAuthCancelled.get()) break
+                when (val poll = GithubOAuthDeviceFlow.poll(clientId, device.deviceCode, interval)) {
+                    GithubOAuthDeviceFlow.PollResult.Pending -> Unit
+                    is GithubOAuthDeviceFlow.PollResult.SlowDown -> interval = poll.nextIntervalSeconds
+                    GithubOAuthDeviceFlow.PollResult.Expired -> {
+                        runUi {
+                            ghOAuthBusy = false
+                            ghOAuthStatus = "设备验证码已过期，请重新开始授权"
+                        }
+                        return@launch
+                    }
+                    GithubOAuthDeviceFlow.PollResult.Denied -> {
+                        runUi {
+                            ghOAuthBusy = false
+                            ghOAuthStatus = "你拒绝了 GitHub 授权"
+                        }
+                        return@launch
+                    }
+                    is GithubOAuthDeviceFlow.PollResult.Failed -> {
+                        runUi {
+                            ghOAuthBusy = false
+                            ghOAuthStatus = poll.message
+                        }
+                        return@launch
+                    }
+                    is GithubOAuthDeviceFlow.PollResult.Authorized -> {
+                        val status = GithubConnector.verifyConnection(ctx, poll.accessToken)
+                        if (!status.ok || status.login.isBlank()) {
+                            runUi {
+                                ghOAuthBusy = false
+                                ghOAuthStatus = "授权成功但账号验证失败：${status.error}"
+                            }
+                            return@launch
+                        }
+                        val saved = GithubConnector.updateCredential(ctx, status.login, poll.accessToken)
+                        runUi {
+                            ghOAuthBusy = false
+                            if (saved.first) {
+                                store.markAccountVerified("github")
+                                ghUser = status.login
+                                ghToken = ""
+                                ghOAuthUserCode = ""
+                                ghDetail = "OAuth 已连接：@${status.login}（${status.scopes.joinToString(", ").ifBlank { "权限由 GitHub 授权页决定" }}）"
+                                ghOAuthStatus = "GitHub 官方 OAuth 授权完成，令牌已加密保存。"
+                                refreshTick++
+                                onChanged()
+                                onNotice("GitHub OAuth 连接成功：@${status.login}")
+                            } else {
+                                ghOAuthStatus = saved.second
+                            }
+                        }
+                        return@launch
+                    }
+                }
+            }
+            if (ghOAuthCancelled.get()) {
+                runUi { ghOAuthBusy = false; ghOAuthStatus = "已取消授权" }
+            } else if (System.currentTimeMillis() >= expiresAt) {
+                runUi { ghOAuthBusy = false; ghOAuthStatus = "授权等待超时，请重新开始" }
+            }
+        }
+    }
+
+    fun startMailOneTap(provider: MailConnectorFacade.Provider) {
+        val url = MailConnectorFacade.beginAuthorization(ctx, provider)
+        if (url != null) {
+            copyToClipboard(ctx, url)
+            onNotice("已发起 ${provider.displayName} 授权，正在打开浏览器")
+            onOpenUrl(url)
+        } else {
+            editingMailProvider = provider
+            onNotice("请先确认 ${provider.displayName} 的 Client ID 与 Redirect URI")
+        }
+    }
+
+    fun importFromClipboard() {
+        val raw = readClipboardText(ctx)
+        if (raw.isBlank()) {
+            onNotice("剪贴板为空，可先复制令牌、Client ID 或 MCP 地址")
+            return
+        }
+        when (val detected = OneTapConnectorHelper.parseClipboardCredential(raw)) {
+            is OneTapConnectorHelper.DetectedCredential.GithubToken -> {
+                ghToken = detected.token
+                githubExpanded = true
+                ghBusy = true
+                onNotice("已识别 GitHub 访问令牌，正在校验账号…")
+                AppExecutors.launch {
+                    val st = GithubConnector.verifyConnection(ctx, detected.token)
+                    runUi {
+                        ghBusy = false
+                        if (st.ok && st.login.isNotBlank()) {
+                            val saved = GithubConnector.updateCredential(ctx, st.login, detected.token)
+                            if (saved.first) {
+                                store.markAccountVerified("github")
+                                ghUser = st.login
+                                ghToken = ""
+                                ghDetail = "已一键连接：@${st.login}（${st.tokenType}）"
+                                refreshTick++
+                                onChanged()
+                                onNotice("GitHub 一键连接成功：@${st.login}")
+                            } else {
+                                ghDetail = saved.second
+                                onNotice(saved.second)
+                            }
+                        } else {
+                            ghDetail = "令牌验证失败：${st.error}"
+                            onNotice(ghDetail)
+                        }
+                    }
+                }
+            }
+            is OneTapConnectorHelper.DetectedCredential.GithubClientId -> {
+                onNotice("已识别 GitHub OAuth Client ID，正在一键发起授权…")
+                startGithubDeviceFlow(detected.clientId)
+            }
+            is OneTapConnectorHelper.DetectedCredential.GmailClientId -> {
+                val cfg = MailConnectorFacade.OAuthConfig(
+                    provider = MailConnectorFacade.Provider.GMAIL,
+                    clientId = detected.clientId,
+                    redirectUri = OneTapConnectorHelper.defaultRedirectUri("gmail"),
+                    tenantId = "common",
+                    scopes = MailConnectorFacade.Provider.GMAIL.defaultScopes
+                )
+                val (ok, msg) = MailConnectorFacade.saveConfig(ctx, cfg)
+                if (ok) {
+                    refreshTick++
+                    onChanged()
+                    onNotice("已保存 Gmail Client ID，正在打开授权页…")
+                    startMailOneTap(MailConnectorFacade.Provider.GMAIL)
+                } else {
+                    onNotice(msg)
+                }
+            }
+            is OneTapConnectorHelper.DetectedCredential.McpEndpoint -> {
+                editingMcp = null
+                mcpPrefill = detected
+                showMcpEditor = true
+                onNotice("已识别 MCP 地址：${detected.name}，确认后即可保存")
+            }
+            null -> {
+                onNotice("未识别出令牌、Client ID 或合法 MCP 地址")
+            }
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // ================= 一键快捷连接 =================
+        val ghConnected = store.accountConfigured("github")
+        val ghHasClient = ghClientId.trim().isNotBlank()
+        val gmailSt = remember(refreshTick) {
+            MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
+        }
+        val outlookSt = remember(refreshTick) {
+            MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.OUTLOOK)
+        }
+        Column(
+            Modifier.fillMaxWidth().settingsSurface()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "快捷连接",
+                    color = inkColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "从剪贴板识别",
+                    color = accentColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { importFromClipboard() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OneTapChip(
+                    title = "GitHub",
+                    statusLabel = when {
+                        ghOAuthBusy -> "授权中…"
+                        ghConnected -> "已连接"
+                        ghHasClient -> "一键授权"
+                        else -> "去配置"
+                    },
+                    connected = ghConnected,
+                    ready = ghHasClient,
+                    accentColor = accentColor,
+                    inkColor = inkColor,
+                    subInkColor = subInkColor,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        when {
+                            ghConnected -> githubExpanded = true
+                            ghHasClient -> startGithubDeviceFlow()
+                            else -> githubExpanded = true
+                        }
+                    }
+                )
+                OneTapChip(
+                    title = "Gmail",
+                    statusLabel = when {
+                        gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
+                        gmailSt.clientConfigured -> "一键授权"
+                        else -> "去配置"
+                    },
+                    connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED,
+                    ready = gmailSt.clientConfigured,
+                    accentColor = accentColor,
+                    inkColor = inkColor,
+                    subInkColor = subInkColor,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        when {
+                            gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ->
+                                expandedMailProvider = MailConnectorFacade.Provider.GMAIL
+                            gmailSt.clientConfigured ->
+                                startMailOneTap(MailConnectorFacade.Provider.GMAIL)
+                            else -> editingMailProvider = MailConnectorFacade.Provider.GMAIL
+                        }
+                    }
+                )
+                OneTapChip(
+                    title = "Outlook",
+                    statusLabel = when {
+                        outlookSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
+                        outlookSt.clientConfigured -> "一键授权"
+                        else -> "去配置"
+                    },
+                    connected = outlookSt.state == MailConnectorFacade.HealthState.CONNECTED,
+                    ready = outlookSt.clientConfigured,
+                    accentColor = accentColor,
+                    inkColor = inkColor,
+                    subInkColor = subInkColor,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        when {
+                            outlookSt.state == MailConnectorFacade.HealthState.CONNECTED ->
+                                expandedMailProvider = MailConnectorFacade.Provider.OUTLOOK
+                            outlookSt.clientConfigured ->
+                                startMailOneTap(MailConnectorFacade.Provider.OUTLOOK)
+                            else -> editingMailProvider = MailConnectorFacade.Provider.OUTLOOK
+                        }
+                    }
+                )
+            }
+        }
+
         // 每个连接器只在自己的配置行展示一次，避免重复状态卡。
         // ================= GitHub =================
         Column(
@@ -161,112 +468,7 @@ fun AccountConnectorCenter(
             modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 enabled = !ghOAuthBusy,
-                onClick = {
-                    val clientId = ghClientId.trim()
-                    if (clientId.isBlank()) {
-                        onNotice("请先填写 GitHub OAuth App Client ID")
-                        return@OutlinedButton
-                    }
-                    if (!Store.putStringSync(ctx, "github_oauth_client_id", clientId)) {
-                        onNotice("Client ID 保存失败，请重试")
-                        return@OutlinedButton
-                    }
-                    ghOAuthCancelled.set(false)
-                    ghOAuthBusy = true
-                    ghOAuthStatus = "正在向 GitHub 申请设备授权码…"
-                    AppExecutors.launch {
-                        val deviceResult = GithubOAuthDeviceFlow.requestDeviceCode(clientId)
-                        if (deviceResult.isFailure) {
-                            val message = deviceResult.exceptionOrNull()?.message
-                                ?: "设备授权申请失败"
-                            runUi { ghOAuthBusy = false; ghOAuthStatus = message }
-                            return@launch
-                        }
-                        val device = deviceResult.getOrThrow()
-                        runUi {
-                            ghOAuthUserCode = device.userCode
-                            ghOAuthStatus = "请在 GitHub 页面输入验证码：${device.userCode}\n授权地址：${device.verificationUri}"
-                            onOpenUrl(device.verificationUri)
-                        }
-                        var interval = device.intervalSeconds
-                        val expiresAt = System.currentTimeMillis() +
-                            device.expiresInSeconds * 1000L
-                        while (!ghOAuthCancelled.get() &&
-                            System.currentTimeMillis() < expiresAt) {
-                            try {
-                                Thread.sleep(interval * 1000L)
-                            } catch (e: InterruptedException) {
-                                runUi {
-                                    ghOAuthBusy = false
-                                    ghOAuthStatus = "授权等待已中断"
-                                }
-                                return@launch
-                            }
-                            if (ghOAuthCancelled.get()) break
-                            when (val poll = GithubOAuthDeviceFlow.poll(
-                                clientId, device.deviceCode, interval)) {
-                                GithubOAuthDeviceFlow.PollResult.Pending -> Unit
-                                is GithubOAuthDeviceFlow.PollResult.SlowDown ->
-                                    interval = poll.nextIntervalSeconds
-                                GithubOAuthDeviceFlow.PollResult.Expired -> {
-                                    runUi {
-                                        ghOAuthBusy = false
-                                        ghOAuthStatus = "设备验证码已过期，请重新开始授权"
-                                    }
-                                    return@launch
-                                }
-                                GithubOAuthDeviceFlow.PollResult.Denied -> {
-                                    runUi {
-                                        ghOAuthBusy = false
-                                        ghOAuthStatus = "你拒绝了 GitHub 授权"
-                                    }
-                                    return@launch
-                                }
-                                is GithubOAuthDeviceFlow.PollResult.Failed -> {
-                                    runUi {
-                                        ghOAuthBusy = false
-                                        ghOAuthStatus = poll.message
-                                    }
-                                    return@launch
-                                }
-                                is GithubOAuthDeviceFlow.PollResult.Authorized -> {
-                                    val status = GithubConnector.verifyConnection(
-                                        ctx, poll.accessToken)
-                                    if (!status.ok || status.login.isBlank()) {
-                                        runUi {
-                                            ghOAuthBusy = false
-                                            ghOAuthStatus = "授权成功但账号验证失败：${status.error}"
-                                        }
-                                        return@launch
-                                    }
-                                    val saved = GithubConnector.updateCredential(
-                                        ctx, status.login, poll.accessToken)
-                                    runUi {
-                                        ghOAuthBusy = false
-                                        if (saved.first) {
-                                            store.markAccountVerified("github")
-                                            ghUser = status.login
-                                            ghToken = ""
-                                            ghDetail = "OAuth 已连接：@${status.login}（${status.scopes.joinToString(", ").ifBlank { "权限由 GitHub 授权页决定" }}）"
-                                            ghOAuthStatus = "GitHub 官方 OAuth 授权完成，令牌已加密保存。"
-                                            refreshTick++
-                                            onChanged()
-                                            onNotice("GitHub OAuth 连接成功：@${status.login}")
-                                        } else {
-                                            ghOAuthStatus = saved.second
-                                        }
-                                    }
-                                    return@launch
-                                }
-                            }
-                        }
-                        if (ghOAuthCancelled.get()) {
-                            runUi { ghOAuthBusy = false; ghOAuthStatus = "已取消授权" }
-                        } else if (System.currentTimeMillis() >= expiresAt) {
-                            runUi { ghOAuthBusy = false; ghOAuthStatus = "授权等待超时，请重新开始" }
-                        }
-                    }
-                },
+                onClick = { startGithubDeviceFlow() },
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.weight(1f).heightIn(min = 40.dp)
             ) { Text(if (ghOAuthBusy) "等待 GitHub 授权…" else "开始 OAuth 授权", fontSize = 11.sp) }
@@ -282,10 +484,26 @@ fun AccountConnectorCenter(
             Text(ghOAuthStatus, color = subInkColor, fontSize = 11.sp,
                 lineHeight = 15.sp)
             if (ghOAuthUserCode.isNotBlank() && ghOAuthBusy) {
-                TextButton(onClick = {
-                    copyToClipboard(ctx, ghOAuthUserCode)
-                    onNotice("已复制 GitHub 设备验证码")
-                }) { Text("复制验证码", fontSize = 11.sp) }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SettingsVisuals.accentSoftColor)
+                        .clickable {
+                            copyToClipboard(ctx, ghOAuthUserCode)
+                            onNotice("已复制 GitHub 设备验证码：$ghOAuthUserCode")
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        ghOAuthUserCode,
+                        color = accentColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("点此复制", color = subInkColor, fontSize = 11.sp)
+                }
             }
         }
         OutlinedTextField(
@@ -465,7 +683,13 @@ fun AccountConnectorCenter(
                                     onNotice(r.message)
                                     refreshTick++
                                     onChanged()
-                                }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accentColor,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = lineColor
+                                )
                             )
                         }
                         val metaLine = buildString {
@@ -726,9 +950,16 @@ fun AccountConnectorCenter(
     // ---- 保护性弹窗：MCP 新增 / 编辑 ----
     if (showMcpEditor) {
         val editing = editingMcp
-        var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-        var url by remember(editing) { mutableStateOf(editing?.url.orEmpty()) }
-        var token by remember(editing) { mutableStateOf("") }
+        val prefill = mcpPrefill
+        var name by remember(editing, prefill) {
+            mutableStateOf(editing?.name ?: prefill?.name.orEmpty())
+        }
+        var url by remember(editing, prefill) {
+            mutableStateOf(editing?.url ?: prefill?.url.orEmpty())
+        }
+        var token by remember(editing, prefill) {
+            mutableStateOf(if (editing == null) prefill?.token.orEmpty() else "")
+        }
         var verifyOnSave by remember(editing) { mutableStateOf(editing == null) }
         var saving by remember { mutableStateOf(false) }
         var errText by remember { mutableStateOf("") }
@@ -796,6 +1027,7 @@ fun AccountConnectorCenter(
                                 if (res.ok) {
                                     showMcpEditor = false
                                     editingMcp = null
+                                    mcpPrefill = null
                                     refreshTick++
                                     onChanged()
                                     onNotice(res.message)
@@ -811,6 +1043,7 @@ fun AccountConnectorCenter(
                 TextButton(enabled = !saving, onClick = {
                     showMcpEditor = false
                     editingMcp = null
+                    mcpPrefill = null
                 }) { Text("取消") }
             }
         )
@@ -878,13 +1111,23 @@ fun AccountConnectorCenter(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    OutlinedTextField(
-                        value = redirectUri,
-                        onValueChange = { redirectUri = it },
-                        singleLine = true,
-                        label = { Text("Redirect URI", fontSize = 12.sp) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = redirectUri,
+                            onValueChange = { redirectUri = it },
+                            singleLine = true,
+                            label = { Text("Redirect URI", fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            copyToClipboard(ctx, redirectUri)
+                            onNotice("已复制 Redirect URI")
+                        }) { Text("复制", color = accentColor, fontSize = 11.sp) }
+                    }
                     Text(
                         if (provider == MailConnectorFacade.Provider.GMAIL)
                             "默认仅申请 Gmail readonly 权限。"
@@ -958,7 +1201,70 @@ fun AccountConnectorCenter(
     }
 }
 
+@Composable
+private fun OneTapChip(
+    title: String,
+    statusLabel: String,
+    connected: Boolean,
+    ready: Boolean,
+    accentColor: Color,
+    inkColor: Color,
+    subInkColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val dotColor = when {
+        connected -> Color(0xFF238653)
+        ready -> accentColor
+        else -> subInkColor.copy(alpha = 0.45f)
+    }
+    val bgColor = when {
+        connected -> Color(0xFF238653).copy(alpha = 0.08f)
+        ready -> SettingsVisuals.accentSoftColor
+        else -> Color(0xFFF3F4F6)
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                Modifier.size(6.dp)
+                    .background(dotColor, RoundedCornerShape(3.dp))
+            )
+            Text(
+                title,
+                color = inkColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+        Text(
+            statusLabel,
+            color = if (connected) Color(0xFF238653) else if (ready) accentColor else subInkColor,
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
 private fun copyToClipboard(ctx: Context, text: String) {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("oauth_url", text))
+    cm.setPrimaryClip(ClipData.newPlainText("connector", text))
+}
+
+private fun readClipboardText(ctx: Context): String {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val clip = cm.primaryClip ?: return ""
+    if (clip.itemCount <= 0) return ""
+    return clip.getItemAt(0).coerceToText(ctx)?.toString().orEmpty().trim()
 }
