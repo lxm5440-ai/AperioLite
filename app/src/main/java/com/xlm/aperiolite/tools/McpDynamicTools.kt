@@ -85,12 +85,37 @@ internal object McpDynamicTools {
                 node.optString("format")
                     .takeIf { it in setOf("date", "date-time", "time", "uri", "email") }
                     ?.let { out.put("format", it) }
+                // 保留执行层 ArgNormalize 真正支持的约束字段；
+                // 否则 MCP schema 看似展示了约束，运行前却被清洗掉。
+                for (bound in listOf("minimum", "maximum")) {
+                    val value = node.opt(bound)
+                    if (value is Number && value.toDouble().isFinite())
+                        out.put(bound, value)
+                }
+                // 默认值仅接受有限标量，拒绝对象/数组及超长字符串，
+                // 避免远端 schema 借默认值塞入任意复杂负载。
+                if (node.has("default") && !node.isNull("default")) {
+                    val value = node.opt("default")
+                    when (value) {
+                        is String -> if (value.length <= 240)
+                            out.put("default", value)
+                        is Boolean -> out.put("default", value)
+                        is Number -> if (value.toDouble().isFinite())
+                            out.put("default", value)
+                    }
+                }
                 val enum = node.optJSONArray("enum")
-                if (enum != null && enum.length() <= 40) {
+                if (enum != null && enum.length() in 1..40) {
                     val safeEnum = JSONArray()
                     for (i in 0 until enum.length()) {
                         val item = enum.opt(i)
-                        if (item is String && item.length <= 120) safeEnum.put(item)
+                        when (item) {
+                            is String -> if (item.length <= 120)
+                                safeEnum.put(item)
+                            is Boolean -> safeEnum.put(item)
+                            is Number -> if (item.toDouble().isFinite())
+                                safeEnum.put(item)
+                        }
                     }
                     if (safeEnum.length() > 0) out.put("enum", safeEnum)
                 }
