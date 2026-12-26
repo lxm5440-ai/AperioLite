@@ -1112,11 +1112,6 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
         leftMargin = dp(8)
     })
-    chips.addView(smallButton(this, ::dp, "打开 Aperio") { openAperioFromWake() },
-        LinearLayout.LayoutParams(0,
-            LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = dp(8)
-        })
     content.addView(chips)
 
     val scroll = ScrollView(this).apply {
