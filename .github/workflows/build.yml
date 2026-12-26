@@ -69,6 +69,10 @@ jobs:
       fi
    - name: Build signed release APK
      if: steps.signing.outputs.configured == 'true'
+     env:
+      SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+      SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
      run: gradle :app:assembleRelease --stacktrace
    - name: Build debug APK (fallback until signing secrets are configured)
      if: steps.signing.outputs.configured != 'true'
