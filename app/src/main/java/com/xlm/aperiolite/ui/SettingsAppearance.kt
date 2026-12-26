@@ -546,6 +546,8 @@ internal fun MainActivity.buildSettingsAppearance(s: MainActivity.AppState): @Co
                             Text("恢复默认外观", color = Ink)
                         }
 
+                        }
+
                         if (appearanceTab == "orb") {
                         var showAdvancedOrb by remember { mutableStateOf(false) }
                         val showOrbEffects = dotStyle != "image" || dotImageRing
@@ -1089,7 +1091,6 @@ internal fun MainActivity.buildSettingsAppearance(s: MainActivity.AppState): @Co
                                     }
                                 }
                             }
-                        }
                         }
                         }
                         }
