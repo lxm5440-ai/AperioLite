@@ -43,3 +43,15 @@ python3 tools/make_update.py 上一版签名.apk 新版签名.apk \
   这类大件那次差分会变大，清单里有大小，下载前界面会显示。
 - 不要改已发布整包/差分包的文件名和内容，清单里的校验码对不上
   就会自动退回整包（整包也对不上则报错不装）。
+
+
+## 自动升版发差分（CI，2026-12-26 起）
+
+`.github/workflows/build.yml` 已改成每次 `main` 构建成功自动升版发增量，不再靠手动改版本号触发发版：
+
+- 触发：`main` 的 push（命中工作流 paths）或手动 `workflow_dispatch`，且正式签名 secrets 已配置。PR、未配置签名只构建不升版不发 Release。
+- 算版本：构建前下载最新 Release 的签名 APK，以其 `versionCode` 为准 `+1`，`versionName` 末段同步 `+1` 生成新标签（如 `0.57.14 / 281` → `v0.57.15 / 282`）；标签已存在则继续 `+1`。仓库 `app/build.gradle.kts` 已手动升到更高 `versionCode` 时沿用手动版本，不再叠加。
+- 打包：新版本号只写进 CI 工作区副本打进 APK；构建、包名/版本校验、签名证书一致性校验全部通过后，生成 `ap2-<旧code>-to-<新code>.patch` 差分与 `update.json`，连同整包一起创建 Release 并设为 latest。
+- 回写：发版成功后把新版本号写回 `main` 的 `app/build.gradle.kts`、把 `update.json` 同步回 `main` 根目录（均带 `[skip ci]`、只升不降，防倒退与循环触发）。
+- 失败与重跑：构建/发版失败不消耗版本号，下次仍是同一个 `+1`；同一提交已发布过时重跑直接跳过，不重复升版；回写失败也不影响下一次（下次以最新 Release 的 APK 版本为准再 `+1`，自愈）。并发构建排队串行（`cancel-in-progress: false`），保证 `versionCode` 严格逐次 `+1`。
+- 注意：差分只对紧邻上一版生成；手机跳过多个版本时按上文自动回退整包。手动发版流程（上文）仅作 CI 不可用时的兜底。
