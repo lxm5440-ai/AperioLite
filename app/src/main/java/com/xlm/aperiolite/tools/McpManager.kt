@@ -171,6 +171,13 @@ object McpManager {
         return McpOpResult(true, "已添加 MCP「$cleanName」$suffix", view)
     }
 
+    /** 配置变化且未重新握手时，旧成功记录不能继续代表当前连接。 */
+    internal fun verificationMustBeInvalidated(
+        oldUrl: String, newUrl: String, oldTokenEnc: String,
+        newTokenEnc: String, oldEnabled: Boolean, newEnabled: Boolean,
+        verifiedNow: Boolean
+    ): Boolean = !verifiedNow && (oldUrl != newUrl ||
+        oldTokenEnc != newTokenEnc || oldEnabled != newEnabled)
     /**
      * 编辑服务器。newToken 为 null 或空白时保留原有加密令牌，避免误清空；
      * 若要主动清除令牌，请传 clearToken = true。
@@ -225,6 +232,11 @@ object McpManager {
         if (oldName != cleanName) removeMetaEntry(ctx, oldName)
         if (latencyMs != null && toolCount != null) {
             saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "")
+        } else if (verificationMustBeInvalidated(
+                old.url, cleanUrl, old.tokenEnc, nextTokenEnc,
+                old.enabled, enabled, verifiedNow = false)) {
+            // 地址、凭据或启用状态变化后，旧握手记录立即失效。
+            removeMetaEntry(ctx, cleanName)
         }
         val view = listServers(ctx).firstOrNull { it.name == cleanName }
         return McpOpResult(true, "已更新 MCP「$cleanName」", view)
@@ -251,6 +263,7 @@ object McpManager {
             if (it.name == hit.name) it.copy(enabled = enabled) else it
         }
         if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "状态保存失败")
+        if (hit.enabled != enabled) removeMetaEntry(ctx, hit.name)
         val view = listServers(ctx).firstOrNull { it.name == hit.name }
         return McpOpResult(
             true,
