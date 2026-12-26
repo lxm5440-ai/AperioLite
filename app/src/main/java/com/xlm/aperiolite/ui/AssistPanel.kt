@@ -1609,9 +1609,11 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         if (gen != askGen) return@guardUnit
                         busy = false
                         cancelSignal = null
+                        pendingCheckpoint = null
+                        confirmRow?.visibility = View.GONE
                         stopBtn?.visibility = View.GONE
                         statusView?.text =
-                            "续跑失败：" + ErrorText.of(e, "执行未完成")
+                            "续跑中断，无法确认最后一步是否已执行；为避免重复操作，已清除续跑检查点。请先核对实际结果再重新发起。"
                     }
                 }
             }
@@ -1620,9 +1622,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             busy = false
             cancelSignal = null
             stopBtn?.visibility = View.GONE
-            pendingCheckpoint = cp
+            pendingCheckpoint = cp.copy(generation = gen)
             confirmRow?.visibility = View.VISIBLE
-            statusView?.text = "后台繁忙，未开始续跑；可以稍后再确认。"
+            statusView?.text = "后台繁忙，尚未开始执行；可以再次确认续跑。"
         }
     }
 
