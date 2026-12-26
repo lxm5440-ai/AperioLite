@@ -16,8 +16,12 @@ object ConnectorRegistry {
     enum class Health { CONNECTED, NEEDS_CONFIG, NEEDS_AUTH, NEEDS_CHECK, DISABLED, ERROR }
 
     /** A stored GitHub token is configuration, not proof that GitHub still accepts it. */
-    internal fun githubHealth(configured: Boolean): Health =
-        if (configured) Health.NEEDS_CHECK else Health.NEEDS_CONFIG
+    internal fun githubHealth(configured: Boolean, verifiedAtMs: Long = 0L): Health =
+        when {
+            !configured -> Health.NEEDS_CONFIG
+            verifiedAtMs > 0L -> Health.CONNECTED
+            else -> Health.NEEDS_CHECK
+        }
 
 
     data class Snapshot(
@@ -42,12 +46,17 @@ object ConnectorRegistry {
             id = "github",
             kind = Kind.GITHUB,
             displayName = "GitHub",
-            health = githubHealth(ghConfigured),
+            health = githubHealth(ghConfigured, store.accountVerifiedAt("github")),
             summary = if (ghConfigured) {
-                if (ghId.isNotBlank()) "凭据已保存（$ghId）· 待验证连接"
-                else "已保存访问令牌 · 待验证连接"
+                if (ghId.isNotBlank()) {
+                    if (store.accountVerifiedAt("github") > 0L) "已验证账号（$ghId）"
+                    else "凭据已保存（$ghId）· 待验证连接"
+                } else {
+                    if (store.accountVerifiedAt("github") > 0L) "连接已验证"
+                    else "已保存访问令牌 · 待验证连接"
+                }
             } else "未连接",
-            toolCount = if (ghConfigured) 4 else 0
+            toolCount = if (store.accountVerifiedAt("github") > 0L) 4 else 0
         )
 
         // MCP Servers
