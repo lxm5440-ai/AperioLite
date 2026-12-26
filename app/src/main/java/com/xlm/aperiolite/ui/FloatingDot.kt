@@ -682,8 +682,11 @@ class FloatingDotService : Service() {
                         if (!destroyed && (mode == Mode.PANEL || mode == Mode.WAKE)) {
                             val lp = params
                             if (mode == Mode.PANEL) {
-                                val w = lp?.width ?: panelW
-                                val h = lp?.height ?: panelH
+                                // The IME can temporarily shrink this overlay's LayoutParams.
+                                // Keep the canonical chat geometry for both keyboard transitions;
+                                // otherwise the post-send panel can inherit the reduced height.
+                                val w = panelW
+                                val h = panelH
                                 if (imeBottomInset > 0) {
                                     val originY = panelImeOriginY ?: (lp?.y
                                         ?: clampY(anchorY - dp(40), h))
