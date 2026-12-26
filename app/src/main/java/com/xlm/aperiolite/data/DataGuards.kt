@@ -896,6 +896,8 @@ object FakeToolCallGuard {
     */
     fun looksLike(text: String, userText: String = "",
         allowClaim: Boolean = false): Boolean {
+        // 主模型直通：不再用正则把模型正常回复整段替换成固定模板。
+        return false
         if (text.isBlank()) return false
         val u = userText.trim()
         if (hasDirectLabel(text)) return true
@@ -1042,6 +1044,8 @@ object ZeroActionGuard {
                 summaryMode: Boolean = false,
                 alreadyRetried: Boolean = false,
                 withTools: Boolean = true): Verdict {
+        // 主模型直通：不再事后驳回重跑、不再整段撤回或替换模型回复。
+        return Verdict.ALLOW
         if (toolCount > 0 || summaryMode) return Verdict.ALLOW
         val r = reply.trim()
         if (r.isEmpty()) return Verdict.ALLOW
@@ -1215,6 +1219,8 @@ object RefusalGuard {
 
     fun verdict(userText: String, reply: String, toolCount: Int,
                 alreadyRetried: Boolean = false): Verdict {
+        // 主模型直通：不再事后驳回重跑或拼接「更正：……」模板。
+        return Verdict.ALLOW
         if (toolCount > 0) return Verdict.ALLOW
         if (!isOwnTask(userText)) return Verdict.ALLOW
         val r = reply.trim()
