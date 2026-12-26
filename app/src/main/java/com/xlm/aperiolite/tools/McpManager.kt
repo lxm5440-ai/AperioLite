@@ -264,7 +264,7 @@ object McpManager {
         if (latencyMs != null && toolCount != null) {
             saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "", discoveredTools)
             syncDynamicCatalog(ctx)
-        } else if (verificationMustBeInvalidated(
+        } else if (oldName != cleanName || verificationMustBeInvalidated(
                 old.url, cleanUrl, old.tokenEnc, nextTokenEnc,
                 old.enabled, enabled, verifiedNow = false)) {
             // 地址、凭据或启用状态变化后，旧握手记录立即失效。
