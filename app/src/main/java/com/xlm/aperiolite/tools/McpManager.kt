@@ -31,7 +31,8 @@ object McpManager {
     data class McpToolInfo(
         val name: String,
         val description: String,
-        val requiredParams: List<String> = emptyList()
+        val requiredParams: List<String> = emptyList(),
+        val inputSchemaJson: String = """{"type":"object","properties":{}}"""
     )
 
     data class McpOpResult(
@@ -158,6 +159,7 @@ object McpManager {
         }
         val server = McpClient.Server(cleanName, cleanUrl, tokenEnc, enabled)
         var discoveredCount = 0
+        var discoveredTools: List<McpToolInfo> = emptyList()
         var latencyMs: Long? = null
         if (verifyConnection) {
             val started = System.currentTimeMillis()
@@ -169,12 +171,13 @@ object McpManager {
                 return McpOpResult(false, "连接验证失败，未添加：$msg")
             }
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-            discoveredCount = parseTools(result).size
+            discoveredTools = parseTools(result)
+            discoveredCount = discoveredTools.size
         }
         val saved = McpClient.save(ctx, existing + server)
         if (!saved) return McpOpResult(false, "MCP 配置保存失败，未添加")
         if (latencyMs != null) {
-            saveMetaEntry(ctx, cleanName, discoveredCount, latencyMs, "")
+            saveMetaEntry(ctx, cleanName, discoveredCount, latencyMs, "", discoveredTools)
         }
         val view = listServers(ctx).firstOrNull { it.name == cleanName }
         val suffix = if (verifyConnection) "（握手成功，发现 $discoveredCount 个工具）" else "（已保存，未验证连接）"
@@ -225,6 +228,7 @@ object McpManager {
         }
         val updated = McpClient.Server(cleanName, cleanUrl, nextTokenEnc, enabled)
         var toolCount: Int? = null
+        var discoveredTools: List<McpToolInfo> = emptyList()
         var latencyMs: Long? = null
         if (verifyConnection) {
             val started = System.currentTimeMillis()
@@ -235,13 +239,14 @@ object McpManager {
                 return McpOpResult(false, "连接验证失败，未保存修改：${ErrorText.of(e, "连接异常")}")
             }
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-            toolCount = parseTools(result).size
+            discoveredTools = parseTools(result)
+            toolCount = discoveredTools.size
         }
         val nextList = existing.map { if (it.name == oldName) updated else it }
         if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "MCP 配置保存失败")
         if (oldName != cleanName) removeMetaEntry(ctx, oldName)
         if (latencyMs != null && toolCount != null) {
-            saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "")
+            saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "", discoveredTools)
         } else if (verificationMustBeInvalidated(
                 old.url, cleanUrl, old.tokenEnc, nextTokenEnc,
                 old.enabled, enabled, verifiedNow = false)) {
@@ -294,7 +299,7 @@ object McpManager {
             val res = McpClient.call(server, "tools/list", JSONObject())
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             val tools = parseTools(res)
-            saveMetaEntry(ctx, server.name, tools.size, latency, "")
+            saveMetaEntry(ctx, server.name, tools.size, latency, "", tools)
             McpTestResult(true, server.name, latency, tools.size, tools)
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
@@ -330,7 +335,15 @@ object McpManager {
                     reqArr.optString(j).takeIf { it.isNotBlank() }
                 }
             }
-            McpToolInfo(toolName, desc, required)
+            val schemaJson = schema?.let {
+                runCatching { it.toString().take(12000) }.getOrDefault("")
+            }?.takeIf { raw ->
+                raw.isNotBlank() && runCatching {
+                    val parsed = JSONObject(raw)
+                    parsed.optString("type") == "object"
+                }.getOrDefault(false)
+            } ?: """{"type":"object","properties":{}}"""
+            McpToolInfo(toolName.take(80), desc, required.take(40), schemaJson)
         }
     }
 
@@ -357,7 +370,8 @@ object McpManager {
         name: String,
         toolCount: Int,
         latencyMs: Long,
-        lastError: String
+        lastError: String,
+        tools: List<McpToolInfo> = emptyList()
     ) {
         val map = loadMeta(ctx)
         map[name] = JSONObject()
@@ -366,6 +380,18 @@ object McpManager {
             .put("latencyMs", latencyMs)
             .put("lastError", lastError.take(200))
             .put("checkedAt", System.currentTimeMillis())
+            .put("tools", JSONArray().also { arr ->
+                tools.take(80).forEach { tool ->
+                    arr.put(JSONObject()
+                        .put("name", tool.name.take(80))
+                        .put("description", tool.description.take(240))
+                        .put("required", JSONArray(tool.requiredParams.take(40)))
+                        .put("inputSchema", runCatching {
+                            JSONObject(tool.inputSchemaJson).toString().take(12000)
+                        }.getOrDefault("""{"type":"object","properties":{}}"""))
+                    )
+                }
+            })
         saveMetaMap(ctx, map)
     }
 
