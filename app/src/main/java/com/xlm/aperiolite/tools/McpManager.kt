@@ -96,6 +96,9 @@ object McpManager {
     internal fun canInvokeTools(lastCheckedAtMs: Long, lastError: String): Boolean =
         lastCheckedAtMs > 0L && lastError.isBlank()
 
+    internal fun isDiscoveredTool(requested: String, discovered: Set<String>): Boolean =
+        requested.isNotBlank() && requested in discovered
+
     fun call(ctx: Context, name: String, method: String, params: JSONObject? = null): JSONObject {
         val server = McpClient.servers(ctx).firstOrNull { it.name == name && it.enabled }
             ?: throw IllegalStateException("未找到已启用的 MCP 服务器「$name」")
@@ -107,7 +110,7 @@ object McpManager {
             }
             val requestedTool = params?.optString("name").orEmpty()
             val knownTools = cachedTools(ctx, name).map { it.name }.toSet()
-            if (requestedTool.isBlank() || requestedTool !in knownTools) {
+            if (!isDiscoveredTool(requestedTool, knownTools)) {
                 throw SecurityException("MCP工具不在最近一次验证发现的清单中，请重新测试连接并刷新工具目录")
             }
         }
