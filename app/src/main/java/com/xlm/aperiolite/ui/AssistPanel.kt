@@ -678,6 +678,15 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         ServiceGuard.guardUnit("AssistPanel") {
             panelShown = false
             voiceStartGeneration++
+            // 面板隐藏即结束本入口当前轮：不能让后台模型
+            // 在用户已离开后继续规划/排队执行。只取消本面板
+            // 自己的 OneShot 请求，不调用全局 Stop，避免误停
+            // 主聊天、通话或悬浮窗正在执行的任务。
+            askGen++
+            cancelSignal?.cancel()
+            cancelSignal = null
+            busy = false
+            stopBtn?.visibility = View.GONE
             super.onHide()
             endContinuousVoice("助手面板已关闭，语音已停止。")
         }
@@ -688,7 +697,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         voiceStartGeneration++
         // 销毁竞态兜底：朗读/识别已关再关、迟到回调都只记日志；
         // 先摘引用再关，关的过程中回调进来也拿不到半截对象
-        ServiceGuard.guardUnit("AssistPanel") { cancelSignal?.cancel() }
+        ServiceGuard.guardUnit("AssistPanel") {
+            askGen++
+            cancelSignal?.cancel()
+            cancelSignal = null
+            busy = false
+        }
         val sp = speaker; speaker = null
         ServiceGuard.guardUnit("AssistPanel") { sp?.shutdown() }
         val rec = recognizer; recognizer = null
@@ -1648,6 +1662,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     private fun closePanel() {
         askGen++
         cancelSignal?.cancel()
+        cancelSignal = null
+        busy = false
+        stopBtn?.visibility = View.GONE
         speaker?.stop()
         recognizer?.cancel()
         releaseMicHold()
