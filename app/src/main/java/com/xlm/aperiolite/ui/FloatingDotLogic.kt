@@ -2,7 +2,26 @@ package com.xlm.aperiolite.ui
 
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.WindowManager
 import kotlin.math.max
+
+
+/** Toggle IME focus only while an overlay editor is active. */
+internal fun updateFloatingDotImeFocus(
+    manager: WindowManager?, view: View?, params: WindowManager.LayoutParams?,
+    enabled: Boolean
+) {
+    val lp = params ?: return; val target = view ?: return
+    val flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+    val flags = if (enabled) lp.flags and flag.inv() else lp.flags or flag
+    if (lp.flags == flags) return
+    lp.flags = flags
+    lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+        WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+    runCatching { manager?.updateViewLayout(target, lp) }
+        .onFailure { AppLog.swallowed("FloatingDotIme", it) }
+}
 
 // 从 FloatingDot.kt 顶部拆出（AP 瘦身本地攒批）：顶层缓存正则 + 六个纯逻辑对象
 // （CircleDrop/WakeFollowUp/WakeAnswer/WakeAck/PanelVoicePreview/TaskStop）。

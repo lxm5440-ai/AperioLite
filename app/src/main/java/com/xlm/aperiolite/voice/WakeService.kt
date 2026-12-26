@@ -2299,16 +2299,10 @@ class WakeService : Service() {
             setTextColor(Color.rgb(36, 52, 71))
             textSize = 16f
             setPadding(dp(22), dp(13), dp(22), dp(13))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.argb(238, 244, 250, 255),
-                    Color.argb(228, 196, 228, 255),
-                    Color.argb(232, 255, 220, 238)
-                )
-            ).apply {
-                cornerRadius = dp(28).toFloat()
-                setStroke(maxOf(1, dp(1)), Color.argb(210, 255, 255, 255))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(24).toFloat()
+                setStroke(maxOf(1, dp(1)), Color.rgb(230, 236, 244))
             }
             elevation = dp(10).toFloat()
             setOnClickListener {

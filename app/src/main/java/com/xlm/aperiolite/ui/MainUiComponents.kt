@@ -62,7 +62,7 @@ private val CardShape16 = RoundedCornerShape(16.dp)
 private val CardShape12 = RoundedCornerShape(12.dp)
 private val ThumbShape14 = RoundedCornerShape(14.dp)
 private val DeviceSpaceBrush = Brush.linearGradient(
-    listOf(Color(0xFFD6EBFF), AccentLight, Accent))
+    listOf(Color(0xFFF8FAFC), Color(0xFFEEF2F6)))
 private val AppearanceThumbBrush = Brush.linearGradient(
     listOf(Color(0xFFF1F4F9), Color(0xFFE9EEF5)))
 private val WallpaperWhiteOverlay = Color.White.copy(alpha = 0.16f)

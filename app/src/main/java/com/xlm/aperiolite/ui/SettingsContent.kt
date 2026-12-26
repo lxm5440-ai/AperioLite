@@ -574,98 +574,74 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     }
                                     val reason = verdict
                                         .substringAfter(":", "")
-                                    Column(
+                                    Row(
                                         Modifier.fillMaxWidth()
                                             .settingsSurface(surfaceColor =
                                                 if (model == id)
-                                                    Color(0xFFD6EBFF)
-                                                else Color.White.copy(alpha = 0.8f))
+                                                    Color(0xFFF1F4F8)
+                                                else Color.White)
                                             .clickable {
                                                 model = id
-                                                showModelListWindow =
-                                                    false
+                                                showModelListWindow = false
                                                 modelTestResult = ""
                                                 notice = when {
                                                     verdict == "ok" ->
-                                                        "已选 " + id +
-                                                            "，点②检测能力"
-                                                    verdict.startsWith(
-                                                        "needkey") ->
-                                                        "已选 " + id +
-                                                            "，但需密钥"
-                                                    verdict.startsWith(
-                                                        "fail") ->
-                                                        "已选 " + id +
-                                                            "，但不可用：" +
-                                                            reason
-                                                    else -> "已选 " + id +
-                                                        "，等检测结果"
+                                                        "已选 " + id + "，点②检测能力"
+                                                    verdict.startsWith("needkey") ->
+                                                        "已选 " + id + "，但需密钥"
+                                                    verdict.startsWith("fail") ->
+                                                        "已选 " + id + "，但不可用：" + reason
+                                                    else -> "已选 " + id + "，等检测结果"
                                                 }
-                                            }.padding(horizontal = 10.dp,
-                                                vertical = 7.dp),
-                                        verticalArrangement =
-                                            Arrangement.spacedBy(4.dp)
+                                            }
+                                            .padding(horizontal = 8.dp,
+                                                vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment =
-                                                Alignment.CenterVertically,
-                                            horizontalArrangement =
-                                                Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(id, color = Ink,
-                                                fontSize = 13.sp,
-                                                fontWeight =
-                                                    FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow =
-                                                    TextOverflow.Ellipsis,
-                                                modifier =
-                                                    Modifier.weight(1f))
-                                            Text(badge.first,
-                                                color = badge.second,
-                                                fontSize = 11.sp,
-                                                fontWeight =
-                                                    FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier
-                                                    .border(1.dp,
-                                                        badge.second.copy(
-                                                            alpha = 0.55f),
-                                                        RoundedCornerShape(
-                                                            999.dp))
-                                                    .padding(
-                                                        horizontal = 7.dp,
-                                                        vertical = 1.dp))
-                                        }
-                                        // 每个模型的能力一眼看清（预计）
-                                        CapabilityChips(
-                                            ModelToolSupport.guessBadges(
-                                                base, id),
-                                            prefix = "预计")
-                                        val ctxTokens =
-                                            modelContexts[id] ?: 0L
-                                        Text(if (ctxTokens > 0)
-                                            "上下文 " + ModelCapabilities
-                                                .contextText(ctxTokens)
-                                            else "上下文 接口没给",
-                                            color = if (ctxTokens > 0)
-                                                Color(0xFF1E9E57)
-                                                else SubInk,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold)
-                                        val sub = when {
-                                            reason.isNotEmpty() &&
-                                                verdict != "ok" -> reason
-                                            name.isNotEmpty() &&
-                                                name != id -> name
-                                            else -> ""
-                                        }
-                                        if (sub.isNotEmpty()) {
-                                            Text(sub, color = SubInk,
-                                                fontSize = 11.sp,
-                                                maxLines = 2)
-                                        }
+                                        Text(id, color = Ink,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f))
+                                        Text(badge.first,
+                                            color = badge.second,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .border(1.dp,
+                                                    badge.second.copy(alpha = 0.45f),
+                                                    RoundedCornerShape(999.dp))
+                                                .padding(horizontal = 6.dp,
+                                                    vertical = 2.dp))
+                                        ModelToolSupport.guessBadges(base, id)
+                                            .take(4).forEach { (label, state) ->
+                                                val chipColor = when (state) {
+                                                    ModelCapabilities.YES -> Color(0xFF1E9E57)
+                                                    ModelCapabilities.NO -> Color(0xFFD93A2B)
+                                                    ModelCapabilities.PARTIAL -> Color(0xFFD9822B)
+                                                    else -> SubInk
+                                                }
+                                                Box(
+                                                    Modifier.clip(RoundedCornerShape(999.dp))
+                                                        .background(chipColor.copy(alpha = 0.09f))
+                                                        .border(1.dp,
+                                                            chipColor.copy(alpha = 0.35f),
+                                                            RoundedCornerShape(999.dp))
+                                                        .padding(horizontal = 5.dp,
+                                                            vertical = 2.dp)
+                                                ) {
+                                                    Text(label + ModelCapabilities.mark(state),
+                                                        color = chipColor,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        softWrap = false)
+                                                }
+                                            }
                                     }
                                 }
                                 if (shownModels.isEmpty()) {

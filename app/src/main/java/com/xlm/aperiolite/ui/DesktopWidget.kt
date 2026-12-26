@@ -198,18 +198,11 @@ class WidgetInputActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             setPadding(dp(18), 0, dp(18), 0)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                if (primary) intArrayOf(
-                    Color.parseColor("#BFE2FF"),
-                    Color.parseColor("#DCCFF8"),
-                    Color.parseColor("#FFD3E6"))
-                else intArrayOf(
-                    Color.parseColor("#B3FFFFFF"),
-                    Color.parseColor("#B3FFFFFF"))
-            ).apply {
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(if (primary) Color.rgb(241, 245, 249)
+                    else Color.WHITE)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.rgb(230, 236, 244))
             }
             isClickable = true
             setOnClickListener { onClick() }

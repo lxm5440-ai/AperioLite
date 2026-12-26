@@ -211,7 +211,6 @@ class FloatingDotService : Service() {
     // 会话持有待命让开令牌：听/生成/朗读/等确认整段持有，
     // 不靠 15 秒暂停租约（长答/等确认时待命会自己回来双开）
     private val micHoldToken = Any()
-
     private fun acquireBarge() {
         WakeService.holdStandbyForSession(micHoldToken)
         CallBargeIn.acquire(this, bargeToken, callMode = false,
@@ -774,8 +773,7 @@ class FloatingDotService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
             x = edgeX(); DisplayRefresh.applyTo(this, this@FloatingDotService)
             y = clampY(anchorY, edgeH)
         }
@@ -1204,26 +1202,7 @@ class FloatingDotService : Service() {
         refreshStatus()
         scheduleIdle()
     }
-
-    /**
-     * Overlay windows are not focusable by default so the floating dot does
-     * not steal keyboard focus. Enable IME focus only while an in-window
-     * editor is active; ADJUST_RESIZE then keeps the editor above the keyboard.
-     */
-    internal fun setOverlayImeFocus(enabled: Boolean) {
-        val lp = params ?: return
-        val view = root ?: return
-        val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val nextFlags = if (enabled) lp.flags and notFocusable.inv()
-            else lp.flags or notFocusable
-        if (lp.flags == nextFlags) return
-        lp.flags = nextFlags
-        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
-        runCatching { wm?.updateViewLayout(view, lp) }
-            .onFailure { AppLog.swallowed("FloatingDotIme", it) }
-    }
-
+    internal fun setOverlayImeFocus(enabled: Boolean) = updateFloatingDotImeFocus(wm, root, params, enabled)
     private fun moveTo(x: Int, y: Int, w: Int, h: Int, animated: Boolean) {
         val lp = params ?: return
         val view = root ?: return

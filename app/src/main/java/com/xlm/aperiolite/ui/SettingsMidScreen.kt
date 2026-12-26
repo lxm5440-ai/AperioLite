@@ -1035,8 +1035,8 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                         if (settingsSection == "device") {
                             // 设备空间独立页：手机连接电脑端传文件，不进设置
                             DeviceCard("设备状态",
-                                listOf(Color(0xFFF4FAFF), Color(0xFFD6EBFF),
-                                    Color(0xFFFFE3EC))) {
+                                listOf(Color(0xFFFFFFFF), Color(0xFFF8FAFC),
+                                    Color(0xFFF1F4F8))) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     DeviceSpaceIcon(36.dp)
                                     Spacer(Modifier.width(10.dp))

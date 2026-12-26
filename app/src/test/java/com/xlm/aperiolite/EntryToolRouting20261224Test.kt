@@ -84,8 +84,10 @@ class EntryToolRouting20261224Test {
         assertTrue(s.contains("planToolLoopNext"))
         assertTrue(s.contains("resetToolLoopLedger"))
         assertTrue(s.contains("stripSucceeded"))
-        // 确认暂停明说未执行回 AP，不回模型绕过
-        assertTrue(s.contains("面板里不直接办、未执行"))
+        // 确认暂停保留检查点，可从原步骤继续，且允许明确取消。
+        assertTrue(s.contains("AssistPendingCheckpoint"))
+        assertTrue(s.contains("确认并继续"))
+        assertTrue(s.contains("取消这批操作"))
         // 带屏幕只答不调，界面文案明说
         assertTrue(s.contains("带上当前屏幕时只根据屏幕回答、不调工具"))
     }

@@ -191,7 +191,7 @@ internal val UserBubbleBrush = Brush.verticalGradient(listOf(
 internal val AssistantBubbleBrush = Brush.linearGradient(
     listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.92f)))
 internal val SelectedBubbleBrush = Brush.linearGradient(
-    listOf(Color(0xFFD6EBFF), Color(0xFFD6EBFF)))
+    listOf(Color(0xFFF1F4F8), Color(0xFFF1F4F8)))
 internal val UserAvatarBrush = Brush.verticalGradient(
     listOf(Color(0xFFE9EEF5), Color(0xFFE9EEF5)))
 internal val AssistantAvatarBrush = Brush.verticalGradient(
