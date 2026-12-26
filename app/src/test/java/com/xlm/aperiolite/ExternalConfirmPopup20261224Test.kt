@@ -22,6 +22,21 @@ class ExternalConfirmPopup20261224Test {
     @Before fun setUp() = ExternalTaint.clear()
     @After fun tearDown() = ExternalTaint.clear()
 
+    @Test fun mailSendAlwaysRequiresItsOwnExplicitApproval() {
+        val args = """{"to":"user@example.com","subject":"hello","body":"test"}"""
+        // 即使用户原话明确说了发送，也先展示最终邮件内容并请求单独确认。
+        assertTrue(ExternalTaint.needsConfirm(
+            "gmail_send_message", args, "", tainted = true, now = t0))
+        assertTrue(ExternalTaint.needsConfirm(
+            "outlook_send_message", args, "", tainted = true, now = t0))
+        ExternalTaint.approveTool("gmail_send_message", args, t0)
+        assertFalse(ExternalTaint.needsConfirm(
+            "gmail_send_message", args, "", tainted = true, now = t0 + 1000))
+        // Gmail 的批准不能放行 Outlook。
+        assertTrue(ExternalTaint.needsConfirm(
+            "outlook_send_message", args, "", tainted = true, now = t0 + 1000))
+    }
+
     @Test fun ownDeleteInstructionNeverPops() {
         // 截图原话与同类说法，污染期内也直接办
         for (text in listOf("扫描手机删除apk文件",
