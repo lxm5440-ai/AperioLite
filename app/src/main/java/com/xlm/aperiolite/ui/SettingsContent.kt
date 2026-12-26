@@ -1007,6 +1007,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotStyle by remember {
                             mutableStateOf(store.dotStyle)
                         }
+                        var dotGlow by remember { mutableFloatStateOf(store.dotGlow) }
+                        var dotMotion by remember { mutableFloatStateOf(store.dotMotion) }
+                        var dotCoreScale by remember { mutableFloatStateOf(store.dotCoreScale) }
                         SectionCard("悬浮光点", "可选形态，并自定义颜色、尺寸与透明度") {
                             Text("光点形态", color = SubInk, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1108,12 +1111,42 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     modifier = Modifier.width(42.dp),
                                     textAlign = TextAlign.End)
                             }
+                            Text("高级光效", color = SubInk, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            listOf(
+                                Triple("光晕强度", dotGlow, 0f..1f),
+                                Triple("动画速度", dotMotion, 0f..2f),
+                                Triple("核心大小", dotCoreScale, 0.65f..1.35f)
+                            ).forEach { (label, value, range) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(label, color = Ink, fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f))
+                                        Text((value * 100).roundToInt().toString() + "%",
+                                            color = SubInk, fontSize = 12.sp)
+                                    }
+                                    Slider(value = value, onValueChange = { next ->
+                                        when (label) {
+                                            "光晕强度" -> { dotGlow = next; store.dotGlow = next }
+                                            "动画速度" -> { dotMotion = next; store.dotMotion = next }
+                                            else -> { dotCoreScale = next; store.dotCoreScale = next }
+                                        }
+                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                    }, valueRange = range)
+                                }
+                            }
                             OutlinedButton(onClick = {
                                 dotUseAppTheme = true
                                 dotTint = "sky"
                                 dotSize = 68f
                                 dotOpacity = 0.94f
                                 dotStyle = "halo"
+                                dotGlow = 0.72f
+                                dotMotion = 1f
+                                dotCoreScale = 1f
+                                store.dotGlow = 0.72f
+                                store.dotMotion = 1f
+                                store.dotCoreScale = 1f
                                 store.dotUseAppTheme = true
                                 store.dotTint = "sky"
                                 store.dotSize = 68
