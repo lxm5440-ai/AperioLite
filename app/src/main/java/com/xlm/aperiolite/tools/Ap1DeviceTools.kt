@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.Geocoder
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
@@ -25,6 +26,7 @@ import com.xlm.aperiolite.device.BluetoothHub
 import com.xlm.aperiolite.device.BluetoothLogic
 import com.xlm.aperiolite.device.BtIntent
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -465,12 +467,32 @@ private fun locationTool() = Ap1Tool(
                     "打开定位开关到窗边再试")
             else {
                 val ageSec = (System.currentTimeMillis() - loc.time) / 1000
-                ToolResult(true, "当前位置：纬度 " +
+                val place = runCatching {
+                    if (!Geocoder.isPresent()) null
+                    else {
+                        @Suppress("DEPRECATION")
+                        val addr = Geocoder(ctx, Locale.CHINA)
+                            .getFromLocation(loc.latitude, loc.longitude, 1)
+                            ?.firstOrNull()
+                        if (addr == null) null
+                        else listOfNotNull(
+                            addr.adminArea,
+                            addr.locality?.takeIf { it != addr.adminArea },
+                            addr.subLocality,
+                            addr.thoroughfare
+                        ).filter { it.isNotBlank() }.joinToString("")
+                            .ifBlank { addr.getAddressLine(0) }
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val head = if (place != null) "当前位置：$place（纬度 "
+                    else "当前位置：纬度 "
+                val tail = if (place != null) "）" else ""
+                ToolResult(true, head +
                     "%.6f".format(loc.latitude) + "，经度 " +
                     "%.6f".format(loc.longitude) +
                     "，精度约 " + loc.accuracy.toInt() + " 米" +
-                    if (ageSec > 60) "（" + (ageSec / 60) +
-                        "分钟前的位置）" else "（刚刚）")
+                    (if (ageSec > 60) "，" + (ageSec / 60) +
+                        "分钟前" else "，刚刚") + tail)
             }
         }
     }

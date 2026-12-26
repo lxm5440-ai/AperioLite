@@ -57,7 +57,7 @@ object ModelShortlist {
      *  只会整轮报错，那是能力事实不是规则限制）。 */
     const val MIN_PICKED = 12
     const val MAX_PICKED = 64
-    const val DEFAULT_PICK_LIMIT = 32
+    const val DEFAULT_PICK_LIMIT = 48
 
     /**
      * 用户口头怎么说（键是真实 nameEn）。模型认的是工具
@@ -143,7 +143,36 @@ object ModelShortlist {
         "github_list_issues" to listOf("issue", "Issue", "仓库问题"),
         "github_list_pull_requests" to listOf("PR", "pr", "拉取请求", "合并请求"),
         "github_action_logs" to listOf("报错日志", "失败日志", "编译报错",
-            "为什么失败", "看报错", "CI报错", "构建报错"))
+            "为什么失败", "看报错", "CI报错", "构建报错"),
+        "device_location" to listOf("我在哪", "我的位置", "当前位置", "查位置",
+            "定位", "在哪个城市", "所在城市", "本地天气", "这边天气", "这里天气"),
+        "bluetooth_devices" to listOf("已配对蓝牙", "蓝牙列表", "连了哪些蓝牙"),
+        "dial" to listOf("打电话", "拨号", "拨给", "呼叫"),
+        "add_calendar" to listOf("加日程", "新建日程", "添加到日历", "记个日程"),
+        "open_calendar" to listOf("打开日历", "看日历", "看日程"),
+        "open_camera" to listOf("打开相机", "拍照", "开相机"),
+        "open_gallery" to listOf("打开相册", "看照片", "看相册"),
+        "open_downloads" to listOf("打开下载", "下载目录"),
+        "open_settings" to listOf("打开设置", "系统设置"),
+        "recent_notifications" to listOf("最近通知", "看通知", "有什么通知", "通知栏"),
+        "file_info" to listOf("文件信息", "文件多大", "文件详情"),
+        "copy_file" to listOf("复制文件", "拷贝文件"),
+        "move_file" to listOf("移动文件", "挪文件"),
+        "file_zip" to listOf("压缩文件", "打包zip", "打包成压缩包"),
+        "file_unzip" to listOf("解压文件", "解压缩", "解压"),
+        "image_compress" to listOf("压缩图片", "图片压缩", "压小图片"),
+        "image_convert" to listOf("转换图片格式", "转成jpg", "转成png", "图片转格式"),
+        "local_summary" to listOf("总结这段", "本地总结", "做个摘要"),
+        "make_doc" to listOf("生成文档", "做个文档", "导出文档"),
+        "github_trending" to listOf("GitHub热门", "GitHub趋势", "热门项目", "今日热门"),
+        "github_query" to listOf("查GitHub", "搜仓库", "看GitHub"),
+        "github_create_issue" to listOf("建issue", "提issue", "创建issue"),
+        "gmail_list_messages" to listOf("查邮件", "看邮件", "Gmail邮件", "最近邮件"),
+        "gmail_read_message" to listOf("读邮件", "看这封邮件"),
+        "gmail_send_message" to listOf("发邮件", "回邮件", "Gmail发送"),
+        "outlook_list_messages" to listOf("Outlook邮件", "查Outlook"),
+        "outlook_read_message" to listOf("读Outlook邮件"),
+        "outlook_send_message" to listOf("发Outlook邮件"))
 
     /** 一个工具的口语说法：内置表优先；外装插件用中文名
      *  抽简称（去掉「工具/插件/应用」后缀，登记/记录这类

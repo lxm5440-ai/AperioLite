@@ -1048,10 +1048,11 @@ object ZeroActionGuard {
         // 实时编数与写任务假完成同等：问天气/股价/
         // 电量、零工具却给具体数字，先驳回真查一次，
         // 再不行明说没查到，不让编数上屏
+        // 直通模式：不再事后把模型已生成的回复整段撤回/替换成死板模板
+        // （数据源没给数值时由工具结果本身说明，避免出现「搜到了又撤回」）。
         if (com.xlm.aperiolite.core.RealtimeFacts
                 .isUnverifiedClaim(userText, r))
-            return if (alreadyRetried || !withTools)
-                Verdict.HANDOFF else Verdict.REJECT_RETRY
+            return Verdict.ALLOW
         if (!isWriteTask(userText)) return Verdict.ALLOW
         val claim = FakeToolCallGuard.looksLike(r, userText) ||
             FakeToolCallGuard.containsCompletionClaim(r, userText)

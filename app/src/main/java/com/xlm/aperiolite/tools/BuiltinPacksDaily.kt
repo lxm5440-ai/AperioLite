@@ -37,6 +37,69 @@ internal fun builtinPackDaily(): Pair<PluginManifest, Plugin> =
                     .format(Date()))
         }))
 
+private fun extractWeatherCity(raw: String): String? {
+    val hit = listOf("天气", "气温", "预报", "下雨", "下雪", "温度", "冷不冷", "热不热")
+        .any { it in raw }
+    if (!hit) return null
+    var c = raw
+    listOf(
+        "未来三天", "三天", "未来一周", "一周", "几天", "大后天", "后天", "明天", "今天",
+        "天气预报", "天气", "预报", "气温", "温度", "怎么样", "如何", "冷不冷", "热不热",
+        "会不会下雨", "下雨吗", "下雨", "下雪", "帮我查", "查一下", "查查", "看看", "查",
+        "现在", "最近", "本地", "这里", "这边", "附近", "当前位置", "当地", "所在",
+        "的", "吗", "呢", "啊", "？", "?", "。", "，"
+    ).forEach { c = c.replace(it, " ") }
+    c = c.trim().replace(Regex("\\s+"), "")
+    return c.takeIf { it.length in 2..16 }
+}
+
+private fun fetchWeatherWttr(city: String): String? = runCatching {
+    val url = "https://wttr.in/" + URLEncoder.encode(city, "UTF-8") +
+        "?format=j1&lang=zh-cn"
+    val req = Request.Builder().url(url)
+        .header("User-Agent", "curl/8.0 AperioLite").build()
+    val body = sharedHttp.newCall(req).execute().use { r ->
+        if (!r.isSuccessful) return@runCatching null
+        SharedHttp.limitedTruncate(r, 128 * 1024)
+    }
+    val json = org.json.JSONObject(body)
+    val cur = json.optJSONArray("current_condition")?.optJSONObject(0)
+    val curTemp = cur?.optString("temp_C").orEmpty()
+    val curDesc = cur?.optJSONArray("lang_zh-cn")?.optJSONObject(0)
+        ?.optString("value")?.ifBlank { null }
+        ?: cur?.optJSONArray("weatherDesc")?.optJSONObject(0)
+            ?.optString("value").orEmpty()
+    val days = json.optJSONArray("weather") ?: return@runCatching null
+    val lines = mutableListOf<String>()
+    lines += "${city}天气预报（数据源 wttr.in）："
+    if (curTemp.isNotBlank() || curDesc.isNotBlank()) {
+        lines += "当前：${curDesc} ${curTemp}°C".trim()
+    }
+    val labels = listOf("今天", "明天", "后天")
+    for (i in 0 until minOf(3, days.length())) {
+        val d = days.optJSONObject(i) ?: continue
+        val date = d.optString("date")
+        val minC = d.optString("mintempC")
+        val maxC = d.optString("maxtempC")
+        val hourly = d.optJSONArray("hourly")
+        val mid = hourly?.optJSONObject(minOf(4, hourly.length() - 1).coerceAtLeast(0))
+        val desc = mid?.optJSONArray("lang_zh-cn")?.optJSONObject(0)
+            ?.optString("value")?.ifBlank { null }
+            ?: mid?.optJSONArray("weatherDesc")?.optJSONObject(0)
+                ?.optString("value").orEmpty()
+        var maxRain = 0
+        if (hourly != null) {
+            for (h in 0 until hourly.length()) {
+                val p = hourly.optJSONObject(h)?.optString("chanceofrain")?.toIntOrNull() ?: 0
+                if (p > maxRain) maxRain = p
+            }
+        }
+        val tag = labels.getOrNull(i) ?: date
+        lines += "${tag}（${date}）：${desc}，${minC}°C ~ ${maxC}°C，最高降水概率 ${maxRain}%"
+    }
+    if (lines.size <= 1) null else lines.joinToString("\n")
+}.getOrNull()
+
 internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
     builtinPack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
         "联网搜索并返回结果摘要。天气、新闻、股价、汇率、" +
@@ -59,9 +122,14 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
         val cached = searchCache?.takeIf { it.first == q &&
             System.currentTimeMillis() - it.second.first < 60_000 }
             ?.second?.second
+        val weatherCity = extractWeatherCity(q)
+        val wtResult = if (weatherCity != null && cached == null) fetchWeatherWttr(weatherCity) else null
         if (q.isEmpty()) ToolResult(false, "没搜：还没说搜什么，告诉我关键词就搜")
         else if (cached != null) ToolResult(true, cached)
-        else try {
+        else if (wtResult != null) {
+            searchCache = q to (System.currentTimeMillis() to wtResult)
+            ToolResult(true, wtResult)
+        } else try {
             val client = sharedHttp
             val req = Request.Builder()
                 .url("https://www.bing.com/search?format=rss&q=" +
@@ -88,18 +156,23 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
                         clean(m.groupValues[2])
                 }.toList()
             if (items.isEmpty())
-                ToolResult(false, "没搜到「$q」，稍后再试一次")
+                ToolResult(false, "没搜到「$q」的有效实时数据（数据源未返回具体内容）。" +
+                    "请如实告诉用户没查到，禁止编造数字，禁止回复「请稍等我将再次搜索」这种空承诺。")
             else {
+                val note = if (weatherCity != null)
+                    "\n\n（注意：以上仅为网页摘要，不含实时天气数值；" +
+                        "若摘要里没有具体温度和天气状况，请如实说明未拿到预报数据，禁止编造。）"
+                    else ""
                 val out = "搜索「$q」：\n" +
                     items.take(5).joinToString("\n\n") +
-                    if (items.size > 5) "\n\n（只列前5条，还有更多）"
-                    else ""
+                    (if (items.size > 5) "\n\n（只列前5条，还有更多）" else "") +
+                    note
                 searchCache = q to (System.currentTimeMillis() to out)
                 ToolResult(true, out)
             }
             }
         } catch (_: Exception) {
-            ToolResult(false, "搜索失败，检查网络")
+            ToolResult(false, "搜索失败，检查网络；请如实说明，禁止编造或说「请稍等我再搜」。")
         } }, SimpleTool("GitHub 今日热门", "github_trending",
             "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
             listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
@@ -315,7 +388,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             else {
                 val obj = runCatching { org.json.JSONObject(t.trim()) }.getOrNull()
                 val runId = obj?.optLong("run_id", 0L)?.takeIf { it > 0L }
-                    ?: Regex("/runs/(\\d+)").find(t)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    ?: Regex("/runs/(\d+)").find(t)?.groupValues?.getOrNull(1)?.toLongOrNull()
                     ?: 0L
                 GithubConnector.getWorkflowRunFailureLog(ctx, pair.first, pair.second, runId)
             }

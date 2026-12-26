@@ -384,9 +384,13 @@ object AutoToolRouter {
             "write_file" to "新建/保存文件内容",
             "delete_files" to "删除文件；只是找/读不用它"),
         setOf("web_search", "browser_open", "read_url") to mapOf(
-            "web_search" to "联网搜索关键词/实时信息（天气新闻股价汇率比分路况）找信息",
+            "web_search" to "联网搜索关键词/实时信息（天气已内置结构化预报兜底，也查新闻股价汇率比分路况）",
             "browser_open" to "打开一个具体网址/网页",
             "read_url" to "读取一个已知链接的内容"),
+        setOf("device_location", "nearby_poi", "web_search") to mapOf(
+            "device_location" to "查手机当前城市/区县与经纬度；问本地天气或附近但未说城市时先调它",
+            "nearby_poi" to "搜某地或当前位置附近的地点/店铺",
+            "web_search" to "已知城市名后查天气预报，或查新闻/实时资料"),
         setOf("ledger", "todo_list", "quick_note",
             "set_reminder") to mapOf(
             "ledger" to "记收支金额，不是待办/笔记",
@@ -420,7 +424,7 @@ object AutoToolRouter {
      *  主模型看到的工具说明被砍掉后半截。重复调用幂等
      *  （已带【消歧】的不再追加）。 */
     internal fun applyDisambiguation(toolsArr: JSONArray,
-                                     descCap: Int? = 280) {
+                                     descCap: Int? = 600) {
         val present = mutableSetOf<String>()
         for (i in 0 until toolsArr.length()) {
             val fn = toolsArr.optJSONObject(i)
@@ -482,7 +486,12 @@ object AutoToolRouter {
                 "只有用户明确要求打开某个网址、进入网站或操作网页时才选 browser_open，" +
                 "不要把「帮我搜/查找/搜集」误判成打开网页；" +
                 "web_search 的结果必须交回聊天模型归纳成简短答案，不能原样复制搜索片段；" +
-                "（天气没有单独工具），电量/存储选 system_status，" +
+                "只从当前提供的工具清单里选，绝不假设或虚构清单外未启用的工具；" +
+                "用户问本地/明天天气或附近但没说城市名时，若清单里有 device_location 先调它拿当前城市/区县，" +
+                "禁止在有 device_location 时回答「无法访问位置」；" +
+                "已知城市名查天气直接走 web_search（已内置 wttr.in 结构化预报兜底）；" +
+                "若工具返回空结果或没拿到具体数值，直接如实说明，禁止编造，禁止说「请稍等我将再次搜索」；" +
+                "电量/存储选 system_status，" +
                 "时间日期选 datetime，这类实时信息靠工具查才准，" +
                 "不要凭记忆编；" +
                 "一句话里有几件互相独立的事，就一次选几个工具" +

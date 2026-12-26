@@ -326,7 +326,9 @@ object ModelRoles {
         if (listOf("pro", "max", "opus", "reasoner", "thinking",
                 "ultra", "large").any { it in tokens ||
                 m.contains("-" + it) }) score -= 25
-        if (cachedRegexModelRoles2.containsMatchIn(m)) score -= 20
+        if (cachedRegexModelRoles2.containsMatchIn(m) &&
+            !listOf("flash", "turbo", "mini", "lite", "air", "fast")
+                .any { it in tokens || m.contains("-" + it) }) score -= 20
         if (cachedRegexModelRoles3.containsMatchIn(m) &&
             "mini" !in m && "nano" !in m) score -= 10
         if ("claude" in m && "haiku" !in m) score -= 10
@@ -341,6 +343,8 @@ object ModelRoles {
      */
     fun pickFastChat(candidates: List<RoleCandidate>,
                      currentId: String): RoleCandidate? {
+        // 尊重用户所选模型：禁止按模型名猜速度、在后台偷偷降级成 glm-4-flash 等弱模型。
+        return null
         val usable = candidates.filter {
             it.isChatCandidate && it.model.isNotBlank() &&
                 it.hasKey && HostGuard.isHttpsUrl(it.baseUrl) &&
