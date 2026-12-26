@@ -204,7 +204,7 @@ fun AccountConnectorCenter(
                             }
                             if (ghOAuthCancelled.get()) break
                             when (val poll = GithubOAuthDeviceFlow.poll(
-                                clientId, device.deviceCode)) {
+                                clientId, device.deviceCode, interval)) {
                                 GithubOAuthDeviceFlow.PollResult.Pending -> Unit
                                 is GithubOAuthDeviceFlow.PollResult.SlowDown ->
                                     interval = poll.nextIntervalSeconds
