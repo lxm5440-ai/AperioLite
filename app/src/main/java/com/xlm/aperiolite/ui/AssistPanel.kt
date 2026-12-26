@@ -1755,6 +1755,11 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             },
             onFinal = { text ->
                 val q = text.trim()
+                val normVoiceCmd = q.replace(Regex("[\\s，。！？、,.!?]+"), "")
+                val isStopVoiceCmd = normVoiceCmd in setOf(
+                    "结束语音", "停止语音", "关闭语音", "退出语音",
+                    "停止监听", "别听了", "结束对话", "停止对话"
+                )
                 if (q.isEmpty()) {
                     statusView?.text = "没听清，继续说…"
                     if (continuousVoiceSession) {
@@ -1764,6 +1769,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         voiceBtn?.text = "语音"
                         releaseMicHold()
                     }
+                } else if (isStopVoiceCmd) {
+                    input?.setText("")
+                    endContinuousVoice("已停止语音。")
                 } else {
                     input?.setText("")
                     statusView?.text = "听到了，正在处理…"
