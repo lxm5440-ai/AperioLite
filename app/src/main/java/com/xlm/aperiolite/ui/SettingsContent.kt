@@ -1091,7 +1091,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     store.dotSize = it.roundToInt()
                                     FloatingDotService.refreshAppearance(
                                         this@settingsContent)
-                                }, valueRange = 52f..84f,
+                                }, valueRange = 40f..112f,
                                     modifier = Modifier.weight(1f))
                                 Text(dotSize.roundToInt().toString() + "dp",
                                     color = SubInk, fontSize = 12.sp,
