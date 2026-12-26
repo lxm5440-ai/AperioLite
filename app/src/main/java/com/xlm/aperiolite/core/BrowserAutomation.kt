@@ -127,7 +127,7 @@ object BrowserAutomation {
             tmp.renameTo(imgFile) || run { tmp.copyTo(imgFile, overwrite = true); tmp.delete(); true }
         }.getOrDefault(false)
         if (!imgOk) {
-            runCatching { tmp.delete() }
+            runCatching { tmp.delete() }.onFailure { AppLog.swallowed("浏览器截图清理", it) }
             return false
         }
         val cleanTitle = title.replace("
