@@ -2999,121 +2999,64 @@ class Store(ctx: Context) {
                 RestoreOutcome(false) else {
                 // 换机解不开、需重填的密钥逐项收集，恢复结果明说
                 val needsRefill = mutableListOf<String>()
-                fun strictMsgs(key: String): List<Msg> {
-                    val a = JSONArray(o.optString(key, "[]"))
+                fun strictMsgs(items: JSONArray, key: String): List<Msg> {
                     val out = mutableListOf<Msg>()
-                    for (i in 0 until a.length()) {
-                        val m = a.getJSONObject(i)
-                        val role = m.opt("r") as? String
-                            ?: throw IllegalArgumentException(key)
-                        val text = m.opt("t") as? String
-                            ?: throw IllegalArgumentException(key)
+                    for (i in 0 until items.length()) {
+                        val m = items.getJSONObject(i)
+                        val role = m.opt("r") as? String ?: throw IllegalArgumentException(key)
+                        val text = m.opt("t") as? String ?: throw IllegalArgumentException(key)
                         if (role !in VALID_ROLES) throw IllegalArgumentException(key)
                         if (text.isNotBlank()) out += Msg(role, text,
                             at = m.optLong("at", 0L).coerceAtLeast(0L),
-                            trace = (m.opt("tr") as? String)
-                                ?.take(MAX_TRACE_CHARS) ?: "",
+                            trace = (m.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "",
                             attachments = attachmentsFromJson(m, text))
                     }
                     return cleanMsgs(out)
                 }
-
+                fun strictMsgs(key: String) = strictMsgs(
+                    JSONArray(o.optString(key, "[]")), key)
                 val history = strictMsgs("history")
-
                 val workArr = JSONArray(o.optString("workPages", "[]"))
-                val pages = mutableListOf<WorkPage>()
-                for (i in 0 until workArr.length()) {
+                val cleanPages = (0 until workArr.length()).map { i ->
                     val p = workArr.getJSONObject(i)
-                    val ctxArr = when {
-                        !p.has("context") -> JSONArray()
-                        else -> p.optJSONArray("context")
-                            ?: throw IllegalArgumentException("workPages")
-                    }
-                    val ctx = mutableListOf<Msg>()
-                    for (j in 0 until ctxArr.length()) {
-                        val m = ctxArr.getJSONObject(j)
-                        val role = m.opt("r") as? String
-                            ?: throw IllegalArgumentException("workPages")
-                        val text = m.opt("t") as? String
-                            ?: throw IllegalArgumentException("workPages")
-                        if (role !in VALID_ROLES) {
-                            throw IllegalArgumentException("workPages")
-                        }
-                        if (text.isNotBlank()) ctx += Msg(role, text,
-                            at = m.optLong("at", 0L).coerceAtLeast(0L),
-                            trace = (m.opt("tr") as? String)
-                                ?.take(MAX_TRACE_CHARS) ?: "",
-                            attachments = attachmentsFromJson(m, text))
-                    }
+                    val ctx = p.optJSONArray("context")
+                        ?: if (p.has("context")) throw IllegalArgumentException("workPages")
+                        else JSONArray()
                     val (createdText, createdMs) = workCreatedPair(
                         p.opt("created"), p.optLong("createdMs"))
-                    pages += WorkPage(
-                        p.optLong("id"),
-                        (p.opt("title") as? String)?.trim()?.take(100)
-                            ?.ifEmpty { "工作页" } ?: "工作页",
-                        createdText,
-                        cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT),
-                        createdMs
-                    )
-                }
-                val cleanPages = pages.distinctBy { it.id }.take(MAX_WORK_PAGES)
-
-                // 对话页：新备份整套换；旧备份没有这一段，把 history
-                // 迁成一页，恢复后侧边栏照样一页一条
-                val importedChatPages: List<ChatPage>
-                val importedChatId: Long
-                if (o.has("chatPages")) {
+                    WorkPage(p.optLong("id"),
+                        (p.opt("title") as? String)?.trim()?.take(100)?.ifEmpty { "工作页" }
+                            ?: "工作页", createdText,
+                        strictMsgs(ctx, "workPages").takeLast(MAX_WORK_CONTEXT),
+                        createdMs)
+                }.distinctBy { it.id }.take(MAX_WORK_PAGES)
+                // 新备份整套换；旧备份没有对话页段时把 history 迁成一页。
+                val importedChat = if (o.has("chatPages")) {
                     val arr = JSONArray(o.optString("chatPages", "[]"))
-                    if (arr.length() > MAX_CHAT_PAGES) {
-                        throw IllegalArgumentException("chatPages")
-                    }
-                    val parsed = mutableListOf<ChatPage>()
-                    for (i in 0 until arr.length()) {
+                    if (arr.length() > MAX_CHAT_PAGES) throw IllegalArgumentException("chatPages")
+                    val parsed = (0 until arr.length()).map { i ->
                         val pg = arr.getJSONObject(i)
-                        val msArr = pg.optJSONArray("msgs") ?: JSONArray()
-                        val ms = mutableListOf<Msg>()
-                        for (j in 0 until msArr.length()) {
-                            val m = msArr.getJSONObject(j)
-                            val role = m.opt("r") as? String
-                                ?: throw IllegalArgumentException("chatPages")
-                            val text = m.opt("t") as? String
-                                ?: throw IllegalArgumentException("chatPages")
-                            if (role !in VALID_ROLES) {
-                                throw IllegalArgumentException("chatPages")
-                            }
-                            if (text.isNotBlank()) ms += Msg(role, text,
-                                at = m.optLong("at", 0L).coerceAtLeast(0L),
-                                trace = (m.opt("tr") as? String)
-                                    ?.take(MAX_TRACE_CHARS) ?: "",
-                                attachments = attachmentsFromJson(m, text))
-                        }
-                        parsed += ChatPage(
-                            pg.optLong("id"),
-                            (pg.opt("title") as? String)?.trim()?.take(100)
-                                ?: "",
+                        ChatPage(pg.optLong("id"),
+                            (pg.opt("title") as? String)?.trim()?.take(100) ?: "",
                             pg.optLong("updated"),
-                            cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
+                            strictMsgs(pg.optJSONArray("msgs") ?: JSONArray(),
+                                "chatPages").takeLast(MAX_CHAT_PAGE_MSGS),
                             pg.optBoolean("renamed", false))
                     }
                     val cleaned = parsed.filter { it.id != 0L }
-                        .distinctBy { it.id }
-                        .sortedByDescending { it.updatedAt }
-                    importedChatPages = cleaned.ifEmpty {
-                        listOf(ChatPage(1L, "", System.currentTimeMillis(),
-                            history))
+                        .distinctBy { it.id }.sortedByDescending { it.updatedAt }
+                    val pages = cleaned.ifEmpty {
+                        listOf(ChatPage(1L, "", System.currentTimeMillis(), history))
                     }
                     val want = o.optLong("currentChatId", 0L)
-                    importedChatId =
-                        if (importedChatPages.any { it.id == want }) want
-                        else importedChatPages.first().id
+                    pages to if (pages.any { it.id == want }) want else pages.first().id
                 } else {
-                    val only = ChatPage(
-                        maxOf(System.currentTimeMillis(), 1L), "",
-                        System.currentTimeMillis(), history)
-                    importedChatPages = listOf(only)
-                    importedChatId = only.id
+                    val now = System.currentTimeMillis()
+                    val only = ChatPage(maxOf(now, 1L), "", now, history)
+                    listOf(only) to only.id
                 }
-                // history 镜像当前页，两边永远一致
+                val importedChatPages = importedChat.first
+                val importedChatId = importedChat.second
                 val importedHistory = importedChatPages
                     .first { it.id == importedChatId }.msgs
 
