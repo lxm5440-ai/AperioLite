@@ -354,10 +354,15 @@ object BrowserAutomation {
         writeAtomic(File(dir(ctx), "result_$id.json"), o.toString())
     }
 
+    /** 手动接管是用户控制权状态，不是临时命令结果，不能按文件年龄清理。 */
+    internal fun shouldPreserveDuringCleanup(fileName: String): Boolean =
+        fileName == MANUAL_TAKEOVER_FILE
+
     /** 清掉陈旧文件（进程被杀留下的结果/取消/认领残留），不碰待办命令。 */
     fun cleanup(ctx: Context) {
         val now = System.currentTimeMillis()
         dir(ctx).listFiles()?.forEach { f ->
+            if (shouldPreserveDuringCleanup(f.name)) return@forEach
             val stale = now - f.lastModified() > CLEANUP_AGE_MS
             if (stale && !f.name.endsWith(".json")) f.delete()
             else if (stale && f.name.startsWith("result_")) f.delete()
