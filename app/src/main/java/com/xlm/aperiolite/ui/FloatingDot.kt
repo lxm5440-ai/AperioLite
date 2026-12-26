@@ -733,9 +733,9 @@ class FloatingDotService : Service() {
             FrameLayout.LayoutParams.MATCH_PARENT))
         val (call, callStatus, callScreen) = buildCallSheet(
             this, ::dp,
-            { runCatching { onCallToggleScreen?.invoke() }
+            { runCatching { FloatingDotCallOverlay.onToggleScreen?.invoke() }
                 .onFailure { AppLog.swallowed("FloatingDot", it) } },
-            { runCatching { onCallHangup?.invoke() }
+            { runCatching { FloatingDotCallOverlay.onHangup?.invoke() }
                 .onFailure { AppLog.swallowed("FloatingDot", it) } })
         callStatusView = callStatus; callScreenBtn = callScreen
         frame.addView(call, FrameLayout.LayoutParams(
@@ -782,11 +782,11 @@ class FloatingDotService : Service() {
     // 底部胶囊窗构建已拆到同包 FloatingDotViews.kt
     // （巨型文件棘轮 3850，表达式与文案原文未动）。
 
-    private fun refreshCallSheet() = refreshCallSheetViews(
-        callStatusView, callScreenBtn, callOverlayStatus,
-        callOverlayScreenOn, ::dp)
+    internal fun refreshCallSheet() = refreshCallSheetViews(
+        callStatusView, callScreenBtn, FloatingDotCallOverlay.status,
+        FloatingDotCallOverlay.screenOn, ::dp)
 
-    private fun showCallSheet() {
+    internal fun showCallSheet() {
         if (root == null) return
         mode = Mode.CALL
         handler.removeCallbacks(idleRunnable)
@@ -798,7 +798,7 @@ class FloatingDotService : Service() {
     }
 
     /** 通话结束收胶囊：原本开着光点就贴边，没开就整服务停掉。 */
-    private fun hideCallSheetInternal() {
+    internal fun hideCallSheetInternal() {
         if (mode != Mode.CALL) return
         // 通话胶囊拉起的麦克风前台服务挂断必撤：旧版只收
         // 胶囊贴边，服务还挂着麦克风类型一直不走
@@ -3776,7 +3776,7 @@ class FloatingDotService : Service() {
         panel = null
         wakeSheet = null
         callSheet = null
-        callOverlayActive = false
+        FloatingDotCallOverlay.reset()
         running = false
         super.onDestroy()
     }
@@ -3791,7 +3791,7 @@ class FloatingDotService : Service() {
         internal const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
         internal const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
         internal const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
-        private const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
+        internal const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
         private const val ACTION_STOP_TASK =
             FloatingTaskNotification.ACTION_STOP_TASK
 
@@ -3818,11 +3818,6 @@ class FloatingDotService : Service() {
         internal fun setOwnTaskState(ctx: Context, running: Boolean) =
             FloatingTaskNotification.setOwn(ctx, running)
 
-        @Volatile private var callOverlayActive = false
-        @Volatile private var callOverlayScreenOn = false
-        @Volatile private var callOverlayStatus = ""
-        @Volatile private var onCallToggleScreen: (() -> Unit)? = null
-        @Volatile private var onCallHangup: (() -> Unit)? = null
         internal const val EXTRA_WAKE_TEXT = "wake_text"
         private const val EXTRA_WAKE_RETRY_COUNT =
             "wake_retry_count"
@@ -3840,85 +3835,18 @@ class FloatingDotService : Service() {
          */
         fun showCallOverlay(ctx: Context, screenOn: Boolean, status: String,
                             onToggleScreen: () -> Unit,
-                            onHangup: () -> Unit): Boolean {
-            if (Build.VERSION.SDK_INT >= 23 &&
-                !android.provider.Settings.canDrawOverlays(ctx)) return false
-            callOverlayActive = true
-            callOverlayScreenOn = screenOn
-            callOverlayStatus = WakeAnswerLogic.stripLabels(status)
-            onCallToggleScreen = onToggleScreen
-            onCallHangup = onHangup
-            val inst = instance
-            if (inst != null && !inst.destroyed && inst.root != null) {
-                inst.handler.post {
-                    inst.mode = Mode.CALL
-                    inst.refreshCallSheet()
-                    if (inst.appForeground) {
-                        inst.applyModeVisuals()
-                        inst.root?.visibility = View.GONE
-                    } else inst.showCallSheet()
-                }
-                return true
-            }
-            return runCatching {
-                ctx.startForegroundService(Intent(ctx, FloatingDotService::class.java)
-                    .setAction(ACTION_CALL_OVERLAY)
-                    // 通话从 AP 前台开始：先藏悬浮胶囊，切出去再显示，
-                    // 不和主界面通话胶囊叠两条。
-                    .putExtra(EXTRA_FOREGROUND, true))
-                true
-            }.getOrDefault(false)
-        }
+                            onHangup: () -> Unit): Boolean =
+            FloatingDotCallOverlay.show(ctx, screenOn, status, onToggleScreen, onHangup)
 
-        fun updateCallOverlay(screenOn: Boolean, status: String) {
-            if (!callOverlayActive) return
-            callOverlayScreenOn = screenOn
-            callOverlayStatus = WakeAnswerLogic.stripLabels(status)
-            val inst = instance ?: return
-            inst.handler.post { inst.refreshCallSheet() }
-        }
+        fun updateCallOverlay(screenOn: Boolean, status: String) =
+            FloatingDotCallOverlay.update(screenOn, status)
 
-        fun hideCallOverlay() {
-            callOverlayActive = false
-            onCallToggleScreen = null
-            onCallHangup = null
-            val inst = instance ?: return
-            inst.handler.post { inst.hideCallSheetInternal() }
-        }
+        fun hideCallOverlay() = FloatingDotCallOverlay.hide()
 
-        /** 截屏时暂藏悬浮窗，完成后 restore；避免截入自身界面。 */
-        fun withOverlayHidden(block: (restore: () -> Unit) -> Unit) {
-            val inst = instance
-            if (inst == null || inst.root == null ||
-                inst.root?.visibility != View.VISIBLE) {
-                block {}
-                return
-            }
-            inst.handler.post {
-                inst.root?.visibility = View.INVISIBLE
-                inst.handler.postDelayed({
-                    block {
-                        inst.handler.post {
-                            if (!inst.destroyed && inst.root != null) {
-                                inst.root?.visibility =
-                                    if (inst.appForeground &&
-                                        inst.mode == Mode.CALL) View.GONE
-                                    else View.VISIBLE
-                            }
-                        }
-                    }
-                }, 180L)
-            }
-        }
+        fun withOverlayHidden(block: (restore: () -> Unit) -> Unit) =
+            FloatingDotCallOverlay.withOverlayHidden(instance, block)
 
-        fun setAppForeground(ctx: Context, foreground: Boolean) {
-            if (!running) return
-            runCatching {
-                ctx.startService(Intent(ctx, FloatingDotService::class.java).apply {
-                    action = ACTION_FOREGROUND
-                    putExtra(EXTRA_FOREGROUND, foreground)
-                })
-            }.onFailure { AppLog.swallowed("FloatingDot", it) }
-        }
+        fun setAppForeground(ctx: Context, foreground: Boolean) =
+            FloatingDotCallOverlay.setAppForeground(ctx, foreground)
     }
 }

@@ -10641,7 +10641,13 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
-                                        onVariantStep = ::onVariantStep)
+                                        onVariantStep = ::onVariantStep,
+                                        appearanceVersion = appearanceTick,
+                                        bubbleStyleValue = store.bubbleStyle,
+                                        bubbleOpacityValue = store.bubbleOpacity,
+                                        userBubbleColorHex = store.userBubbleColor,
+                                        aiBubbleColorHex = store.aiBubbleColor,
+                                        onNotice = { notice = it })
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -10657,7 +10663,13 @@ class MainActivity : ComponentActivity() {
                                             userAvatarBitmap = userAvatarBmp,
                                             live = true,
                                             onOpenLink = ::onMarkdownLink,
-                                            onCopyCode = ::onMarkdownCopyCode)
+                                            onCopyCode = ::onMarkdownCopyCode,
+                                            appearanceVersion = appearanceTick,
+                                            bubbleStyleValue = store.bubbleStyle,
+                                            bubbleOpacityValue = store.bubbleOpacity,
+                                            userBubbleColorHex = store.userBubbleColor,
+                                            aiBubbleColorHex = store.aiBubbleColor,
+                                            onNotice = { notice = it })
                                     }
                                 }
                             }
@@ -11747,7 +11759,13 @@ class MainActivity : ComponentActivity() {
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
-        onVariantStep: ((Int, Int) -> Unit)? = null) {
+        onVariantStep: ((Int, Int) -> Unit)? = null,
+        appearanceVersion: Int = 0,
+        bubbleStyleValue: String = "rounded",
+        bubbleOpacityValue: Float = 0.86f,
+        userBubbleColorHex: String = "#E6F1FF",
+        aiBubbleColorHex: String = "#FFFFFF",
+        onNotice: ((String) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -11778,8 +11796,8 @@ class MainActivity : ComponentActivity() {
         }
         // 双侧头像 + 双侧气泡：用户消息靠右、助手消息靠左，
         // 统一气泡边界与宽度，恢复清晰的说话人层级。
-        val bubbleStylePref = remember(appearanceTick) { store.bubbleStyle }
-        val bubbleOpacityPref = remember(appearanceTick) { store.bubbleOpacity }
+        val bubbleStylePref = remember(appearanceVersion) { bubbleStyleValue }
+        val bubbleOpacityPref = remember(appearanceVersion) { bubbleOpacityValue }
         val bubbleShape = when (bubbleStylePref) {
             "capsule" -> RoundedCornerShape(26.dp)
             "minimal" -> RoundedCornerShape(14.dp)
@@ -11787,12 +11805,12 @@ class MainActivity : ComponentActivity() {
             "glass" -> RoundedCornerShape(22.dp)
             else -> RoundedCornerShape(20.dp)
         }
-        val userBubbleBase = remember(appearanceTick) {
-            runCatching { Color(android.graphics.Color.parseColor(store.userBubbleColor)) }
+        val userBubbleBase = remember(appearanceVersion, userBubbleColorHex) {
+            runCatching { Color(android.graphics.Color.parseColor(userBubbleColorHex)) }
                 .getOrDefault(Color(0xFFE6F1FF))
         }
-        val aiBubbleBase = remember(appearanceTick) {
-            runCatching { Color(android.graphics.Color.parseColor(store.aiBubbleColor)) }
+        val aiBubbleBase = remember(appearanceVersion, aiBubbleColorHex) {
+            runCatching { Color(android.graphics.Color.parseColor(aiBubbleColorHex)) }
                 .getOrDefault(Color.White)
         }
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration

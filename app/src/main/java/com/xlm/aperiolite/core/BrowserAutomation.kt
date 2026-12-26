@@ -130,12 +130,9 @@ object BrowserAutomation {
             runCatching { tmp.delete() }.onFailure { AppLog.swallowed("浏览器截图清理", it) }
             return false
         }
-        val cleanTitle = title.replace("
-", " ").trim().take(160)
-        val cleanUrl = redactUrl(url).replace("
-", " ").trim().take(500)
-        return writeAtomic(File(d, PREVIEW_META_FILE), "$cleanTitle
-$cleanUrl")
+        val cleanTitle = title.replace("\n", " ").trim().take(160)
+        val cleanUrl = redactUrl(url).replace("\n", " ").trim().take(500)
+        return writeAtomic(File(d, PREVIEW_META_FILE), "$cleanTitle\n$cleanUrl")
     }
 
     fun loadPreviewMeta(ctx: Context): PreviewMeta? {
