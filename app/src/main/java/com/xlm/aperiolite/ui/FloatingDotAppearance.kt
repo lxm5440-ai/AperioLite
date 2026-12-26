@@ -44,7 +44,10 @@ internal fun FloatingDotService.loadDotAppearance() {
         coreScale = prefs.dotCoreScale
     }
     val key = if (prefs.dotUseAppTheme) prefs.theme else prefs.dotTint
-    dotTintColor = when (key) {
+    dotTintColor = if (key == "custom") {
+        runCatching { Color.parseColor(prefs.dotCustomColor) }
+            .getOrDefault(Color.rgb(64, 160, 255))
+    } else when (key) {
         "cream", "amber" -> Color.rgb(230, 160, 65)
         "mint" -> Color.rgb(54, 184, 145)
         "pink", "rose" -> Color.rgb(235, 105, 157)
