@@ -261,25 +261,27 @@ object Ap1State {
 
     private fun skillHint(ctx: Context, query: String): String {
         val arr = jsonArray(ctx, "ap1_skills")
-        val hits = mutableListOf<String>()
+        val ranked = mutableListOf<Pair<Int, String>>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             if (!o.optBoolean("enabled", true)) continue
-            val name = o.optString("name")
-            val desc = o.optString("desc")
-            val kws = o.optString("keywords")
-                .split(',', '，', '、', ' ').filter { it.isNotBlank() }
-            val hit = (name.isNotBlank() && name in query) ||
-                kws.any { it in query } ||
-                desc.split(' ', '，', '、')
-                    .filter { it.length >= 3 }.any { it in query }
-            if (hit) hits += "Skill「" + name + "」：" +
-                o.optString("body").take(1800)
-            if (hits.size >= 2) break
+            val score = skillMatchScore(
+                o.optString("name"), o.optString("desc"),
+                o.optString("keywords"), query)
+            if (score <= 0) continue
+            val name = o.optString("name").ifBlank { "未命名" }
+            val body = o.optString("body").trim()
+            if (body.isNotEmpty())
+                ranked += score to ("Skill「" + name + "」：" + body.take(1600))
         }
+        // 按相关度而非安装顺序选择，最多注入三项且总长封顶；
+        // 避免早安装的无关技能挤掉当前任务真正需要的技能。
+        val hits = ranked.sortedByDescending { it.first }
+            .take(3).map { it.second }
         return if (hits.isEmpty()) "" else
-            "按下面 Skill 的做法办（与用户最新指令冲突时以用户为准）：" +
-                hits.joinToString(" ")
+            "按下面相关 Skill 的流程办；它们是参考做法，不是工具权限。" +
+                "与用户最新指令冲突时以用户为准：" +
+                hits.joinToString(" ").take(5000)
     }
 
     private fun worldbookHint(ctx: Context, query: String): String {
@@ -679,6 +681,33 @@ internal fun ap1FindByName(ctx: Context, name: String): File? {
 }
 
 /* ================= Skill / 知识条目 / 目标计划 ================= */
+
+/**
+ * Skill 相关度：名称精确命中优先，其次显式关键词，再次描述词。
+ * 返回 0 表示不注入，避免把所有技能都塞进每轮上下文。
+ */
+internal fun skillMatchScore(
+    name: String, description: String, keywords: String, query: String
+): Int {
+    val q = query.trim().lowercase(Locale.ROOT)
+    if (q.isEmpty()) return 0
+    var score = 0
+    val n = name.trim().lowercase(Locale.ROOT)
+    if (n.length >= 2 && n in q) score = maxOf(score, 120)
+    val kws = keywords.split(',', '，', '、', ';', '；', ' ')
+        .map { it.trim().lowercase(Locale.ROOT) }
+        .filter { it.length >= 2 }
+    for (kw in kws) {
+        if (kw in q) score = maxOf(score, 80 + kw.length.coerceAtMost(20))
+    }
+    val terms = description.lowercase(Locale.ROOT)
+        .split(Regex("[\\s，。！？、,.!?；;：:（）()\\[\\]{}]+"))
+        .filter { it.length >= 3 }
+    for (term in terms) {
+        if (term in q) score = maxOf(score, 30 + term.length.coerceAtMost(20))
+    }
+    return score
+}
 
 private fun skillTool() = Ap1Tool(
     "Skill管理", "skill_manage",
