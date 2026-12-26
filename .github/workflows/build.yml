@@ -21,12 +21,12 @@ on:
       - 'app/src/test/java/com/xlm/aperiolite/CapabilityHubTest.kt'
       - 'app/build.gradle.kts'
       - '.github/workflows/build.yml'
-# contents: write 供发版差分步骤创建 Release 并把 update.json 回写 main
+# contents: write 供自动升版发差分步骤创建 Release，并把新版本号与 update.json 回写 main
 permissions:
   contents: write
 concurrency:
   group: build-${{ github.ref }}
-  # 发版差分不可中途取消，后续运行排队等待
+  # 自动升版发差分不可中途取消，后续运行排队等待，保证 versionCode 严格逐次 +1
   cancel-in-progress: false
 jobs:
  build:
@@ -70,6 +70,87 @@ jobs:
       else
        echo "configured=false" >> "$GITHUB_OUTPUT"
       fi
+   # ---- 自动升版发差分 ----
+   # main 每次 push / 手动构建（且签名已配置）都自动升版：以最新 Release 的
+   # APK versionCode 为准 +1，versionName 末段同步 +1 生成新标签；仓库里已
+   # 手动升到更高 versionCode 时沿用手动版本。只改工作区副本打进 APK，构建
+   # 与发版成功后才把新版本号回写 main，失败不消耗版本号、下次仍是同一个 +1。
+   # 同一提交重跑时若已发布过则跳过，不重复升版。PR 与未配置签名只构建不发版。
+   - name: Auto bump version and download previous release
+     id: release
+     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.signing.outputs.configured == 'true'
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      set -euo pipefail
+      repo_name="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+      repo_code="$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+      if [ -z "$repo_name" ] || [ -z "$repo_code" ]; then
+       echo "::error::无法从 app/build.gradle.kts 解析 versionName/versionCode"
+       exit 1
+      fi
+      gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" > "$RUNNER_TEMP/releases.json"
+      already="$(jq -r --arg sha "$GITHUB_SHA" '[.[] | select(.draft == false and .target_commitish == $sha)][0].tag_name // empty' "$RUNNER_TEMP/releases.json")"
+      if [ -n "$already" ]; then
+       echo "publish=false" >> "$GITHUB_OUTPUT"
+       echo "### 自动升版发差分" >> "$GITHUB_STEP_SUMMARY"
+       echo "- 本提交已发布 $already，重跑不重复升版。" >> "$GITHUB_STEP_SUMMARY"
+       exit 0
+      fi
+      prev_tag="$(jq -r '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // empty' "$RUNNER_TEMP/releases.json")"
+      if [ -z "$prev_tag" ]; then
+       echo "::error::找不到上一版 Release，无法自动升版生成差分补丁"
+       exit 1
+      fi
+      prev_asset="$(jq -r --arg tag "$prev_tag" '[.[] | select(.tag_name == $tag)][0].assets | map(select(.name | endswith(".apk"))) | sort_by(if (.name | contains("signed")) then 0 else 1 end) | .[0].name // empty' "$RUNNER_TEMP/releases.json")"
+      if [ -z "$prev_asset" ]; then
+       echo "::error::上一版 Release $prev_tag 没有 APK 资产，无法自动升版生成差分补丁"
+       exit 1
+      fi
+      mkdir -p prev-apk release-assets
+      gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" --pattern "$prev_asset" --dir prev-apk
+      mv "prev-apk/$prev_asset" prev-apk/old.apk
+      sdk_root="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+      aapt="$(ls "$sdk_root"/build-tools/*/aapt | sort -V | tail -n 1)"
+      badging="$("$aapt" dump badging prev-apk/old.apk | head -n 1)"
+      from_name="$(printf '%s' "$badging" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+      from_code="$(printf '%s' "$badging" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+      if [ -z "$from_name" ] || [ -z "$from_code" ]; then
+       echo "::error::无法从上一版 $prev_tag 的 APK 解析 versionName/versionCode"
+       exit 1
+      fi
+      bump_name() {
+       python3 -c 'import re,sys; n=sys.argv[1]; m=re.match(r"^(.*?)(\d+)$", n); print(f"{m.group(1)}{int(m.group(2))+1}" if m else n + ".1")' "$1"
+      }
+      if [ "$repo_code" -gt "$from_code" ]; then
+       version_code="$repo_code"
+       version_name="$repo_name"
+       echo "仓库已手动升版至 $version_name (versionCode $version_code)，沿用手动版本"
+      else
+       version_code=$((from_code + 1))
+       version_name="$(bump_name "$from_name")"
+      fi
+      while gh release view "v$version_name" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; do
+       echo "标签 v$version_name 已存在，继续 +1"
+       version_code=$((version_code + 1))
+       version_name="$(bump_name "$version_name")"
+      done
+      perl -i -pe "s/versionCode\s*=\s*\d+/versionCode = $version_code/; s/versionName\s*=\s*\"[^\"]+\"/versionName = \"$version_name\"/" app/build.gradle.kts
+      grep -E 'versionCode|versionName' app/build.gradle.kts
+      {
+       echo "publish=true"
+       echo "version_name=$version_name"
+       echo "version_code=$version_code"
+       echo "tag=v$version_name"
+       echo "prev_tag=$prev_tag"
+       echo "from_version_name=$from_name"
+       echo "from_version_code=$from_code"
+      } >> "$GITHUB_OUTPUT"
+      {
+       echo "### 自动升版发差分"
+       echo "- 上一版：$prev_tag / $prev_asset (versionName $from_name, versionCode $from_code)"
+       echo "- 本次：v$version_name (versionCode $version_code)，构建成功后生成差分补丁并发 Release"
+      } >> "$GITHUB_STEP_SUMMARY"
    - name: Build signed release APK
      if: steps.signing.outputs.configured == 'true'
      env:
@@ -92,85 +173,14 @@ jobs:
       path: app/build/outputs/apk/debug/*.apk
       if-no-files-found: ignore
       retention-days: 3
-   # ---- 发版差分（增量更新落地）----
-   # 仅 main 上的 push / 手动触发且签名已配置时评估：当前 versionName 尚无
-   # Release 才发版（升版即发版信号）；已有 Release 则跳过，普通代码推送不重复发。
-   - name: Plan incremental release
-     id: release
-     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.signing.outputs.configured == 'true'
-     env:
-      GH_TOKEN: ${{ github.token }}
-     run: |
-      version_name="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
-      version_code="$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
-      if [ -z "$version_name" ] || [ -z "$version_code" ]; then
-       echo "::error::无法从 app/build.gradle.kts 解析 versionName/versionCode"
-       exit 1
-      fi
-      tag="v$version_name"
-      if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-       publish=false
-      else
-       publish=true
-      fi
-      {
-       echo "publish=$publish"
-       echo "version_name=$version_name"
-       echo "version_code=$version_code"
-       echo "tag=$tag"
-      } >> "$GITHUB_OUTPUT"
-      echo "### 发版差分" >> "$GITHUB_STEP_SUMMARY"
-      if [ "$publish" = "true" ]; then
-       echo "- $tag (versionCode $version_code) 尚无 Release，本次将生成差分补丁并发版。" >> "$GITHUB_STEP_SUMMARY"
-      else
-       echo "- $tag 已有 Release，跳过发版差分。" >> "$GITHUB_STEP_SUMMARY"
-      fi
-   - name: Download previous release APK
-     id: prev
-     if: steps.release.outputs.publish == 'true'
-     env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ steps.release.outputs.tag }}
-      VERSION_CODE: ${{ steps.release.outputs.version_code }}
-     run: |
-      mkdir -p prev-apk release-assets
-      gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" > "$RUNNER_TEMP/releases.json"
-      prev_tag="$(jq -r --arg tag "$TAG" '[.[] | select(.draft == false and .tag_name != $tag)][0].tag_name // empty' "$RUNNER_TEMP/releases.json")"
-      if [ -z "$prev_tag" ]; then
-       echo "::error::找不到上一版 Release，无法生成差分补丁"
-       exit 1
-      fi
-      prev_asset="$(jq -r --arg tag "$prev_tag" '[.[] | select(.tag_name == $tag)][0].assets | map(select(.name | endswith(".apk"))) | sort_by(if (.name | contains("signed")) then 0 else 1 end) | .[0].name // empty' "$RUNNER_TEMP/releases.json")"
-      if [ -z "$prev_asset" ]; then
-       echo "::error::上一版 Release $prev_tag 没有 APK 资产，无法生成差分补丁"
-       exit 1
-      fi
-      gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" --pattern "$prev_asset" --dir prev-apk
-      mv "prev-apk/$prev_asset" prev-apk/old.apk
-      sdk_root="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-      aapt="$(ls "$sdk_root"/build-tools/*/aapt | sort -V | tail -n 1)"
-      badging="$("$aapt" dump badging prev-apk/old.apk | head -n 1)"
-      from_name="$(printf '%s' "$badging" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
-      from_code="$(printf '%s' "$badging" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
-      if [ -z "$from_name" ] || [ -z "$from_code" ] || [ "$from_code" -ge "$VERSION_CODE" ]; then
-       echo "::error::上一版 $prev_tag (versionName $from_name, versionCode $from_code) 不低于当前版 versionCode $VERSION_CODE，拒绝生成差分"
-       exit 1
-      fi
-      {
-       echo "prev_tag=$prev_tag"
-       echo "prev_asset=$prev_asset"
-       echo "from_version_name=$from_name"
-       echo "from_version_code=$from_code"
-      } >> "$GITHUB_OUTPUT"
-      echo "- 上一版：$prev_tag / $prev_asset (versionName $from_name, versionCode $from_code)" >> "$GITHUB_STEP_SUMMARY"
    - name: Generate incremental patch and update.json
      id: patch
      if: steps.release.outputs.publish == 'true'
      env:
       VERSION_NAME: ${{ steps.release.outputs.version_name }}
       VERSION_CODE: ${{ steps.release.outputs.version_code }}
-      FROM_VERSION_NAME: ${{ steps.prev.outputs.from_version_name }}
-      FROM_VERSION_CODE: ${{ steps.prev.outputs.from_version_code }}
+      FROM_VERSION_NAME: ${{ steps.release.outputs.from_version_name }}
+      FROM_VERSION_CODE: ${{ steps.release.outputs.from_version_code }}
      run: |
       apk_name="AP-v$VERSION_NAME-signed.apk"
       patch_name="ap2-$FROM_VERSION_CODE-to-$VERSION_CODE.patch"
@@ -199,7 +209,7 @@ jobs:
       test -s "release-assets/$patch_name"
       test -s release-assets/update.json
       python3 -m json.tool update.json
-      printf '%s\n' "AperioLite v$VERSION_NAME (versionCode $VERSION_CODE)" "" "- 全量包：$apk_name" "- 增量补丁：$patch_name（$FROM_VERSION_NAME / $FROM_VERSION_CODE -> $VERSION_NAME / $VERSION_CODE，应用内增量更新自动使用，校验失败自动回退全量）" "- 更新清单：update.json（已同步回 main 分支根目录）" > release-assets/release-notes.md
+      printf '%s\n' "AperioLite v$VERSION_NAME (versionCode $VERSION_CODE)" "" "- 自动升版：main 构建成功，versionCode $FROM_VERSION_CODE -> $VERSION_CODE" "- 全量包：$apk_name" "- 增量补丁：$patch_name（$FROM_VERSION_NAME / $FROM_VERSION_CODE -> $VERSION_NAME / $VERSION_CODE，应用内增量更新自动使用，校验失败自动回退全量）" "- 更新清单：update.json（已同步回 main 分支根目录）" > release-assets/release-notes.md
       ls -lh release-assets
       {
        echo "apk_name=$apk_name"
@@ -220,14 +230,34 @@ jobs:
      run: |
       gh release create "$TAG" "release-assets/$APK_NAME" "release-assets/$PATCH_NAME" release-assets/update.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AperioLite $TAG" --notes-file release-assets/release-notes.md --latest
       echo "- Release：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
-   # Release 先发、清单后回写：手机双源比对（Release 资产与 main 根目录）一致才下载
-   - name: Sync update.json back to main
+   # Release 先发、版本号与清单后回写：手机双源比对（Release 资产与 main 根目录）一致才下载。
+   # 回写只升不降：main 若已被更新的构建升得更高则跳过；回写失败也不影响下一次
+   # 自动升版（下次以最新 Release 的 APK versionCode 为准再 +1，自愈）。
+   - name: Sync auto version bump and update.json back to main
      if: steps.release.outputs.publish == 'true'
      env:
       GH_TOKEN: ${{ github.token }}
       VERSION_NAME: ${{ steps.release.outputs.version_name }}
+      VERSION_CODE: ${{ steps.release.outputs.version_code }}
      run: |
-      sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/update.json?ref=main" --jq .sha)"
-      base64 -w 0 update.json > "$RUNNER_TEMP/update.json.b64"
-      gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/update.json" -f message="update.json v$VERSION_NAME [skip ci]" -f branch=main -f sha="$sha" -F content="@$RUNNER_TEMP/update.json.b64" --jq .commit.sha
-      echo "- update.json 已回写 main（v$VERSION_NAME）" >> "$GITHUB_STEP_SUMMARY"
+      set -euo pipefail
+      gh api "repos/$GITHUB_REPOSITORY/contents/app/build.gradle.kts?ref=main" > "$RUNNER_TEMP/gradle-meta.json"
+      jq -r .content "$RUNNER_TEMP/gradle-meta.json" | base64 -d > "$RUNNER_TEMP/build.gradle.kts"
+      cur_code="$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$RUNNER_TEMP/build.gradle.kts" | head -n 1)"
+      if [ -n "$cur_code" ] && [ "$cur_code" -lt "$VERSION_CODE" ]; then
+       perl -i -pe "s/versionCode\s*=\s*\d+/versionCode = $VERSION_CODE/; s/versionName\s*=\s*\"[^\"]+\"/versionName = \"$VERSION_NAME\"/" "$RUNNER_TEMP/build.gradle.kts"
+       base64 -w 0 "$RUNNER_TEMP/build.gradle.kts" > "$RUNNER_TEMP/build.gradle.kts.b64"
+       gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/app/build.gradle.kts" -f message="chore(release): 自动升版至 v$VERSION_NAME (versionCode $VERSION_CODE) [skip ci]" -f branch=main -f sha="$(jq -r .sha "$RUNNER_TEMP/gradle-meta.json")" -F content="@$RUNNER_TEMP/build.gradle.kts.b64" --jq .commit.sha
+       echo "- app/build.gradle.kts 已回写 main（v$VERSION_NAME / versionCode $VERSION_CODE）" >> "$GITHUB_STEP_SUMMARY"
+      else
+       echo "- main 上 versionCode ${cur_code:-未知} 不低于 $VERSION_CODE，跳过 build.gradle.kts 回写（防倒退）" >> "$GITHUB_STEP_SUMMARY"
+      fi
+      gh api "repos/$GITHUB_REPOSITORY/contents/update.json?ref=main" > "$RUNNER_TEMP/update-meta.json"
+      cur_update_code="$(jq -r .content "$RUNNER_TEMP/update-meta.json" | base64 -d | jq -r '.versionCode // 0')"
+      if [ "$cur_update_code" -lt "$VERSION_CODE" ]; then
+       base64 -w 0 update.json > "$RUNNER_TEMP/update.json.b64"
+       gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/update.json" -f message="update.json v$VERSION_NAME [skip ci]" -f branch=main -f sha="$(jq -r .sha "$RUNNER_TEMP/update-meta.json")" -F content="@$RUNNER_TEMP/update.json.b64" --jq .commit.sha
+       echo "- update.json 已回写 main（v$VERSION_NAME）" >> "$GITHUB_STEP_SUMMARY"
+      else
+       echo "- main 上 update.json versionCode $cur_update_code 不低于 $VERSION_CODE，跳过回写（防倒退）" >> "$GITHUB_STEP_SUMMARY"
+      fi
