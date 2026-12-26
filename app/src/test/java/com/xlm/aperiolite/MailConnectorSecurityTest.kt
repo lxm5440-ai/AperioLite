@@ -6,6 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MailConnectorSecurityTest {
+    @Test fun oauthRedirectUriMustMatchRegisteredProviderCallback() {
+        val gmail = MailConnectorFacade.Provider.GMAIL
+        val outlook = MailConnectorFacade.Provider.OUTLOOK
+        assertTrue(MailConnectorFacade.isValidRedirectUri(gmail, MailConnectorFacade.expectedRedirectUri(gmail)))
+        assertFalse(MailConnectorFacade.isValidRedirectUri(gmail, "https://attacker.example/callback"))
+        assertFalse(MailConnectorFacade.isValidRedirectUri(outlook, MailConnectorFacade.expectedRedirectUri(gmail)))
+    }
     @Test fun mailSendPermissionIsOptInForBothProviders() {
         val gmailReadOnly = MailConnectorFacade.OAuthConfig(
             MailConnectorFacade.Provider.GMAIL, "client"
