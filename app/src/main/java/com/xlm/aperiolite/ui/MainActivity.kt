@@ -12001,7 +12001,7 @@ class MainActivity : ComponentActivity() {
                             accent = Accent,
                             ink = Ink,
                             subInk = SubInk,
-                            onNotice = { notice = it }
+                            onNotice = { onNotice?.invoke(it) }
                         )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么
