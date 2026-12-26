@@ -39,7 +39,10 @@ internal fun builtinPackDaily(): Pair<PluginManifest, Plugin> =
 
 internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
     builtinPack("web", "网页搜索", listOf(SimpleTool("网页搜索", "web_search",
-        "联网搜索并返回结果摘要，可用于查询实时信息或一般关键词；查不到如实说明即可。",
+        "联网搜索并返回结果摘要。天气、新闻、股价、汇率、" +
+        "比分、路况、热搜等实时信息必须用它真查（天气" +
+        "没有单独工具，走这里），查不到明说，不要凭" +
+        "记忆编温度/价格/新闻；也可搜一般关键词",
         listOf("搜索", "搜一下", "网上查", "联网查", "帮我搜",
             "查天气", "看天气", "查股价", "查汇率", "查新闻",
             "看热搜", "查比分", "查路况"),
