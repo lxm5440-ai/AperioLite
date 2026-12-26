@@ -105,6 +105,11 @@ object McpManager {
                     meta?.optString("lastError").orEmpty())) {
                 throw SecurityException("MCP「$name」尚未通过当前配置的连接验证，请先测试连接再调用工具")
             }
+            val requestedTool = params?.optString("name").orEmpty()
+            val knownTools = cachedTools(ctx, name).map { it.name }.toSet()
+            if (requestedTool.isBlank() || requestedTool !in knownTools) {
+                throw SecurityException("MCP工具不在最近一次验证发现的清单中，请重新测试连接并刷新工具目录")
+            }
         }
         validateRuntimeTarget(server.url, server.tokenEnc.isNotBlank())?.let { throw SecurityException(it) }
         return McpClient.call(server, method, params)
@@ -318,6 +323,32 @@ object McpManager {
             tools = tested.tools,
             error = tested.error
         )
+    }
+
+    /** 读取最近一次成功验证时缓存的工具 schema；不触发网络请求。 */
+    fun cachedTools(ctx: Context, serverName: String): List<McpToolInfo> {
+        val meta = loadMeta(ctx)[serverName] ?: return emptyList()
+        if (!canInvokeTools(meta.optLong("checkedAt", 0L),
+                meta.optString("lastError"))) return emptyList()
+        val arr = meta.optJSONArray("tools") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val name = item.optString("name").trim().takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val requiredArr = item.optJSONArray("required")
+            val required = if (requiredArr == null) emptyList() else
+                (0 until requiredArr.length()).mapNotNull { j ->
+                    requiredArr.optString(j).takeIf { it.isNotBlank() }
+                }
+            val schema = item.optString("inputSchema")
+                .takeIf { it.length <= 12000 && runCatching {
+                    JSONObject(it).optString("type") == "object"
+                }.getOrDefault(false) }
+                ?: """{"type":"object","properties":{}}"""
+            McpToolInfo(name.take(80),
+                sanitizeToolDescription(item.optString("description")),
+                required.take(40), schema)
+        }
     }
 
     /** 解析 MCP tools/list 返回的 JSON 工具结构（纯函数，便于单测）。 */
