@@ -134,7 +134,14 @@ object ModelShortlist {
         "check_app" to listOf("装没装", "有没有装", "查应用"),
         "code_preview" to listOf("虚拟屏跑", "跑个烟花", "烟花代码",
             "跑代码", "运行代码", "代码预览", "预览代码",
-            "雪花动画", "星空动画", "爱心动画"))
+            "雪花动画", "星空动画", "爱心动画"),
+        "github_list_contents" to listOf("仓库", "分支", "上传", "github",
+            "GitHub", "仓库文件", "仓库目录", "文件树", "传上去没"),
+        "github_list_actions" to listOf("actions", "Actions", "构建", "编译",
+            "ci", "CI", "工作流", "workflow", "打包成功", "打包失败"),
+        "github_repositories" to listOf("我的仓库", "仓库列表", "有哪些仓库"),
+        "github_list_issues" to listOf("issue", "Issue", "仓库问题"),
+        "github_list_pull_requests" to listOf("PR", "pr", "拉取请求", "合并请求"))
 
     /** 一个工具的口语说法：内置表优先；外装插件用中文名
      *  抽简称（去掉「工具/插件/应用」后缀，登记/记录这类
