@@ -361,6 +361,7 @@ class FloatingDotService : Service() {
     }
     private var wakeSavedGen = -1
     private var imeBottomInset = 0
+    private var lastSettledImeBottom = -1
     // 普通悬浮小窗键盘弹出前的原始 Y；IME 收起后恢复，不累计位移。
     private var panelImeOriginY: Int? = null
     // IME 动画期间系统会连续派发 Insets；延迟合并到动画稳定后再移动悬浮窗，
@@ -673,45 +674,48 @@ class FloatingDotService : Service() {
         // 记键盘高度，点键盘打字不算“点外面”，免得误收小窗
         if (Build.VERSION.SDK_INT >= 30) {
             frame.setOnApplyWindowInsetsListener { _, insets ->
-                imeBottomInset = insets.getInsets(WindowInsets.Type.ime()).bottom
+                val newIme = insets.getInsets(WindowInsets.Type.ime()).bottom
+                if (newIme == lastSettledImeBottom) return@setOnApplyWindowInsetsListener insets
+                imeBottomInset = newIme
                 if (mode == Mode.PANEL || mode == Mode.WAKE) {
                     wakeImeLayoutRunnable?.let { handler.removeCallbacks(it) }
                     val settle = Runnable {
                         wakeImeLayoutRunnable = null
                         if (!destroyed && (mode == Mode.PANEL || mode == Mode.WAKE)) {
+                            lastSettledImeBottom = imeBottomInset
                             val lp = params
                             if (mode == Mode.PANEL) {
-                                // The IME can temporarily shrink this overlay's LayoutParams.
-                                // Keep the canonical chat geometry for both keyboard transitions;
-                                // otherwise the post-send panel can inherit the reduced height.
                                 val w = panelW
-                                val h = panelH
+                                val fullH = panelH
                                 if (imeBottomInset > 0) {
                                     val originY = panelImeOriginY ?: (lp?.y
-                                        ?: clampY(anchorY - dp(40), h))
+                                        ?: clampY(anchorY - dp(40), fullH))
                                     panelImeOriginY = originY
+                                    val safeH = min(fullH, max(dp(180), screenH - imeBottomInset - dp(24)))
                                     val y = FloatingImeLayoutLogic.fitAboveIme(
-                                        originY, screenH, imeBottomInset, h, dp(12))
-                                    moveTo(lp?.x ?: panelX(), y, w, h, false)
+                                        originY, screenH, imeBottomInset, safeH, dp(12))
+                                    moveTo(lp?.x ?: panelX(), y, w, safeH, false)
+                                    scrollChatToBottom(force = true)
                                 } else {
                                     panelImeOriginY?.let { origin ->
                                         moveTo(lp?.x ?: panelX(),
-                                            clampY(origin, h), w, h, false)
-                                    }
+                                            clampY(origin, fullH), w, fullH, false)
+                                    } ?: moveTo(lp?.x ?: panelX(),
+                                        clampY(lp?.y ?: (anchorY - dp(40)), fullH), w, fullH, false)
                                     panelImeOriginY = null
                                 }
                             } else if (wakeKeepPanelGeometry) {
-                                // Android/IME may have temporarily resized the overlay while
-                                // the editor was focused. Restore the panel's canonical size;
-                                // never treat the keyboard-shrunk LayoutParams as its new size.
                                 val w = panelW
-                                val h = panelH
-                                val originY = clampY(wakePanelOriginY, h)
+                                val fullH = panelH
+                                val originY = clampY(wakePanelOriginY, fullH)
+                                val safeH = if (imeBottomInset > 0)
+                                    min(fullH, max(dp(180), screenH - imeBottomInset - dp(24)))
+                                else fullH
                                 val y = if (imeBottomInset > 0)
                                     FloatingImeLayoutLogic.fitAboveIme(
-                                        originY, screenH, imeBottomInset, h, dp(12))
+                                        originY, screenH, imeBottomInset, safeH, dp(12))
                                 else originY
-                                moveTo(lp?.x ?: panelX(), y, w, h, false)
+                                moveTo(lp?.x ?: panelX(), y, w, safeH, false)
                             } else {
                                 val h = wakeH()
                                 moveTo(dp(8), wakeY(h), wakeW, h, false)
@@ -1194,6 +1198,7 @@ class FloatingDotService : Service() {
     internal fun showEdge(animated: Boolean) {
         if (root == null) return
         wakeKeepPanelGeometry = false
+        lastSettledImeBottom = -1
         mode = Mode.EDGE
         moveTo(edgeX(), clampY(anchorY, edgeH), edgeW, edgeH, animated)
         applyModeVisuals()
@@ -1222,6 +1227,7 @@ class FloatingDotService : Service() {
         val view = root ?: return
         animator?.cancel()
         if (!animated) {
+            if (lp.x == x && lp.y == y && lp.width == w && lp.height == h) return
             lp.x = x; lp.y = y; lp.width = w; lp.height = h
             runCatching { wm?.updateViewLayout(view, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) }
             return
@@ -1645,8 +1651,20 @@ class FloatingDotService : Service() {
         }
     }
 
-    private fun scrollChatToBottom() {
-        chatScroll?.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
+    internal fun scrollChatToBottom(force: Boolean = false) {
+        if (force) chatFollowBottom = true
+        val scroll = chatScroll ?: return
+        val doScroll = Runnable {
+            val child = scroll.getChildAt(0)
+            if (child != null) {
+                val targetY = max(0, child.height - scroll.height + scroll.paddingBottom)
+                scroll.scrollTo(0, targetY)
+            } else {
+                scroll.fullScroll(View.FOCUS_DOWN)
+            }
+        }
+        scroll.post(doScroll)
+        if (force) scroll.postDelayed(doScroll, 70L)
     }
 
     /**
@@ -1736,7 +1754,7 @@ class FloatingDotService : Service() {
             if (inputView?.text?.toString()?.trim() == clean) inputView?.setText("")
             setStatus("正在响应…")
             setBody("正在响应…")
-            scrollChatToBottom()
+            scrollChatToBottom(force = true)
         } else {
             inputView?.setText(clean)
         }
@@ -2859,7 +2877,7 @@ class FloatingDotService : Service() {
         if (FloatingPanelStateLogic.shouldSyncReplyToPanel(mode.name, wakeKeepPanelGeometry)) {
             setStatus("在线 · 陪你一起 ☁")
             setBody(shownAnswer)
-            scrollChatToBottom()
+            scrollChatToBottom(force = true)
         }
         wakeChipsRow?.visibility = View.VISIBLE
         if (mode == Mode.WAKE || wakeKeepPanelGeometry) showWakeSheet(expanded = true)

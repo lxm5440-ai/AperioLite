@@ -717,7 +717,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         setOnScrollChangeListener { _, _, scrollY, _, _ ->
             val child = getChildAt(0)
             val distance = (child?.height ?: 0) - height - scrollY
-            chatFollowBottom = distance <= dp(40)
+            chatFollowBottom = distance <= dp(96)
         }
     }
     chatScroll = scroll
@@ -1490,4 +1490,5 @@ internal fun FloatingDotService.setBody(text: String) {
     // 看着像没回答（2026-12-17 20:01 真机截图）。
     // 唤醒窗文字一律由 wakeAnswer 显式写入。
     bodyView?.text = text
+    if (text.isNotBlank()) scrollChatToBottom(force = true)
 }
