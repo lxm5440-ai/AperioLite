@@ -165,11 +165,20 @@ private fun githubTargetFromUrl(url: String): GithubTarget? {
                         rest.drop(2).joinToString("/"))
                 else githubRepoTarget(owner, repo,
                     "链接没指到具体文件，下面是仓库概况")
-                "tree" -> githubRepoTarget(owner, repo,
-                    if (rest.size >= 2) "链接指向分支/目录「" +
-                        rest.drop(1).joinToString("/") +
-                        "」，下面是仓库概况" else "")
-                // actions/wiki/stargazers 等子页：查仓库概况并明说
+                "tree" -> if (rest.size >= 2) {
+                    val branch = rest[1]
+                    val subPath = rest.drop(2).joinToString("/") { githubSeg(it) }
+                    val pathPart = if (subPath.isNotEmpty()) "/$subPath" else ""
+                    GithubTarget(
+                        base + "/contents" + pathPart + "?ref=" + githubSeg(branch),
+                        label = label + " 目录 " + (if (rest.size > 2) rest.drop(2).joinToString("/") else "(根目录)") + " [" + branch + "]"
+                    )
+                } else GithubTarget(base + "/contents", label = label + " 根目录")
+                "actions" -> GithubTarget(
+                    base + "/actions/runs?per_page=8",
+                    label = label + " Actions 构建记录"
+                )
+                // wiki/stargazers 等子页：查仓库概况并明说
                 else -> githubRepoTarget(owner, repo,
                     "链接指向仓库子页「" + rest[0] +
                         "」，下面是仓库概况")
@@ -226,6 +235,22 @@ private fun githubSummarize(label: String, body: String): String {
         val arr = runCatching { JSONArray(trimmed) }.getOrNull()
             ?: return label + "：返回看不懂，未汇总"
         if (arr.length() == 0) return label + "：暂无（列表是空的）"
+        val firstObj = arr.optJSONObject(0)
+        val isContentsList = firstObj != null && (firstObj.optString("type") == "file" || firstObj.optString("type") == "dir")
+        if (isContentsList) {
+            val lines = (0 until minOf(arr.length(), 30)).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val kind = if (o.optString("type") == "dir") "[目录]" else "[文件]"
+                val sizeStr = if (o.optString("type") == "file") {
+                    val b = o.optLong("size", 0L)
+                    if (b >= 1024) " (" + String.format("%.1f", b / 1024.0) + " KB)" else " ($b B)"
+                } else ""
+                "$kind ${o.optString("name")}$sizeStr"
+            }
+            val more = if (arr.length() > 30) "\n…共 ${arr.length()} 项（仅显示前 30 项）" else ""
+            return label + "（共 " + arr.length() + " 项）：\n" +
+                lines.joinToString("\n").take(3000) + more
+        }
         val lines = (0 until minOf(arr.length(), 5)).map { i ->
             val o = arr.optJSONObject(i)
             if (o == null) arr.optString(i).take(120)
@@ -244,6 +269,32 @@ private fun githubSummarize(label: String, body: String): String {
     val j = runCatching { JSONObject(trimmed) }.getOrNull()
         ?: return label + "：\n" + trimmed.take(1500)
     val out = when {
+        // GitHub Actions 运行记录
+        j.has("workflow_runs") -> {
+            val runs = j.optJSONArray("workflow_runs") ?: JSONArray()
+            if (runs.length() == 0) label + "：暂无 Actions 运行记录"
+            else {
+                val lines = (0 until minOf(runs.length(), 8)).mapNotNull { i ->
+                    val r = runs.optJSONObject(i) ?: return@mapNotNull null
+                    val wf = r.optString("name").ifBlank { "Workflow" }
+                    val status = r.optString("status")
+                    val concl = r.optString("conclusion")
+                    val badge = when {
+                        concl == "success" -> "✓ 成功"
+                        concl == "failure" -> "✗ 失败"
+                        concl == "cancelled" -> "○ 已取消"
+                        status == "in_progress" || status == "queued" -> "⋯ $status"
+                        else -> concl.ifBlank { status }.ifBlank { "未知" }
+                    }
+                    val branch = r.optString("head_branch")
+                    val sha = r.optString("head_sha").take(7)
+                    val at = r.optString("created_at").substringBefore('T')
+                    val url = r.optString("html_url")
+                    "• $wf [$badge] · $branch@$sha · $at" + (if (url.isNotEmpty()) "\n  $url" else "")
+                }
+                label + "（最近 " + lines.size + " 次）：\n" + lines.joinToString("\n")
+            }
+        }
         // 仓库
         j.has("stargazers_count") && j.optString("full_name")
             .isNotEmpty() -> j.optString("full_name") + "：" +

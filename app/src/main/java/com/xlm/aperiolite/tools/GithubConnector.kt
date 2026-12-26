@@ -327,6 +327,64 @@ internal object GithubConnector {
         }
     }
 
+    /** 列出仓库指定分支/目录的文件树（支持私有仓库，经加密令牌鉴权）。 */
+    fun listContents(ctx: Context, owner: String, repo: String, path: String = "", ref: String = ""): ToolResult {
+        val cleanPath = path.trim('/')
+        val encodedPath = if (cleanPath.isEmpty()) "" else "/" + cleanPath.split('/').joinToString("/") {
+            java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+        }
+        val query = if (ref.isBlank()) "" else "?ref=" + java.net.URLEncoder.encode(ref.trim(), "UTF-8").replace("+", "%20")
+        val result = request(ctx, "GET", "repos/$owner/$repo/contents$encodedPath$query")
+        if (!result.ok) return result
+        return try {
+            val trimmed = result.text.trim()
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                if (arr.length() == 0) return ToolResult(true, "$owner/$repo/$cleanPath 为空目录。")
+                val lines = (0 until minOf(arr.length(), 40)).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val kind = if (o.optString("type") == "dir") "[目录]" else "[文件]"
+                    val sz = if (o.optString("type") == "file") " (${o.optLong("size", 0L)} B)" else ""
+                    "$kind ${o.optString("name")}$sz"
+                }
+                ToolResult(true, "$owner/$repo${if (cleanPath.isEmpty()) "" else "/$cleanPath"}（共 ${arr.length()} 项）：\n" +
+                    lines.joinToString("\n"))
+            } else {
+                val o = JSONObject(trimmed)
+                ToolResult(true, "[文件] ${o.optString("path")}（${o.optLong("size", 0L)} B）\n${o.optString("html_url")}")
+            }
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
+            ToolResult(false, "GitHub 目录响应格式无法识别。")
+        }
+    }
+
+    /** 查询仓库最近 GitHub Actions 运行记录（支持私有仓库，经加密令牌鉴权）。 */
+    fun listWorkflowRuns(ctx: Context, owner: String, repo: String, perPage: Int = 8): ToolResult {
+        val result = request(ctx, "GET", "repos/$owner/$repo/actions/runs?per_page=${perPage.coerceIn(1, 20)}")
+        if (!result.ok) return result
+        return try {
+            val runs = JSONObject(result.text).optJSONArray("workflow_runs") ?: JSONArray()
+            if (runs.length() == 0) return ToolResult(true, "$owner/$repo 暂无 Actions 运行记录。")
+            val lines = (0 until runs.length()).mapNotNull { i ->
+                val r = runs.optJSONObject(i) ?: return@mapNotNull null
+                val concl = r.optString("conclusion")
+                val status = r.optString("status")
+                val badge = when {
+                    concl == "success" -> "✓ 成功"
+                    concl == "failure" -> "✗ 失败"
+                    concl == "cancelled" -> "○ 已取消"
+                    else -> concl.ifBlank { status }.ifBlank { "未知" }
+                }
+                "• ${r.optString("name").ifBlank { "Workflow" }} [$badge] · ${r.optString("head_branch")}@${r.optString("head_sha").take(7)}\n  ${r.optString("html_url")}"
+            }
+            ToolResult(true, "$owner/$repo 最近 Actions 记录：\n" + lines.joinToString("\n"))
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
+            ToolResult(false, "GitHub Actions 响应格式无法识别。")
+        }
+    }
+
     fun createIssue(ctx: Context, text: String): ToolResult {
         val input = parseIssueInput(text) ?: return ToolResult(false,
             "创建问题需要仓库、标题和可选内容。请按 JSON 提供 repository、title、body，或写「仓库：owner/repo；标题：…；内容：…」。")
