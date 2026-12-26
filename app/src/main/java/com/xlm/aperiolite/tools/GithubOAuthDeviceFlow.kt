@@ -1,0 +1,118 @@
+package com.xlm.aperiolite.tools
+
+import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.data.HostGuard
+import okhttp3.FormBody
+import okhttp3.Request
+import org.json.JSONObject
+
+/** GitHub OAuth App Device Flow. Uses public Client ID only; never embeds a client secret. */
+internal object GithubOAuthDeviceFlow {
+    private const val DEVICE_URL = "https://github.com/login/device/code"
+    private const val TOKEN_URL = "https://github.com/login/oauth/access_token"
+    private const val GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+
+    data class DeviceCode(
+        val deviceCode: String,
+        val userCode: String,
+        val verificationUri: String,
+        val expiresInSeconds: Int,
+        val intervalSeconds: Int
+    )
+
+    sealed interface PollResult {
+        data class Authorized(val accessToken: String, val scope: String) : PollResult
+        data object Pending : PollResult
+        data class SlowDown(val nextIntervalSeconds: Int) : PollResult
+        data object Expired : PollResult
+        data object Denied : PollResult
+        data class Failed(val message: String) : PollResult
+    }
+
+    fun requestDeviceCode(clientId: String): Result<DeviceCode> {
+        val id = clientId.trim()
+        if (id.isBlank() || id.length > 200 ||
+            !id.matches(Regex("[A-Za-z0-9_]+"))) {
+            return Result.failure(IllegalArgumentException("GitHub OAuth Client ID 格式不正确"))
+        }
+        return runCatching {
+            val raw = post(DEVICE_URL, FormBody.Builder()
+                .add("client_id", id)
+                .add("scope", "repo read:user user:email")
+                .build())
+            val json = JSONObject(raw)
+            val device = json.optString("device_code")
+            val user = json.optString("user_code")
+            val uri = json.optString("verification_uri")
+            require(device.isNotBlank() && user.isNotBlank()) {
+                "GitHub 未返回有效的设备授权码"
+            }
+            require(uri.startsWith("https://github.com/") &&
+                HostGuard.hostMatches(uri, "github.com")) {
+                "GitHub 返回的授权地址未通过安全校验"
+            }
+            DeviceCode(
+                device, user, uri,
+                json.optInt("expires_in", 0).coerceIn(60, 1800),
+                json.optInt("interval", 5).coerceIn(1, 30)
+            )
+        }
+    }
+
+    fun poll(clientId: String, deviceCode: String): PollResult {
+        val id = clientId.trim()
+        if (id.isBlank() || deviceCode.isBlank() ||
+            deviceCode.length > 1024) return PollResult.Failed("设备授权参数无效")
+        return try {
+            val raw = post(TOKEN_URL, FormBody.Builder()
+                .add("client_id", id)
+                .add("device_code", deviceCode)
+                .add("grant_type", GRANT)
+                .build())
+            parsePollResponse(raw)
+        } catch (e: Exception) {
+            PollResult.Failed("GitHub 授权轮询失败：" +
+                com.xlm.aperiolite.core.ErrorText.of(e, "网络异常").take(180))
+        }
+    }
+
+    internal fun parsePollResponse(raw: String): PollResult {
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return PollResult.Failed("GitHub 授权响应格式无效")
+        val token = json.optString("access_token")
+        if (token.isNotBlank()) return PollResult.Authorized(
+            token, json.optString("scope"))
+        return when (json.optString("error")) {
+            "authorization_pending" -> PollResult.Pending
+            "slow_down" -> PollResult.SlowDown(
+                (json.optInt("interval", 5) + 5).coerceIn(1, 60))
+            "expired_token" -> PollResult.Expired
+            "access_denied" -> PollResult.Denied
+            "incorrect_device_code" -> PollResult.Failed("设备授权码无效")
+            "unsupported_grant_type" -> PollResult.Failed("OAuth App 未启用 Device Flow")
+            else -> PollResult.Failed(
+                json.optString("error_description").ifBlank {
+                    json.optString("error").ifBlank { "GitHub 未返回访问令牌" }
+                }.take(180))
+        }
+    }
+
+    private fun post(url: String, body: okhttp3.RequestBody): String {
+        if (!HostGuard.requireHttpsForKey(url, "github-oauth") ||
+            !HostGuard.hostMatches(url, "github.com")) {
+            throw SecurityException("GitHub OAuth 请求地址安全校验失败")
+        }
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "AperioLite")
+            .post(body).build()
+        return SharedHttp.client(
+            connectSec = 15, readSec = 20, writeSec = 15, callSec = 30
+        ).newCall(request).execute().use { response ->
+            val raw = SharedHttp.limitedTruncate(response, 64 * 1024)
+            if (!response.isSuccessful) throw IllegalStateException(
+                "GitHub OAuth HTTP ${response.code}")
+            raw
+        }
+    }
+}
