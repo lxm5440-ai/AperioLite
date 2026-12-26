@@ -360,7 +360,7 @@ object McpManager {
                     requiredArr.optString(j).takeIf { it.isNotBlank() }
                 }
             val schema = item.optString("inputSchema")
-                .takeIf { it.length <= 12000 && runCatching {
+                .takeIf { it.length <= 4000 && runCatching {
                     JSONObject(it).optString("type") == "object"
                 }.getOrDefault(false) }
                 ?: """{"type":"object","properties":{}}"""
@@ -386,7 +386,7 @@ object McpManager {
                 }
             }
             val schemaJson = schema?.let {
-                runCatching { it.toString().take(12000) }.getOrDefault("")
+                runCatching { it.toString().take(4000) }.getOrDefault("")
             }?.takeIf { raw ->
                 raw.isNotBlank() && runCatching {
                     val parsed = JSONObject(raw)
@@ -431,13 +431,13 @@ object McpManager {
             .put("lastError", lastError.take(200))
             .put("checkedAt", System.currentTimeMillis())
             .put("tools", JSONArray().also { arr ->
-                tools.take(80).forEach { tool ->
+                tools.take(40).forEach { tool ->
                     arr.put(JSONObject()
                         .put("name", tool.name.take(80))
                         .put("description", tool.description.take(240))
                         .put("required", JSONArray(tool.requiredParams.take(40)))
                         .put("inputSchema", runCatching {
-                            JSONObject(tool.inputSchemaJson).toString().take(12000)
+                            JSONObject(tool.inputSchemaJson).toString().take(4000)
                         }.getOrDefault("""{"type":"object","properties":{}}"""))
                     )
                 }
