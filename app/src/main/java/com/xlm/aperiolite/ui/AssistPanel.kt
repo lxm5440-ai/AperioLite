@@ -503,10 +503,13 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         settingRow.addView(thinkingBtn, rowParams(1f, 8))
         settingRow.addView(readBtn, rowParams(1f, 8))
         settingRow.visibility = View.GONE
-        val settingsToggle = chip("更多设置  ＋") {
-            val expand = settingRow.visibility != View.VISIBLE
-            settingRow.visibility = if (expand) View.VISIBLE else View.GONE
-            it.text = if (expand) "收起设置  −" else "更多设置  ＋"
+        var settingsExpanded = false
+        lateinit var settingsToggle: TextView
+        settingsToggle = chip("更多设置  ＋") {
+            settingsExpanded = !settingsExpanded
+            settingRow.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
+            settingsToggle.text = if (settingsExpanded)
+                "收起设置  −" else "更多设置  ＋"
         }
         sheet.addView(settingsToggle, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
