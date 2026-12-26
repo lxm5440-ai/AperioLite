@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.View
