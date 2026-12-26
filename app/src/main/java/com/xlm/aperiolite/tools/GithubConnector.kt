@@ -452,10 +452,8 @@ internal object GithubConnector {
                     if (outLines.isEmpty()) ToolResult(true, "已拉取 run #$targetRunId 日志，但未提取到可读文本。")
                     else ToolResult(
                         true,
-                        "$owner/$repo Actions run #$targetRunId 报错摘要：
-" +
-                            outLines.joinToString("
-").take(4000)
+                        "$owner/$repo Actions run #$targetRunId 报错摘要：\n" +
+                            outLines.joinToString("\n").take(4000)
                     )
                 }
         } catch (e: Exception) {
