@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.xlm.aperiolite.BuildConfig
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.GithubConnector
@@ -65,7 +66,10 @@ fun AccountConnectorCenter(
     var ghConfirmDisconnect by remember { mutableStateOf(false) }
     var githubExpanded by remember { mutableStateOf(false) }
     var ghClientId by remember(refreshTick) {
-        mutableStateOf(Store.liteString(ctx, "github_oauth_client_id", "").orEmpty())
+        mutableStateOf(
+            Store.liteString(ctx, "github_oauth_client_id", "").orEmpty()
+                .ifBlank { BuildConfig.GITHUB_OAUTH_CLIENT_ID.trim() }
+        )
     }
     var ghOAuthBusy by remember { mutableStateOf(false) }
     var ghOAuthStatus by remember { mutableStateOf("") }
@@ -203,7 +207,33 @@ fun AccountConnectorCenter(
         }
     }
 
+    fun builtInMailClientId(provider: MailConnectorFacade.Provider): String = when (provider) {
+        MailConnectorFacade.Provider.GMAIL -> BuildConfig.GMAIL_OAUTH_CLIENT_ID.trim()
+        MailConnectorFacade.Provider.OUTLOOK -> BuildConfig.OUTLOOK_OAUTH_CLIENT_ID.trim()
+    }
+
     fun startMailOneTap(provider: MailConnectorFacade.Provider) {
+        val st = MailConnectorFacade.status(ctx, provider)
+        if (!st.clientConfigured) {
+            val builtIn = builtInMailClientId(provider)
+            if (builtIn.isNotBlank()) {
+                val cfg = MailConnectorFacade.OAuthConfig(
+                    provider = provider,
+                    clientId = builtIn,
+                    redirectUri = OneTapConnectorHelper.defaultRedirectUri(provider.id),
+                    tenantId = "common",
+                    scopes = provider.defaultScopes
+                )
+                val (ok, msg) = MailConnectorFacade.saveConfig(ctx, cfg)
+                if (!ok) {
+                    editingMailProvider = provider
+                    onNotice(msg)
+                    return
+                }
+                refreshTick++
+                onChanged()
+            }
+        }
         val url = MailConnectorFacade.beginAuthorization(ctx, provider)
         if (url != null) {
             copyToClipboard(ctx, url)
@@ -352,15 +382,17 @@ fun AccountConnectorCenter(
                         }
                     }
                 )
+                val gmailReady = gmailSt.clientConfigured || builtInMailClientId(MailConnectorFacade.Provider.GMAIL).isNotBlank()
+                val outlookReady = outlookSt.clientConfigured || builtInMailClientId(MailConnectorFacade.Provider.OUTLOOK).isNotBlank()
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
                         gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
-                        gmailSt.clientConfigured -> "一键授权"
+                        gmailReady -> "一键授权"
                         else -> "去配置"
                     },
                     connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED,
-                    ready = gmailSt.clientConfigured,
+                    ready = gmailReady,
                     accentColor = accentColor,
                     inkColor = inkColor,
                     subInkColor = subInkColor,
@@ -369,7 +401,7 @@ fun AccountConnectorCenter(
                         when {
                             gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ->
                                 expandedMailProvider = MailConnectorFacade.Provider.GMAIL
-                            gmailSt.clientConfigured ->
+                            gmailReady ->
                                 startMailOneTap(MailConnectorFacade.Provider.GMAIL)
                             else -> editingMailProvider = MailConnectorFacade.Provider.GMAIL
                         }
@@ -379,11 +411,11 @@ fun AccountConnectorCenter(
                     title = "Outlook",
                     statusLabel = when {
                         outlookSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
-                        outlookSt.clientConfigured -> "一键授权"
+                        outlookReady -> "一键授权"
                         else -> "去配置"
                     },
                     connected = outlookSt.state == MailConnectorFacade.HealthState.CONNECTED,
-                    ready = outlookSt.clientConfigured,
+                    ready = outlookReady,
                     accentColor = accentColor,
                     inkColor = inkColor,
                     subInkColor = subInkColor,
@@ -392,7 +424,7 @@ fun AccountConnectorCenter(
                         when {
                             outlookSt.state == MailConnectorFacade.HealthState.CONNECTED ->
                                 expandedMailProvider = MailConnectorFacade.Provider.OUTLOOK
-                            outlookSt.clientConfigured ->
+                            outlookReady ->
                                 startMailOneTap(MailConnectorFacade.Provider.OUTLOOK)
                             else -> editingMailProvider = MailConnectorFacade.Provider.OUTLOOK
                         }

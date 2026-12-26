@@ -16,6 +16,11 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
   resConfigs("zh","en")
   // 取舍：本地模型 .so 只有 arm64，真机够用；x86_64 模拟器装不上，调试用真机
   ndk{abiFilters+="arm64-v8a"}
+  // 一键连接器公开 OAuth Client ID（从 GitHub Actions Secrets 注入，不含任何 client_secret）
+  fun escapeBuildConfig(raw: String) = raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+  buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"${escapeBuildConfig(System.getenv("GITHUB_OAUTH_CLIENT_ID").orEmpty())}\"")
+  buildConfigField("String", "GMAIL_OAUTH_CLIENT_ID", "\"${escapeBuildConfig(System.getenv("GMAIL_OAUTH_CLIENT_ID").orEmpty())}\"")
+  buildConfigField("String", "OUTLOOK_OAUTH_CLIENT_ID", "\"${escapeBuildConfig(System.getenv("OUTLOOK_OAUTH_CLIENT_ID").orEmpty())}\"")
  }
  signingConfigs{create("release"){
   val ks=System.getenv("SIGNING_KEYSTORE_PATH")
@@ -40,7 +45,7 @@ android{namespace="com.xlm.aperiolite";compileSdk=35
    proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"),
      "proguard-rules.pro")}}
  compileOptions{sourceCompatibility=JavaVersion.VERSION_17;targetCompatibility=JavaVersion.VERSION_17}
- buildFeatures{compose=true}
+ buildFeatures{compose=true;buildConfig=true}
  // lint 基线锁增量（2026-12-22 评审）：19 处旧错进基线后
  // 新错才拦 CI。基线文件不存在时不启用（本机无 Gradle，
  // 首次由 CI 跑 updateLintBaseline 生成并提交 app/lint-baseline.xml，
