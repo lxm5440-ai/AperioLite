@@ -141,7 +141,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         val breathe = if (edgeMode) 0f else
             (sin(motion.toDouble()) * if (activityState == OrbActivityState.LISTENING) 0.055 else 0.025).toFloat()
         val coreRadius = radius * (0.49f + breathe) * coreScale
-        val orbitAngle = motion * activityState.orbitSpeed * motionSpeed
+        // motion already includes the user-selected speed; do not apply it twice.
+        val orbitAngle = motion * activityState.orbitSpeed
 
         // 两种可选形态：星环能量与星芒粒子；默认使用星环，不再只是单颗球。
         if (style == "halo") {
