@@ -1,95 +1,96 @@
 package com.xlm.aperiolite.data
 
-// 外观预设持久化从 Store 拆出，避免主存储类重新突破源码规模门禁。
-// 与 Store 共用同一 SharedPreferences 文件及键名，兼容既有数据。
+// 外观预设存储独立于 Store，避免核心存储类持续膨胀。
+// 使用相同 SharedPreferences 键，保持已保存预设兼容。
 
-// ---------- 整套外观预设（可保存多套并一键切换） ----------
-fun Store.saveAppearancePreset(name: String): Boolean {
-    val clean = name.trim().take(24)
-    if (clean.isEmpty()) return false
-    val root = runCatching {
-        org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
-    }.getOrDefault(org.json.JSONObject())
-    val item = org.json.JSONObject().apply {
-        put("theme", theme)
-        put("bubbleStyle", bubbleStyle)
-        put("bubbleOpacity", bubbleOpacity)
-        put("userBubbleColor", userBubbleColor)
-        put("aiBubbleColor", aiBubbleColor)
-        put("wallpaperBlur", wallpaperBlur)
-        put("wallpaperDim", wallpaperDim)
-        put("dotStyle", dotStyle)
-        put("dotSize", dotSize)
-        put("dotOpacity", dotOpacity)
-        put("dotUseAppTheme", dotUseAppTheme)
-        put("dotCustomColor", dotCustomColor)
-        put("dotAccentColor", dotAccentColor)
-    }
-    root.put(clean, item)
-    sp.edit().putString("appearance_presets_json", root.toString()).apply()
-    return true
-}
+data class AppearancePresetItem(val name: String, val summary: String, val savedAt: Long)
 
-fun Store.listAppearancePresets(): List<String> {
-    val root = runCatching {
-        org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
-    }.getOrDefault(org.json.JSONObject())
-    val out = mutableListOf<String>()
-    val it = root.keys()
-    while (it.hasNext()) out.add(it.next())
-    return out
-}
-
-fun Store.applyAppearancePreset(name: String): Boolean {
-    val root = runCatching {
-        org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
-    }.getOrDefault(org.json.JSONObject())
-    val item = root.optJSONObject(name) ?: return false
-    theme = item.optString("theme", theme)
-    bubbleStyle = item.optString("bubbleStyle", bubbleStyle)
-    bubbleOpacity = item.optDouble("bubbleOpacity", bubbleOpacity.toDouble()).toFloat()
-    userBubbleColor = item.optString("userBubbleColor", userBubbleColor)
-    aiBubbleColor = item.optString("aiBubbleColor", aiBubbleColor)
-    wallpaperBlur = item.optDouble("wallpaperBlur", wallpaperBlur.toDouble()).toFloat()
-    wallpaperDim = item.optDouble("wallpaperDim", wallpaperDim.toDouble()).toFloat()
-    dotStyle = item.optString("dotStyle", dotStyle)
-    dotSize = item.optInt("dotSize", dotSize)
-    dotOpacity = item.optDouble("dotOpacity", dotOpacity.toDouble()).toFloat()
-    dotUseAppTheme = item.optBoolean("dotUseAppTheme", dotUseAppTheme)
-    dotCustomColor = item.optString("dotCustomColor", dotCustomColor)
-    dotAccentColor = item.optString("dotAccentColor", dotAccentColor)
-    return true
-}
-
-fun Store.deleteAppearancePreset(name: String) {
-    val root = runCatching {
-        org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
-    }.getOrDefault(org.json.JSONObject())
-    root.remove(name)
-    sp.edit().putString("appearance_presets_json", root.toString()).apply()
-}
-
-// ---------- 外观预设导出 / 导入（换机/备份可直接复用） ----------
-fun Store.exportAppearancePresetsJson(): String =
-    sp.getString("appearance_presets_json", "{}") ?: "{}"
-
-fun Store.importAppearancePresetsJson(rawJson: String): Int {
-    val incoming = runCatching { org.json.JSONObject(rawJson.trim()) }.getOrNull() ?: return 0
-    val current = runCatching {
-        org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
-    }.getOrDefault(org.json.JSONObject())
-    var count = 0
-    val keys = incoming.keys()
-    while (keys.hasNext()) {
-        val k = keys.next()
-        val v = incoming.optJSONObject(k)
-        if (k.isNotBlank() && v != null) {
-            current.put(k, v)
-            count++
+/** 整套外观预设保存 / 列表 / 一键切换 / 删除。 */
+data class AppearancePresetItem(val name: String, val summary: String, val savedAt: Long)
+fun Store.listAppearancePresets(): List<AppearancePresetItem> {
+        val raw = (sp.getString("appearance_presets_json", "{}") ?: "{}")
+        val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<AppearancePresetItem>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val o = root.optJSONObject(k) ?: continue
+            out.add(AppearancePresetItem(
+                name = k,
+                summary = o.optString("summary", "自定义外观"),
+                savedAt = o.optLong("savedAt", 0L)
+            ))
         }
+        return out.sortedByDescending { it.savedAt }
     }
-    if (count > 0) {
-        sp.edit().putString("appearance_presets_json", current.toString()).apply()
+fun Store.saveAppearancePreset(nameRaw: String): Boolean {
+        val name = nameRaw.trim().take(24)
+        if (name.isEmpty()) return false
+        val root = runCatching { org.json.JSONObject((sp.getString("appearance_presets_json", "{}") ?: "{}")) }
+            .getOrDefault(org.json.JSONObject())
+        val obj = org.json.JSONObject().apply {
+            put("theme", theme)
+            put("dotUseAppTheme", dotUseAppTheme)
+            put("dotTint", dotTint)
+            put("dotCustomColor", dotCustomColor)
+            put("dotAccentColor", dotAccentColor)
+            put("dotStyle", dotStyle)
+            put("dotImageShape", dotImageShape)
+            put("dotImageRing", dotImageRing)
+            put("dotSize", dotSize)
+            put("dotOpacity", dotOpacity.toDouble())
+            put("dotGlow", dotGlow.toDouble())
+            put("dotMotion", dotMotion.toDouble())
+            put("dotCoreScale", dotCoreScale.toDouble())
+            put("bubbleStyle", bubbleStyle)
+            put("bubbleOpacity", bubbleOpacity.toDouble())
+            put("userBubbleColor", userBubbleColor)
+            put("aiBubbleColor", aiBubbleColor)
+            put("bubbleTextMode", bubbleTextMode)
+            put("bubbleTextColor", bubbleTextColor)
+            put("bubbleBorderEnabled", bubbleBorderEnabled)
+            put("wallpaperMode", wallpaperMode)
+            put("wallpaperBlur", wallpaperBlur.toDouble())
+            put("wallpaperDim", wallpaperDim.toDouble())
+            put("summary", "$theme · $bubbleStyle · ${(bubbleOpacity * 100).toInt()}%")
+            put("savedAt", System.currentTimeMillis())
+        }
+        root.put(name, obj)
+        return sp.edit().putString("appearance_presets_json", root.toString()).commit()
     }
-    return count
-}
+fun Store.applyAppearancePreset(name: String): Boolean {
+        val root = runCatching { org.json.JSONObject((sp.getString("appearance_presets_json", "{}") ?: "{}")) }
+            .getOrNull() ?: return false
+        val o = root.optJSONObject(name) ?: return false
+        theme = o.optString("theme", theme)
+        dotUseAppTheme = o.optBoolean("dotUseAppTheme", dotUseAppTheme)
+        dotTint = o.optString("dotTint", dotTint)
+        dotCustomColor = o.optString("dotCustomColor", dotCustomColor)
+        dotAccentColor = o.optString("dotAccentColor", dotAccentColor)
+        dotStyle = o.optString("dotStyle", dotStyle)
+        dotImageShape = o.optString("dotImageShape", dotImageShape)
+        dotImageRing = o.optBoolean("dotImageRing", dotImageRing)
+        dotSize = o.optInt("dotSize", dotSize)
+        dotOpacity = o.optDouble("dotOpacity", dotOpacity.toDouble()).toFloat()
+        dotGlow = o.optDouble("dotGlow", dotGlow.toDouble()).toFloat()
+        dotMotion = o.optDouble("dotMotion", dotMotion.toDouble()).toFloat()
+        dotCoreScale = o.optDouble("dotCoreScale", dotCoreScale.toDouble()).toFloat()
+        bubbleStyle = o.optString("bubbleStyle", bubbleStyle)
+        bubbleOpacity = o.optDouble("bubbleOpacity", bubbleOpacity.toDouble()).toFloat()
+        userBubbleColor = o.optString("userBubbleColor", userBubbleColor)
+        aiBubbleColor = o.optString("aiBubbleColor", aiBubbleColor)
+        bubbleTextMode = o.optString("bubbleTextMode", bubbleTextMode)
+        bubbleTextColor = o.optString("bubbleTextColor", bubbleTextColor)
+        bubbleBorderEnabled = o.optBoolean("bubbleBorderEnabled", bubbleBorderEnabled)
+        wallpaperMode = o.optString("wallpaperMode", wallpaperMode)
+        wallpaperBlur = o.optDouble("wallpaperBlur", wallpaperBlur.toDouble()).toFloat()
+        wallpaperDim = o.optDouble("wallpaperDim", wallpaperDim.toDouble()).toFloat()
+        return true
+    }
+fun Store.deleteAppearancePreset(name: String): Boolean {
+        val root = runCatching { org.json.JSONObject((sp.getString("appearance_presets_json", "{}") ?: "{}")) }
+            .getOrNull() ?: return false
+        if (!root.has(name)) return false
+        root.remove(name)
+        return sp.edit().putString("appearance_presets_json", root.toString()).commit()
+    }
