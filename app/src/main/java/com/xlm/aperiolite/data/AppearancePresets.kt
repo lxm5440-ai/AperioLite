@@ -3,8 +3,6 @@ package com.xlm.aperiolite.data
 // 外观预设存储独立于 Store，避免核心存储类持续膨胀。
 // 使用相同 SharedPreferences 键，保持已保存预设兼容。
 
-data class AppearancePresetItem(val name: String, val summary: String, val savedAt: Long)
-
 /** 整套外观预设保存 / 列表 / 一键切换 / 删除。 */
 data class AppearancePresetItem(val name: String, val summary: String, val savedAt: Long)
 fun Store.listAppearancePresets(): List<AppearancePresetItem> {

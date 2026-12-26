@@ -1,4 +1,5 @@
 package com.xlm.aperiolite.ui
+import com.xlm.aperiolite.data.*
 
 import android.graphics.Color
 import android.widget.FrameLayout
