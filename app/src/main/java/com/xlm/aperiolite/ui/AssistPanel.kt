@@ -414,21 +414,31 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         }
         sheet.addView(statusView)
 
-        // 一键动作：总结/解释/帮我回复（问屏幕）+ 圈搜翻译
-        val actionRow = LinearLayout(appCtx).apply {
+        // 常用动作采用两列轻量网格，避免四个按钮挤在同一行。
+        val actionGrid = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val actionTop = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        for (action in AssistAction.values()) {
+        val actionBottom = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        AssistAction.values().forEachIndexed { index, action ->
             val btn = chip(action.label, accent = true) {
                 ask(action, "")
             }
             actionBtns += btn
-            actionRow.addView(btn, rowParams(1f,
-                if (actionRow.childCount > 0) 8 else 0))
+            val target = if (index < 2) actionTop else actionBottom
+            target.addView(btn, rowParams(1f,
+                if (target.childCount > 0) 8 else 0))
         }
-        actionRow.addView(chip("圈搜翻译") { openCircle() },
-            rowParams(1f, 8))
-        sheet.addView(actionRow)
+        actionBottom.addView(chip("圈搜翻译") { openCircle() },
+            rowParams(1f, if (actionBottom.childCount > 0) 8 else 0))
+        if (actionTop.childCount > 0) actionGrid.addView(actionTop)
+        if (actionBottom.childCount > 0) actionGrid.addView(actionBottom)
+        sheet.addView(actionGrid)
 
         // 回答区（有回答才出现，可选中复制）
         answerView = TextView(appCtx).apply {
@@ -492,6 +502,17 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         settingRow.addView(modelBtn, rowParams(2.2f))
         settingRow.addView(thinkingBtn, rowParams(1f, 8))
         settingRow.addView(readBtn, rowParams(1f, 8))
+        settingRow.visibility = View.GONE
+        val settingsToggle = chip("更多设置  ＋") {
+            val expand = settingRow.visibility != View.VISIBLE
+            settingRow.visibility = if (expand) View.VISIBLE else View.GONE
+            it.text = if (expand) "收起设置  −" else "更多设置  ＋"
+        }
+        sheet.addView(settingsToggle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
         sheet.addView(settingRow)
 
         modelList = LinearLayout(appCtx).apply {
@@ -574,12 +595,12 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         sheet.addView(bottomRow)
 
         sheet.addView(TextView(appCtx).apply {
-            text = "帮我回复只给草稿，不会替你发送；复制后自己粘贴。" +
-                "不带屏幕自由问可真调工具办；需确认的操作会暂停，确认后从原步骤继续，取消则丢弃剩余步骤；" +
-                "带上当前屏幕时只根据屏幕回答、不调工具。"
+            text = "屏幕内容仅在勾选时附带；回复草稿需自行复制发送。"
             textSize = 11f
             setTextColor(0xFF8A8F98.toInt())
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
 
         val root = FrameLayout(appCtx)
