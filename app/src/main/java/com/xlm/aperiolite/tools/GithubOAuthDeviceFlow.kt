@@ -46,7 +46,8 @@ internal object GithubOAuthDeviceFlow {
             val device = json.optString("device_code")
             val user = json.optString("user_code")
             val uri = json.optString("verification_uri")
-            require(device.isNotBlank() && user.isNotBlank()) {
+            require(device.isNotBlank() && device.length <= 2048 &&
+                user.isNotBlank() && user.length <= 64 && uri.length <= 2048) {
                 "GitHub 未返回有效的设备授权码"
             }
             require(uri.startsWith("https://github.com/") &&
@@ -87,8 +88,9 @@ internal object GithubOAuthDeviceFlow {
         val json = runCatching { JSONObject(raw) }.getOrNull()
             ?: return PollResult.Failed("GitHub 授权响应格式无效")
         val token = json.optString("access_token")
-        if (token.isNotBlank()) return PollResult.Authorized(
-            token, json.optString("scope"))
+        if (token.isNotBlank() && token.length <= 4096)
+            return PollResult.Authorized(token, json.optString("scope").take(500))
+        if (token.isNotBlank()) return PollResult.Failed("GitHub 返回的访问令牌长度异常")
         return when (json.optString("error")) {
             "authorization_pending" -> PollResult.Pending
             "slow_down" -> PollResult.SlowDown(
