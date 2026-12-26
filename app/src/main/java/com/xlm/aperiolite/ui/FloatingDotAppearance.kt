@@ -38,6 +38,11 @@ internal fun FloatingDotService.loadDotAppearance() {
     dotBaseSize = prefs.dotSize
     dotOpacity = prefs.dotOpacity
     dotStyle = prefs.dotStyle
+    orb?.apply {
+        glowStrength = prefs.dotGlow
+        motionSpeed = prefs.dotMotion
+        coreScale = prefs.dotCoreScale
+    }
     val key = if (prefs.dotUseAppTheme) prefs.theme else prefs.dotTint
     dotTintColor = when (key) {
         "cream", "amber" -> Color.rgb(230, 160, 65)
@@ -46,7 +51,12 @@ internal fun FloatingDotService.loadDotAppearance() {
         "violet" -> Color.rgb(150, 116, 235)
         else -> Color.rgb(64, 160, 255)
     }
-    orb?.apply { tintColor = dotTintColor; opacity = dotOpacity; style = dotStyle }
+    orb?.apply {
+        tintColor = dotTintColor; opacity = dotOpacity; style = dotStyle
+        glowStrength = prefs.dotGlow
+        motionSpeed = prefs.dotMotion
+        coreScale = prefs.dotCoreScale
+    }
 }
 
 internal fun FloatingDotService.refreshDotAppearance() {
