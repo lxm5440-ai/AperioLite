@@ -247,9 +247,21 @@ internal fun CompactSwitch(checked: Boolean,
     onCheckedChange: (Boolean) -> Unit) {
     Box(Modifier.size(width = 46.dp, height = 38.dp),
         contentAlignment = Alignment.Center) {
-        Switch(checked = checked, onCheckedChange = onCheckedChange,
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = SettingsVisuals.accentColor,
+                checkedBorderColor = SettingsVisuals.accentColor,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Color(0xFFD5DEE9),
+                uncheckedBorderColor = Color(0xFFC4CFD9)
+            ),
             modifier = Modifier.graphicsLayer {
-                scaleX = 0.82f; scaleY = 0.82f })
+                scaleX = 0.82f; scaleY = 0.82f
+            }
+        )
     }
 }
 
