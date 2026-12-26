@@ -53,6 +53,33 @@ class McpDynamicToolsTest {
             .optJSONObject("items")!!.optString("type"))
     }
 
+    @Test fun remoteNumericBoundsDefaultsAndPrimitiveEnumsArePreserved() {
+        val raw = """{"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":9,"default":3},"mode":{"type":"string","enum":["fast","safe"],"default":"safe"},"enabled":{"type":"boolean","enum":[true,false]}},"required":["mode"]}"""
+        val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
+        val props = safe.optJSONObject("properties")!!
+        val count = props.optJSONObject("count")!!
+        assertEquals(1, count.optInt("minimum"))
+        assertEquals(9, count.optInt("maximum"))
+        assertEquals(3, count.optInt("default"))
+        assertEquals("safe", props.optJSONObject("mode")!!
+            .optString("default"))
+        val enabled = props.optJSONObject("enabled")!!
+            .optJSONArray("enum")!!
+        assertEquals(2, enabled.length())
+        assertTrue(enabled.optBoolean(0))
+        assertFalse(enabled.optBoolean(1))
+    }
+
+    @Test fun unsafeDefaultsAndNonFiniteBoundsAreDropped() {
+        val raw = """{"type":"object","properties":{"text":{"type":"string","default":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"value":{"type":"number","minimum":"NaN","maximum":1e999,"default":{"nested":true}}}}"""
+        val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
+        val props = safe.optJSONObject("properties")!!
+        assertFalse(props.optJSONObject("text")!!.has("default"))
+        assertFalse(props.optJSONObject("value")!!.has("minimum"))
+        assertFalse(props.optJSONObject("value")!!.has("maximum"))
+        assertFalse(props.optJSONObject("value")!!.has("default"))
+    }
+
     @Test fun invalidOrOversizedSchemasBecomeEmptyObjectSchema() {
         assertEquals(
             """{"type":"object","properties":{},"required":[]}""",
