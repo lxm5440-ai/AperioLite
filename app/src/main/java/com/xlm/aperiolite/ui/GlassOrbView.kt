@@ -35,6 +35,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         set(value) { val next = value.takeIf { it in setOf("core", "halo", "spark") } ?: "halo"; if (field != next) { field = next; invalidate() } }
     var tintColor: Int = Color.rgb(92, 190, 255)
         set(value) { if (field != value) { field = value; invalidate() } }
+    var accentColor: Int = Color.rgb(184, 230, 255)
+        set(value) { if (field != value) { field = value; invalidate() } }
     var opacity: Float = 0.96f
         set(value) { val next = value.coerceIn(0.55f, 1f); if (field != next) { field = next; invalidate() } }
 
@@ -119,6 +121,16 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         return Color.HSVToColor((alpha * opacity).toInt().coerceIn(0, 255), hsv)
     }
 
+    private fun accentTint(factor: Float, alpha: Int = 255): Int {
+        if (activityState != OrbActivityState.IDLE &&
+            activityState != OrbActivityState.THINKING) return tint(factor, alpha)
+        val hsv = FloatArray(3)
+        Color.colorToHSV(accentColor, hsv)
+        hsv[1] = (hsv[1] * 0.92f).coerceIn(0f, 1f)
+        hsv[2] = (hsv[2] * factor).coerceIn(0.12f, 1f)
+        return Color.HSVToColor((alpha * opacity).toInt().coerceIn(0, 255), hsv)
+    }
+
     private fun white(alpha: Int): Int =
         Color.argb((alpha * opacity).toInt().coerceIn(0, 255), 255, 255, 255)
 
@@ -149,12 +161,12 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             val ring = min(radius * 0.96f, min(w, h) * 0.48f)
             val glow = min(ring * 1.25f, min(w, h) * 0.5f)
             halo.shader = RadialGradient(cx, cy, glow,
-                intArrayOf(tint(1.2f, (105 * glowStrength).toInt()), tint(0.75f, (35 * glowStrength).toInt()), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP)
+                intArrayOf(tint(1.2f, (105 * glowStrength).toInt()), accentTint(1.05f, (70 * glowStrength).toInt()), tint(0.75f, (35 * glowStrength).toInt()), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, glow, halo)
             rim.shader = null
             rim.strokeWidth = max(1.7f, radius * 0.07f)
-            rim.color = tint(1.3f, 210)
+            rim.color = accentTint(1.3f, 210)
             canvas.drawCircle(cx, cy, ring * 0.78f, rim)
             rim.strokeWidth = max(1f, radius * 0.025f)
             rim.color = white(175)
@@ -162,11 +174,11 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             arcBounds.set(cx - ring, cy - ring, cx + ring, cy + ring)
             orbit.shader = null
             orbit.strokeWidth = max(1.4f, radius * 0.045f)
-            orbit.color = tint(1.45f, if (busy) 245 else 165)
+            orbit.color = accentTint(1.45f, if (busy) 245 else 165)
             canvas.drawArc(arcBounds, -125f + Math.toDegrees(orbitAngle.toDouble()).toFloat(),
                 105f, false, orbit)
             core.shader = RadialGradient(cx - radius * 0.12f, cy - radius * 0.16f,
-                radius * 0.52f, intArrayOf(white(250), tint(1.55f, 255),
+                radius * 0.52f, intArrayOf(white(250), accentTint(1.55f, 255),
                     tint(0.58f, 245)), floatArrayOf(0f, 0.35f, 1f),
                 Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, radius * 0.34f, core)
@@ -181,12 +193,12 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         }
         if (style == "spark") {
             halo.shader = RadialGradient(cx, cy, radius * 1.12f,
-                intArrayOf(tint(1.25f, (105 * glowStrength).toInt()), tint(0.72f, (30 * glowStrength).toInt()), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+                intArrayOf(tint(1.25f, (105 * glowStrength).toInt()), accentTint(1.05f, (72 * glowStrength).toInt()), tint(0.72f, (30 * glowStrength).toInt()), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.32f, 0.68f, 1f), Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, radius * 1.12f, halo)
             rim.shader = null
             rim.strokeWidth = max(1.6f, radius * 0.065f)
-            rim.color = tint(1.35f, 220)
+            rim.color = accentTint(1.35f, 220)
             for (i in 0 until 8) {
                 val a = (Math.PI * 2.0 * i / 8.0).toFloat()
                 val inner = radius * if (i % 2 == 0) 0.34f else 0.49f
@@ -198,7 +210,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                     cy + sin(a.toDouble()).toFloat() * outer, rim)
             }
             core.shader = RadialGradient(cx - radius * 0.12f, cy - radius * 0.16f,
-                radius * 0.5f, intArrayOf(white(255), tint(1.5f, 255),
+                radius * 0.5f, intArrayOf(white(255), accentTint(1.5f, 255),
                     tint(0.52f, 245)), floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP)
             canvas.drawCircle(cx, cy, radius * 0.34f, core)
@@ -226,8 +238,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         if (haloRadius > 2f) {
             halo.shader = RadialGradient(
                 cx, cy, haloRadius,
-                intArrayOf(tint(1.18f, (100 * glowStrength).toInt()), tint(0.82f, (42 * glowStrength).toInt()), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.58f, 1f), Shader.TileMode.CLAMP
+                intArrayOf(tint(1.18f, (100 * glowStrength).toInt()), accentTint(1.08f, (68 * glowStrength).toInt()), tint(0.82f, (42 * glowStrength).toInt()), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.34f, 0.68f, 1f), Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, haloRadius, halo)
         }
@@ -251,7 +263,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         rim.color = white(175)
         canvas.drawCircle(cx, cy, radius * 0.83f, rim)
         rim.strokeWidth = max(1f, radius * 0.018f)
-        rim.color = tint(1.45f, 190)
+        rim.color = accentTint(1.45f, 190)
         canvas.drawCircle(cx, cy, radius * 0.91f, rim)
 
         // 不完整的双层轨道，制造精致的仪表感。
@@ -261,7 +273,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         )
         orbit.shader = null
         orbit.strokeWidth = max(1.5f, radius * 0.045f)
-        orbit.color = tint(1.25f, if (busy) 220 else 135)
+        orbit.color = accentTint(1.25f, if (busy) 220 else 135)
         canvas.drawArc(arcBounds, -208f + Math.toDegrees(orbitAngle.toDouble()).toFloat(),
             104f, false, orbit)
         orbit.strokeWidth = max(1f, radius * 0.022f)
@@ -275,7 +287,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             val a = orbitAngle + i * (Math.PI * 2.0 / particleCount).toFloat()
             val px = cx + cos(a.toDouble()).toFloat() * radius * 0.99f
             val py = cy + sin(a.toDouble()).toFloat() * radius * 0.99f
-            spark.color = tint(1.55f, if (busy) 250 else 190)
+            spark.color = accentTint(1.55f, if (busy) 250 else 190)
             canvas.drawCircle(px, py, max(1.3f, radius * 0.045f), spark)
         }
 
@@ -284,7 +296,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             cx - coreRadius * 0.22f, cy - coreRadius * 0.28f,
             coreRadius * 1.18f,
             intArrayOf(
-                white(255), tint(1.55f, 255),
+                white(255), accentTint(1.55f, 255),
                 tint(0.98f, 250), tint(0.48f, 240)
             ),
             floatArrayOf(0f, 0.22f, 0.62f, 1f),
