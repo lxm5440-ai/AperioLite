@@ -49,6 +49,11 @@ internal fun FloatingDotService.loadDotAppearance() {
         "mint" -> Color.rgb(54, 184, 145)
         "pink", "rose" -> Color.rgb(235, 105, 157)
         "violet" -> Color.rgb(150, 116, 235)
+        "ice" -> Color.rgb(125, 220, 245)
+        "indigo" -> Color.rgb(92, 104, 220)
+        "coral" -> Color.rgb(255, 125, 105)
+        "lime" -> Color.rgb(165, 210, 85)
+        "white" -> Color.rgb(235, 242, 255)
         else -> Color.rgb(64, 160, 255)
     }
     orb?.apply {
