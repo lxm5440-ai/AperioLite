@@ -1206,30 +1206,52 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             val idx = levels.indexOfFirst {
                                 it.first == thinking }
                                 .let { if (it < 0) 1 else it }
-                            Row(verticalAlignment =
-                                Alignment.CenterVertically) {
-                                Text("思考程度：", color = SubInk, maxLines = 1, softWrap = false,
-                                    fontSize = 14.sp)
-                                Text(levels[idx].second, color = Ink,
-                                    fontSize = 14.sp,
-                                    maxLines = 1, softWrap = false,
-                                    modifier = Modifier.widthIn(min = 52.dp))
-                                Slider(
-                                    value = idx.toFloat(),
-                                    onValueChange = { v ->
-                                        val id = levels[v.roundToInt()
-                                            .coerceIn(0, 3)].first
-                                        if (id != thinking) {
-                                            thinking = id
-                                            store.thinkingLevel = id
-                                            profiles = store.profiles()
-                                            if (busy) notice =
-                                                "思考程度已改，下一次请求生效"
-                                        }
-                                    },
-                                    valueRange = 0f..3f, steps = 2,
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Text("当前：${levels[idx].second}",
+                                color = SubInk, fontSize = 13.sp)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(6.dp)
+                            ) {
+                                levels.forEach { (id, label) ->
+                                    val selected = id == thinking
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (selected) Accent
+                                                else Color.White)
+                                            .border(
+                                                1.dp,
+                                                if (selected) Accent
+                                                else AccentLight,
+                                                RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (id != thinking) {
+                                                    thinking = id
+                                                    store.thinkingLevel = id
+                                                    profiles = store.profiles()
+                                                    if (busy) notice =
+                                                        "思考程度已改，下一次请求生效"
+                                                }
+                                            }
+                                            .padding(
+                                                horizontal = 2.dp,
+                                                vertical = 11.dp),
+                                        contentAlignment =
+                                            Alignment.Center
+                                    ) {
+                                        Text(label,
+                                            color = if (selected)
+                                                Color.White else Ink,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected)
+                                                FontWeight.Bold
+                                                else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false)
+                                    }
+                                }
                             }
                         }
                         }
