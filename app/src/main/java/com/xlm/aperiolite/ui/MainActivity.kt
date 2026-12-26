@@ -8213,7 +8213,7 @@ class MainActivity : ComponentActivity() {
                         { peerInviteCode = it },
                         label = "对方邀请码",
                         secretName = "邀请码",
-                        onNotice = { onNotice?.invoke(it) },
+                        onNotice = { notice = it },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp))
                     Button(onClick = {
@@ -12083,7 +12083,7 @@ class MainActivity : ComponentActivity() {
                             accent = Accent,
                             ink = Ink,
                             subInk = SubInk,
-                            onNotice = { notice = it }
+                            onNotice = { onNotice?.invoke(it) }
                         )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么
