@@ -60,6 +60,13 @@ object McpManager {
     private const val META_KEY = "ap1_mcp_server_meta"
     private const val MAX_NAME_LEN = 60
 
+    private fun syncDynamicCatalog(ctx: Context) {
+        runCatching {
+            McpDynamicTools.sync(ctx, 1)
+            com.xlm.aperiolite.core.CapabilityHub.syncFromPluginRegistry()
+        }.onFailure { AppLog.swallowed("McpManager.catalog", it) }
+    }
+
     private val blockedMetadataHosts = setOf("169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "0.0.0.0")
     private val promptInjectionSignal = Regex(
         """(?i)(ignore\s+(all\s+)?(previous|prior|above)\s+instructions?|system\s+prompt|developer\s+message|reveal.{0,24}(secret|token|credential)|exfiltrat|忽略.{0,12}(指令|提示)|系统提示|泄露.{0,12}(密钥|令牌))"""
@@ -186,6 +193,7 @@ object McpManager {
         if (!saved) return McpOpResult(false, "MCP 配置保存失败，未添加")
         if (latencyMs != null) {
             saveMetaEntry(ctx, cleanName, discoveredCount, latencyMs, "", discoveredTools)
+            syncDynamicCatalog(ctx)
         }
         val view = listServers(ctx).firstOrNull { it.name == cleanName }
         val suffix = if (verifyConnection) "（握手成功，发现 $discoveredCount 个工具）" else "（已保存，未验证连接）"
@@ -255,11 +263,13 @@ object McpManager {
         if (oldName != cleanName) removeMetaEntry(ctx, oldName)
         if (latencyMs != null && toolCount != null) {
             saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "", discoveredTools)
+            syncDynamicCatalog(ctx)
         } else if (verificationMustBeInvalidated(
                 old.url, cleanUrl, old.tokenEnc, nextTokenEnc,
                 old.enabled, enabled, verifiedNow = false)) {
             // 地址、凭据或启用状态变化后，旧握手记录立即失效。
             removeMetaEntry(ctx, cleanName)
+            syncDynamicCatalog(ctx)
         }
         val view = listServers(ctx).firstOrNull { it.name == cleanName }
         return McpOpResult(true, "已更新 MCP「$cleanName」", view)
@@ -274,6 +284,7 @@ object McpManager {
             return McpOpResult(false, "删除保存失败")
         }
         removeMetaEntry(ctx, hit.name)
+        syncDynamicCatalog(ctx)
         return McpOpResult(true, "已删除 MCP「${hit.name}」")
     }
 
@@ -286,7 +297,10 @@ object McpManager {
             if (it.name == hit.name) it.copy(enabled = enabled) else it
         }
         if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "状态保存失败")
-        if (hit.enabled != enabled) removeMetaEntry(ctx, hit.name)
+        if (hit.enabled != enabled) {
+            removeMetaEntry(ctx, hit.name)
+            syncDynamicCatalog(ctx)
+        }
         val view = listServers(ctx).firstOrNull { it.name == hit.name }
         return McpOpResult(
             true,
@@ -308,11 +322,13 @@ object McpManager {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             val tools = parseTools(res)
             saveMetaEntry(ctx, server.name, tools.size, latency, "", tools)
+            syncDynamicCatalog(ctx)
             McpTestResult(true, server.name, latency, tools.size, tools)
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             val err = ErrorText.of(e, "连接失败")
             saveMetaEntry(ctx, server.name, 0, latency, err)
+            syncDynamicCatalog(ctx)
             McpTestResult(false, server.name, latency, 0, emptyList(), err)
         }
     }
