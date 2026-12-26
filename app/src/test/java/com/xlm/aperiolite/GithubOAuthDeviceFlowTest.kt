@@ -20,6 +20,10 @@ class GithubOAuthDeviceFlowTest {
             """{"error":"slow_down","interval":5}"""
         ) as GithubOAuthDeviceFlow.PollResult.SlowDown
         assertEquals(10, slow.nextIntervalSeconds)
+        val slower = GithubOAuthDeviceFlow.parsePollResponse(
+            """{"error":"slow_down"}""", 15
+        ) as GithubOAuthDeviceFlow.PollResult.SlowDown
+        assertEquals(20, slower.nextIntervalSeconds)
     }
 
     @Test fun parsesExpiredDeniedAndUnsupportedResponses() {
