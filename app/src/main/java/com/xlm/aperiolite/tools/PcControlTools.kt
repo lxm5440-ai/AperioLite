@@ -858,7 +858,7 @@ private class PcStatusTool : PcToolBase(
 ) {
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
-        if (strict && "电脑" !in s) return null
+        if ("电脑" !in s && "pc" !in s.lowercase()) return null
         val lower = s.lowercase()
         return when {
             listOf("在线", "通不通", "开机了吗", "连上没", "活着")

@@ -285,6 +285,27 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             "在指定仓库创建 Issue。需要 repository、title、body 参数；这是外部写入操作，必须经用户确认",
             listOf("在GitHub创建问题", "创建GitHub Issue", "给仓库提Issue"),
             Risk.CONFIRM) { ctx, t -> GithubConnector.createIssue(ctx, t) },
+        SimpleTool("GitHub仓库文件", "github_list_contents",
+            "列出指定 owner/repo 仓库某个分支或目录的文件树（支持私有仓库）；参数可填 owner/repo、完整 github.com 链接或 JSON {repository,path,ref}",
+            listOf("查看GitHub文件", "仓库文件列表", "仓库目录", "查看仓库里有没有"),
+            Risk.SAFE) { ctx, t ->
+            val pair = GithubConnector.parseRepository(t)
+            if (pair == null) ToolResult(false, "没识别出仓库，请提供 owner/repo。")
+            else {
+                val obj = runCatching { org.json.JSONObject(t.trim()) }.getOrNull()
+                val path = obj?.optString("path").orEmpty().trim('/')
+                val ref = obj?.optString("ref").orEmpty().ifBlank { obj?.optString("branch").orEmpty() }.trim()
+                GithubConnector.listContents(ctx, pair.first, pair.second, path, ref)
+            }
+        },
+        SimpleTool("GitHub Actions记录", "github_list_actions",
+            "查询指定 owner/repo 仓库最近 GitHub Actions 构建记录和成功/失败状态（支持私有仓库）；参数提供 owner/repo",
+            listOf("查看GitHub Actions", "构建状态", "Actions构建记录", "编译成功没"),
+            Risk.SAFE) { ctx, t ->
+            val pair = GithubConnector.parseRepository(t)
+            if (pair == null) ToolResult(false, "没识别出仓库，请提供 owner/repo。")
+            else GithubConnector.listWorkflowRuns(ctx, pair.first, pair.second)
+        },
         SimpleTool("Gmail收件箱", "gmail_list_messages",
             "列出最近 Gmail 邮件（只读）；需要先在账号与连接器完成 Gmail OAuth 授权",
             listOf("查看Gmail收件箱", "列出Gmail邮件", "查Gmail邮件"),
