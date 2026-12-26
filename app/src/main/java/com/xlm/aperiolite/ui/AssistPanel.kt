@@ -549,7 +549,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
         sheet.addView(TextView(appCtx).apply {
             text = "帮我回复只给草稿，不会替你发送；复制后自己粘贴。" +
-                "不带屏幕自由问可真调工具办，要确认的回 AP 确认；" +
+                "不带屏幕自由问可真调工具办；需确认的操作在此面板不会执行，须回 AP 主聊天重新发起并确认；" +
                 "带上当前屏幕时只根据屏幕回答、不调工具。"
             textSize = 11f
             setTextColor(0xFF8A8F98.toInt())
@@ -907,7 +907,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
     /** 直达真办一件：命中返回 true（异步执行），没命中
      *  返回 false 由调用方走模型。付款终点/外部注入确认
-     *  两例外不执行、明说回 AP 确认；毁系统拒绝。 */
+     *  两例外不执行，明确说明面板不支持续跑；毁系统拒绝。 */
     private fun tryDirect(question: String): Boolean {
         if (busy) return false
         Stop.reset()
@@ -1013,7 +1013,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
      * （EntryToolRouting 明说只答不调，防外部内容
      * 带偏）。三例外：付款/外部注入发送删除队列
      * 暂停等确认，面板没有确认续跑界面，明说未
-     * 执行、回 AP 确认，不回模型绕过；禁止级在
+     * 执行，须回主聊天重新发起并确认；不回模型绕过；禁止级在
      * 队列里定性未执行。必须后台线程调用。
      */
     private fun assistToolLoop(
@@ -1200,9 +1200,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         return AssistLoopOutcome(
                             fallback = fallback,
                             terminal = pausedText.ifBlank {
-                                "这件要你确认，面板里未" +
-                                    "执行。回 AP 里说一遍" +
-                                    "就能确认执行。" },
+                                "这件要你确认，面板里未执行。" +
+                                    "请回 AP 主聊天重新发起操作并再次确认；" +
+                                    "原队列不会自动续跑。" },
                             speakProfileId = speakProfileId)
                     val plan = planToolLoopNext(
                         outcome, ++round,
