@@ -11842,8 +11842,8 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // 双侧头像 + 双侧气泡：用户消息靠右、助手消息靠左，
-        // 统一气泡边界与宽度，恢复清晰的说话人层级。
+        // 头像单独一行、正文在头像下方通栏：用户靠右、助手靠左，
+        // 气泡宽度不再被头像和固定比例限制。
         val bubbleStylePref = remember(appearanceTick) { store.bubbleStyle }
         val bubbleOpacityPref = remember(appearanceTick) { store.bubbleOpacity }
         val bubbleShape = when (bubbleStylePref) {
@@ -11880,8 +11880,6 @@ class MainActivity : ComponentActivity() {
             "custom" -> bubbleTextCustomColor
             else -> if (useLightTextPref) Color.White else Ink
         }
-        val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
-            .current.screenWidthDp * 0.74f).dp
         var bubbleSelTick by remember { mutableIntStateOf(0) }
         val bubbleFocus = androidx.compose.ui.platform.LocalFocusManager.current
         Box(
@@ -11894,17 +11892,18 @@ class MainActivity : ComponentActivity() {
                 }
                 .padding(vertical = 6.dp, horizontal = 2.dp)
         ) {
-            Row(
+            Column(
                 Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
+                horizontalAlignment = if (isUser) Alignment.End
+                    else Alignment.Start
             ) {
-                if (isUser) Spacer(Modifier.weight(1f))
-                if (!isUser) {
-                    ChatAvatar(false, avatarBitmap)
-                    Spacer(Modifier.width(8.dp))
-                }
+                ChatAvatar(isUser,
+                    if (isUser) userAvatarBitmap else avatarBitmap)
+                Spacer(Modifier.height(6.dp))
                 Column(
-                    Modifier.widthIn(max = maxBubble)
+                    // 助手回复固定占满整行；自己的短消息贴右包裹，
+                    // 长了同样可用到整行
+                    (if (isUser) Modifier else Modifier.fillMaxWidth())
                         .clip(bubbleShape)
                         .then(if (selected)
                             Modifier.background(SelectedBubbleBrush)
@@ -12117,12 +12116,6 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(7.dp))
                         StepProgressBlock(steps, live, clock)
                     }
-                }
-                if (isUser) {
-                    Spacer(Modifier.width(8.dp))
-                    ChatAvatar(true, userAvatarBitmap)
-                } else {
-                    Spacer(Modifier.weight(1f))
                 }
             }
         }
