@@ -95,9 +95,18 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
     private val arcBounds = RectF()
     private val path = Path()
 
+    private fun stateTint(): Int = when (activityState) {
+        OrbActivityState.LISTENING -> Color.rgb(76, 220, 205)
+        OrbActivityState.EXECUTING -> Color.rgb(86, 166, 255)
+        OrbActivityState.WAITING_CONFIRMATION -> Color.rgb(255, 190, 82)
+        OrbActivityState.SPEAKING -> Color.rgb(174, 139, 255)
+        OrbActivityState.ERROR -> Color.rgb(255, 105, 112)
+        OrbActivityState.IDLE, OrbActivityState.THINKING -> tintColor
+    }
+
     private fun tint(factor: Float, alpha: Int = 255): Int {
         val hsv = FloatArray(3)
-        Color.colorToHSV(tintColor, hsv)
+        Color.colorToHSV(stateTint(), hsv)
         hsv[1] = (hsv[1] * 0.92f).coerceIn(0f, 1f)
         hsv[2] = (hsv[2] * factor).coerceIn(0.12f, 1f)
         return Color.HSVToColor((alpha * opacity).toInt().coerceIn(0, 255), hsv)
