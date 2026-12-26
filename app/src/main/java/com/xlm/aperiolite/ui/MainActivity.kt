@@ -4054,8 +4054,8 @@ class MainActivity : ComponentActivity() {
         fun saveAppearanceCrop() {
             val target = cropTarget ?: return
             val src = cropBitmap ?: return
-            val aspect = if ((target == "avatar" || target == "userAvatar")) 1f else 0.52f
-            val maxDim = if ((target == "avatar" || target == "userAvatar")) 640 else 1600
+            val aspect = if (target == "avatar" || target == "userAvatar" || target == "orb") 1f else 0.52f
+            val maxDim = if (target == "avatar" || target == "userAvatar" || target == "orb") 640 else 1600
             AppExecutors.launch {
                 val ok = try {
                     val cropped = cropAppearanceBitmap(
@@ -4069,7 +4069,15 @@ class MainActivity : ComponentActivity() {
                     if (ok) {
                         appearanceTick++
                         cropTarget = null; cropBitmap = null
-                        notice = if ((target == "avatar" || target == "userAvatar")) "头像已更新" else "背景已更新"
+                        if (target == "orb") {
+                            store.dotStyle = "image"
+                            FloatingDotService.refreshAppearance(this@MainActivity)
+                        }
+                        notice = when (target) {
+                            "orb" -> "自定义光点图案已更新"
+                            "avatar", "userAvatar" -> "头像已更新"
+                            else -> "背景已更新"
+                        }
                     } else notice = "图片保存失败，换一张试试"
                 }
             }
@@ -10311,9 +10319,13 @@ class MainActivity : ComponentActivity() {
                           )
                       }
               ) {
-                val currentWallpaper = wallpaperFor(
-                    if (showSettings) "settings" else "chat")
-                WallpaperLayer(currentWallpaper, wallpaperBlur, wallpaperDim,
+                val currentPageTarget = if (showSettings) "settings" else "chat"
+                val currentWallpaper = wallpaperFor(currentPageTarget)
+                val activeBlur = if (store.wallpaperMode == "separate")
+                    store.wallpaperBlurFor(currentPageTarget) else wallpaperBlur
+                val activeDim = if (store.wallpaperMode == "separate")
+                    store.wallpaperDimFor(currentPageTarget) else wallpaperDim
+                WallpaperLayer(currentWallpaper, activeBlur, activeDim,
                     Modifier.fillMaxSize())
                 val isTablet = maxWidth >= 600.dp
                 val compactHeight = maxHeight < 520.dp
@@ -10622,8 +10634,7 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
-                                        onVariantStep = ::onVariantStep,
-                                        onNotice = { notice = it })
+                                        onVariantStep = ::onVariantStep)
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -10639,8 +10650,7 @@ class MainActivity : ComponentActivity() {
                                             userAvatarBitmap = userAvatarBmp,
                                             live = true,
                                             onOpenLink = ::onMarkdownLink,
-                                            onCopyCode = ::onMarkdownCopyCode,
-                                            onNotice = { notice = it })
+                                            onCopyCode = ::onMarkdownCopyCode)
                                     }
                                 }
                             }
@@ -11730,8 +11740,7 @@ class MainActivity : ComponentActivity() {
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
-        onVariantStep: ((Int, Int) -> Unit)? = null,
-        onNotice: ((String) -> Unit)? = null) {
+        onVariantStep: ((Int, Int) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -11762,7 +11771,23 @@ class MainActivity : ComponentActivity() {
         }
         // 双侧头像 + 双侧气泡：用户消息靠右、助手消息靠左，
         // 统一气泡边界与宽度，恢复清晰的说话人层级。
-        val bubbleShape = RoundedCornerShape(20.dp)
+        val bubbleStylePref = remember(appearanceTick) { store.bubbleStyle }
+        val bubbleOpacityPref = remember(appearanceTick) { store.bubbleOpacity }
+        val bubbleShape = when (bubbleStylePref) {
+            "capsule" -> RoundedCornerShape(26.dp)
+            "minimal" -> RoundedCornerShape(14.dp)
+            "outline" -> RoundedCornerShape(18.dp)
+            "glass" -> RoundedCornerShape(22.dp)
+            else -> RoundedCornerShape(20.dp)
+        }
+        val userBubbleBase = remember(appearanceTick) {
+            runCatching { Color(android.graphics.Color.parseColor(store.userBubbleColor)) }
+                .getOrDefault(Color(0xFFE6F1FF))
+        }
+        val aiBubbleBase = remember(appearanceTick) {
+            runCatching { Color(android.graphics.Color.parseColor(store.aiBubbleColor)) }
+                .getOrDefault(Color.White)
+        }
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
             .current.screenWidthDp * 0.74f).dp
         var bubbleSelTick by remember { mutableIntStateOf(0) }
@@ -11791,13 +11816,28 @@ class MainActivity : ComponentActivity() {
                         .clip(bubbleShape)
                         .then(if (selected)
                             Modifier.background(SelectedBubbleBrush)
-                        else Modifier.background(
-                            if (isUser) Color(0xFFE6F1FF)
-                            else Color.White.copy(alpha = 0.82f)))
+                        else when (bubbleStylePref) {
+                            "minimal" -> Modifier.background(
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.25f).coerceIn(0f, 0.35f))
+                            )
+                            "outline" -> Modifier.background(
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.55f).coerceIn(0f, 0.7f))
+                            )
+                            "glass" -> Modifier.background(
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.68f).coerceIn(0f, 0.82f))
+                            )
+                            else -> Modifier.background(
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = bubbleOpacityPref.coerceIn(0f, 1f))
+                            )
+                        })
                         .then(if (selected)
                             Modifier.border(1.dp, Accent, bubbleShape)
-                        else Modifier.border(0.7.dp,
-                            Color.White.copy(alpha = 0.9f), bubbleShape))
+                        else when (bubbleStylePref) {
+                            "minimal" -> Modifier
+                            "outline" -> Modifier.border(1.1.dp, (if (isUser) Accent else Color.White).copy(alpha = 0.65f), bubbleShape)
+                            "glass" -> Modifier.border(0.9.dp, Color.White.copy(alpha = 0.55f), bubbleShape)
+                            else -> Modifier.border(0.7.dp, Color.White.copy(alpha = (bubbleOpacityPref * 0.9f).coerceIn(0f, 0.9f)), bubbleShape)
+                        })
                         .then(clickMod)
                         .padding(horizontal = 13.dp, vertical = 10.dp)
                 ) {
@@ -11936,7 +11976,7 @@ class MainActivity : ComponentActivity() {
                             accent = Accent,
                             ink = Ink,
                             subInk = SubInk,
-                            onNotice = { onNotice?.invoke(it) }
+                            onNotice = { notice = it }
                         )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么

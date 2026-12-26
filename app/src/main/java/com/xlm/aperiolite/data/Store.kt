@@ -1135,10 +1135,45 @@ class Store(ctx: Context) {
         }
     var dotStyle: String
         get() = str("dot_style", "halo").takeIf {
-            it in setOf("core", "halo", "spark")
+            it in setOf("core", "halo", "spark", "image")
         } ?: "halo"
         set(v) { sp.edit().putString("dot_style",
-            if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
+            if (v in setOf("core", "halo", "spark", "image")) v else "halo").apply() }
+    var dotImageShape: String
+        get() = str("dot_image_shape", "circle").takeIf {
+            it in setOf("circle", "squircle", "square")
+        } ?: "circle"
+        set(v) { sp.edit().putString("dot_image_shape",
+            if (v in setOf("circle", "squircle", "square")) v else "circle").apply() }
+    var dotImageRing: Boolean
+        get() = bool("dot_image_ring", true)
+        set(v) { sp.edit().putBoolean("dot_image_ring", v).apply() }
+    /** 对话气泡外观：圆角 / 胶囊 / 毛玻璃 / 描边 / 无框悬浮，支持透明度与色谱配色。 */
+    var bubbleStyle: String
+        get() = str("bubble_style", "rounded").takeIf {
+            it in setOf("rounded", "capsule", "glass", "outline", "minimal")
+        } ?: "rounded"
+        set(v) { sp.edit().putString("bubble_style",
+            if (v in setOf("rounded", "capsule", "glass", "outline", "minimal")) v else "rounded").apply() }
+    var bubbleOpacity: Float
+        get() = StoreLitePrefs.safeFloat(sp, "bubble_opacity", 0.86f, 0f, 1f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "bubble_opacity", v, 0.86f, 0f, 1f) }
+    var userBubbleColor: String
+        get() = str("user_bubble_color", "#E6F1FF").takeIf {
+            it.matches(Regex("#[0-9A-Fa-f]{6}"))
+        } ?: "#E6F1FF"
+        set(v) {
+            val safe = v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#E6F1FF"
+            sp.edit().putString("user_bubble_color", safe).apply()
+        }
+    var aiBubbleColor: String
+        get() = str("ai_bubble_color", "#FFFFFF").takeIf {
+            it.matches(Regex("#[0-9A-Fa-f]{6}"))
+        } ?: "#FFFFFF"
+        set(v) {
+            val safe = v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#FFFFFF"
+            sp.edit().putString("ai_bubble_color", safe).apply()
+        }
     var dotAccentColor: String
         get() = str("dot_accent_color", "#B8E6FF").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#B8E6FF"
         set(v) { sp.edit().putString("dot_accent_color", v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#B8E6FF").apply() }
@@ -1171,6 +1206,26 @@ class Store(ctx: Context) {
     var wallpaperDim: Float
         get() = StoreLitePrefs.safeFloat(sp, "wallpaper_dim", 0.12f, 0f, 0.65f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "wallpaper_dim", v, 0.12f, 0f, 0.65f) }
+    fun wallpaperBlurFor(target: String): Float =
+        if (wallpaperMode == "separate" && target in setOf("chat", "sidebar", "settings") &&
+            sp.contains("wallpaper_blur_$target")) {
+            StoreLitePrefs.safeFloat(sp, "wallpaper_blur_$target", wallpaperBlur, 0f, 24f)
+        } else wallpaperBlur
+    fun setWallpaperBlurFor(target: String, v: Float) {
+        if (target in setOf("chat", "sidebar", "settings")) {
+            StoreLitePrefs.putSafeFloat(sp, "wallpaper_blur_$target", v, 0f, 0f, 24f)
+        } else wallpaperBlur = v
+    }
+    fun wallpaperDimFor(target: String): Float =
+        if (wallpaperMode == "separate" && target in setOf("chat", "sidebar", "settings") &&
+            sp.contains("wallpaper_dim_$target")) {
+            StoreLitePrefs.safeFloat(sp, "wallpaper_dim_$target", wallpaperDim, 0f, 0.65f)
+        } else wallpaperDim
+    fun setWallpaperDimFor(target: String, v: Float) {
+        if (target in setOf("chat", "sidebar", "settings")) {
+            StoreLitePrefs.putSafeFloat(sp, "wallpaper_dim_$target", v, 0.12f, 0f, 0.65f)
+        } else wallpaperDim = v
+    }
     private fun appearanceDir(): File =
         File(appCtx.filesDir, "appearance").apply { mkdirs() }
     fun appearanceFile(target: String): File? {
@@ -1203,7 +1258,7 @@ class Store(ctx: Context) {
         sp.edit().remove(key).apply()
     }
     fun clearAllAppearanceImages() {
-        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar")
+        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar", "orb")
             .forEach { clearAppearanceImage(it) }
     }
     /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */

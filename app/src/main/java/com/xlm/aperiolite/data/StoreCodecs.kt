@@ -137,7 +137,7 @@ internal fun capJsonStrings(o: JSONObject, maxChars: Int): JSONObject {
 }
 
 internal fun appearanceKey(target: String): String? = when (target) {
-    "all", "chat", "sidebar", "settings", "avatar", "userAvatar" -> "appearance_$target"
+    "all", "chat", "sidebar", "settings", "avatar", "userAvatar", "orb" -> "appearance_$target"
     else -> null
 }
 
@@ -145,7 +145,7 @@ internal fun appearanceBackupJson(mode: String, blur: Float, dim: Float,
     fileFor: (String) -> File?): JSONObject {
     val images = JSONObject()
     if (true) { // 外观图恒含备份
-        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar").forEach { target ->
+        listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar", "orb").forEach { target ->
             fileFor(target)?.let { f ->
                 if (f.length() in 1..3_000_000) {
                     runCatching {

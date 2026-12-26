@@ -1,7 +1,9 @@
 package com.xlm.aperiolite.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
@@ -32,7 +34,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
 
     var sideRight = true
     var style: String = "halo"
-        set(value) { val next = value.takeIf { it in setOf("core", "halo", "spark") } ?: "halo"; if (field != next) { field = next; invalidate() } }
+        set(value) { val next = value.takeIf { it in setOf("core", "halo", "spark", "image") } ?: "halo"; if (field != next) { field = next; invalidate() } }
     var tintColor: Int = Color.rgb(92, 190, 255)
         set(value) { if (field != value) { field = value; invalidate() } }
     var accentColor: Int = Color.rgb(184, 230, 255)
@@ -46,6 +48,15 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         set(value) { val next = value.coerceIn(0f, 2f); if (field != next) { field = next; invalidate() } }
     var coreScale: Float = 1f
         set(value) { val next = value.coerceIn(0.65f, 1.35f); if (field != next) { field = next; invalidate() } }
+    var customImage: Bitmap? = null
+        set(value) { if (field !== value) { field = value; invalidate() } }
+    var imageShape: String = "circle"
+        set(value) {
+            val next = value.takeIf { it in setOf("circle", "squircle", "square") } ?: "circle"
+            if (field != next) { field = next; invalidate() }
+        }
+    var imageRing: Boolean = true
+        set(value) { if (field != value) { field = value; invalidate() } }
     var busy = false
         set(value) {
             if (field == value) return
@@ -155,6 +166,67 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         val coreRadius = radius * (0.49f + breathe) * coreScale
         // motion already includes the user-selected speed; do not apply it twice.
         val orbitAngle = motion * activityState.orbitSpeed
+
+        // 自定义图片光点（支持二次元/卡通/头像，带可选裁剪形状与外圈能量环）
+        val img = customImage
+        if (style == "image" && img != null && !img.isRecycled) {
+            val drawR = min(radius * 0.90f * coreScale, min(w, h) * 0.45f)
+            if (imageRing && glowStrength > 0.02f) {
+                val glowR = min(drawR * 1.24f, min(w, h) * 0.5f)
+                halo.shader = RadialGradient(
+                    cx, cy, glowR,
+                    intArrayOf(
+                        tint(1.15f, (95 * glowStrength).toInt()),
+                        accentTint(1.05f, (60 * glowStrength).toInt()),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(cx, cy, glowR, halo)
+            }
+            val dst = RectF(cx - drawR, cy - drawR, cx + drawR, cy + drawR)
+            val corner = when (imageShape) {
+                "squircle" -> drawR * 0.44f
+                "square" -> drawR * 0.16f
+                else -> drawR
+            }
+            path.reset()
+            path.addRoundRect(dst, corner, corner, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(path)
+            val srcSize = min(img.width, img.height)
+            val sx = (img.width - srcSize) / 2
+            val sy = (img.height - srcSize) / 2
+            val srcRect = Rect(sx, sy, sx + srcSize, sy + srcSize)
+            specular.shader = null
+            specular.alpha = (255 * opacity).toInt().coerceIn(0, 255)
+            specular.isFilterBitmap = true
+            canvas.drawBitmap(img, srcRect, dst, specular)
+            canvas.restore()
+            if (imageRing) {
+                rim.shader = null
+                rim.strokeWidth = max(1.6f, drawR * 0.065f)
+                rim.color = if (activityState.active) tint(1.25f, 235) else accentTint(1.3f, 210)
+                canvas.drawRoundRect(dst, corner, corner, rim)
+                if (!edgeMode) {
+                    val arcR = min(drawR * 1.08f, min(w, h) * 0.485f)
+                    arcBounds.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+                    orbit.shader = null
+                    orbit.strokeWidth = max(1.4f, drawR * 0.045f)
+                    orbit.color = white(if (busy) 235 else 155)
+                    canvas.drawArc(
+                        arcBounds,
+                        -120f + Math.toDegrees(orbitAngle.toDouble()).toFloat(),
+                        88f,
+                        false,
+                        orbit
+                    )
+                }
+            }
+            if (isShown && !edgeMode && imageRing) postInvalidateDelayed(if (busy) 42L else 95L)
+            return
+        }
 
         // 两种可选形态：星环能量与星芒粒子；默认使用星环，不再只是单颗球。
         if (style == "halo") {

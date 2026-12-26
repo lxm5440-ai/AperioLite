@@ -62,6 +62,18 @@ internal fun FloatingDotService.loadDotAppearance() {
     val accentColor = runCatching {
         Color.parseColor(prefs.dotAccentColor)
     }.getOrDefault(Color.rgb(184, 230, 255))
+    val customOrbBmp = prefs.appearanceFile("orb")?.let { f ->
+        runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= 256 && opts.outHeight / (sample * 2) >= 256) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(
+                f.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        }.getOrNull()
+    }
     orb?.apply {
         tintColor = dotTintColor
         this.accentColor = accentColor
@@ -70,6 +82,9 @@ internal fun FloatingDotService.loadDotAppearance() {
         glowStrength = prefs.dotGlow
         motionSpeed = prefs.dotMotion
         coreScale = prefs.dotCoreScale
+        customImage = customOrbBmp
+        imageShape = prefs.dotImageShape
+        imageRing = prefs.dotImageRing
     }
 }
 

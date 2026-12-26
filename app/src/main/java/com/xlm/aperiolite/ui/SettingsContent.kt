@@ -124,11 +124,6 @@ import java.util.concurrent.TimeUnit
 
 // 设置页按分区拆小函数（ColumnScope），模型区再按卡拆；
 // settingsMid(this, s) 仍在原位置调用（应用接入之后、日志之前；this 为 ColumnScope）。
-
-// 将预设颜色解析集中到表达式函数，解析失败时使用调用方提供的主题回退色。
-private fun parseOrbPresetColor(hex: String, fallback: Color): Color =
-    runCatching { Color(android.graphics.Color.parseColor(hex)) }
-        .getOrDefault(fallback)
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
@@ -1018,6 +1013,28 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotStyle by remember {
                             mutableStateOf(store.dotStyle)
                         }
+                        var dotImageShape by remember {
+                            mutableStateOf(store.dotImageShape)
+                        }
+                        var dotImageRing by remember {
+                            mutableStateOf(store.dotImageRing)
+                        }
+                        var bubbleStyle by remember {
+                            mutableStateOf(store.bubbleStyle)
+                        }
+                        var bubbleOpacity by remember {
+                            mutableStateOf(store.bubbleOpacity)
+                        }
+                        var userBubbleColor by remember {
+                            mutableStateOf(store.userBubbleColor)
+                        }
+                        var aiBubbleColor by remember {
+                            mutableStateOf(store.aiBubbleColor)
+                        }
+                        var blurTarget by remember { mutableStateOf("chat") }
+                        val customOrbBmp = remember(appearanceTick) {
+                            appearanceBitmap("orb")
+                        }
                         var dotGlow by remember { mutableFloatStateOf(store.dotGlow) }
                         var dotMotion by remember { mutableFloatStateOf(store.dotMotion) }
                         var dotCoreScale by remember { mutableFloatStateOf(store.dotCoreScale) }
@@ -1069,6 +1086,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                         orb.glowStrength = dotGlow
                                         orb.motionSpeed = dotMotion
                                         orb.coreScale = dotCoreScale
+                                        orb.customImage = customOrbBmp
+                                        orb.imageShape = dotImageShape
+                                        orb.imageRing = dotImageRing
                                         orb.invalidate()
                                     },
                                     modifier = Modifier.size(previewPx.dp)
@@ -1089,7 +1109,8 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             ) {
                                 OrbAppearancePresets.ALL.forEach { preset ->
                                     val swatchColor = remember(preset.tintHex) {
-                                        parseOrbPresetColor(preset.tintHex, Accent)
+                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }
+                                            .getOrDefault(Accent)
                                     }
                                     val active = !dotUseAppTheme && dotTint == "custom" &&
                                         dotCustomColor.equals(preset.tintHex, ignoreCase = true)
@@ -1137,9 +1158,10 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             Text("光点形态", color = SubInk, fontSize = 13.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier.fillMaxWidth()) {
-                                listOf("halo" to "星环能量",
-                                    "spark" to "星芒粒子",
-                                    "core" to "流光核心").forEach { (id, label) ->
+                                listOf("halo" to "星环",
+                                    "spark" to "星芒",
+                                    "core" to "流光",
+                                    "image" to "自定义图").forEach { (id, label) ->
                                     Box(Modifier.weight(1f)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(if (dotStyle == id) Accent
@@ -1164,6 +1186,70 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                                 Color.White else Ink, fontSize = 11.sp,
                                                 maxLines = 1, softWrap = false)
                                         }
+                                    }
+                                }
+                            }
+                            if (dotStyle == "image") {
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFFF5F7FB))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "支持选择二次元、卡通人物、表情包或头像作为悬浮光点",
+                                        color = SubInk,
+                                        fontSize = 11.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { pickAppearance("orb") },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(if (customOrbBmp == null) "选择光点图片" else "更换光点图片", color = Accent, fontSize = 12.sp)
+                                        }
+                                        if (customOrbBmp != null) {
+                                            OutlinedButton(onClick = {
+                                                store.clearAppearanceImage("orb")
+                                                appearanceTick++
+                                                FloatingDotService.refreshAppearance(this@settingsContent)
+                                                notice = "已清除自定义光点图片"
+                                            }) {
+                                                Text("清除", color = Coral, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("circle" to "圆形", "squircle" to "圆角", "square" to "方形").forEach { (sid, slabel) ->
+                                            val sel = dotImageShape == sid
+                                            Box(
+                                                Modifier.weight(1f)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (sel) Accent else Color.White)
+                                                    .border(0.8.dp, if (sel) Accent else SettingsVisuals.borderColor, RoundedCornerShape(999.dp))
+                                                    .clickable {
+                                                        dotImageShape = sid
+                                                        store.dotImageShape = sid
+                                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                                    }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(slabel, color = if (sel) Color.White else Ink, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("外圈光环", color = Ink, fontSize = 13.sp)
+                                            Text("关闭后只显示纯净图案", color = SubInk, fontSize = 11.sp)
+                                        }
+                                        CompactSwitch(checked = dotImageRing, onCheckedChange = {
+                                            dotImageRing = it
+                                            store.dotImageRing = it
+                                            FloatingDotService.refreshAppearance(this@settingsContent)
+                                        })
                                     }
                                 }
                             }
@@ -1208,80 +1294,34 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     }
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("自定义 HEX 主色", color = SubInk, fontSize = 12.sp)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Box(
-                                            Modifier.size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(previewTintInt))
-                                                .border(1.dp, Color.Black.copy(alpha = 0.12f), CircleShape)
-                                        )
-                                        BasicTextField(value = dotCustomColor,
-                                            onValueChange = { dotCustomColor = it.take(9) },
-                                            singleLine = true,
-                                            textStyle = TextStyle(color = Ink, fontSize = 14.sp),
-                                            cursorBrush = SolidColor(Accent),
-                                            modifier = Modifier.weight(1f))
-                                    }
+                            ColorSpectrumPicker(
+                                title = "光点主色（拖动色谱选色）",
+                                hexColor = dotCustomColor,
+                                accentColor = Accent,
+                                inkColor = Ink,
+                                subInkColor = SubInk,
+                                onColorSelected = { hex ->
+                                    dotCustomColor = hex
+                                    dotTint = "custom"
+                                    dotUseAppTheme = false
+                                    store.dotCustomColor = hex
+                                    store.dotTint = "custom"
+                                    store.dotUseAppTheme = false
+                                    FloatingDotService.refreshAppearance(this@settingsContent)
                                 }
-                                OutlinedButton(onClick = {
-                                    if (dotCustomColor.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))) {
-                                        store.dotCustomColor = dotCustomColor
-                                        dotTint = "custom"
-                                        dotUseAppTheme = false
-                                        store.dotTint = "custom"
-                                        store.dotUseAppTheme = false
-                                        FloatingDotService.refreshAppearance(this@settingsContent)
-                                        notice = "已应用自定义光点颜色"
-                                    } else {
-                                        notice = "颜色格式应为 #RRGGBB"
-                                    }
-                                }) { Text("应用", color = Ink) }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("渐变 / 高光颜色", color = SubInk, fontSize = 12.sp)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Box(
-                                            Modifier.size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(previewAccentInt))
-                                                .border(1.dp, Color.Black.copy(alpha = 0.12f), CircleShape)
-                                        )
-                                        BasicTextField(value = dotAccentColor,
-                                            onValueChange = { dotAccentColor = it.take(7) },
-                                            singleLine = true,
-                                            textStyle = TextStyle(color = Ink, fontSize = 14.sp),
-                                            cursorBrush = SolidColor(Accent),
-                                            modifier = Modifier.weight(1f))
-                                    }
+                            )
+                            ColorSpectrumPicker(
+                                title = "渐变 / 高光颜色",
+                                hexColor = dotAccentColor,
+                                accentColor = Accent,
+                                inkColor = Ink,
+                                subInkColor = SubInk,
+                                onColorSelected = { hex ->
+                                    dotAccentColor = hex
+                                    store.dotAccentColor = hex
+                                    FloatingDotService.refreshAppearance(this@settingsContent)
                                 }
-                                OutlinedButton(onClick = {
-                                    if (dotAccentColor.matches(Regex("#[0-9A-Fa-f]{6}"))) {
-                                        store.dotAccentColor = dotAccentColor
-                                        FloatingDotService.refreshAppearance(this@settingsContent)
-                                        notice = "已应用光点渐变高光颜色"
-                                    } else {
-                                        notice = "高光颜色格式应为 #RRGGBB"
-                                    }
-                                }) { Text("应用", color = Ink) }
-                            }
+                            )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("大小", color = Ink, fontSize = 14.sp,
                                     modifier = Modifier.width(42.dp))
@@ -1412,21 +1452,140 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 store.clearAppearanceImage("userAvatar")
                                 appearanceTick++; notice = "已恢复默认头像"
                             })
+                        // ================= 对话气泡样式与透明度 =================
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.85f))
+                                .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("对话气泡与透明", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("调低透明度可透出背景图；切换无框或毛玻璃风格不遮挡画面", color = SubInk, fontSize = 11.sp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            ) {
+                                listOf(
+                                    "rounded" to "经典圆角",
+                                    "capsule" to "灵动胶囊",
+                                    "glass" to "毛玻璃",
+                                    "outline" to "极简描边",
+                                    "minimal" to "无框悬浮"
+                                ).forEach { (bid, blabel) ->
+                                    val sel = bubbleStyle == bid
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) Accent else Color(0xFFF2F5FA))
+                                            .clickable {
+                                                bubbleStyle = bid
+                                                store.bubbleStyle = bid
+                                                appearanceTick++
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(blabel, color = if (sel) Color.White else Ink, fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0f to "全透明", 0.38f to "轻透", 0.65f to "毛玻璃", 0.92f to "实色").forEach { (ov, olabel) ->
+                                    val sel = kotlin.math.abs(bubbleOpacity - ov) < 0.08f
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) Accent else Color(0xFFF2F5FA))
+                                            .clickable {
+                                                bubbleOpacity = ov
+                                                store.bubbleOpacity = ov
+                                                appearanceTick++
+                                            }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(olabel, color = if (sel) Color.White else Ink, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("透明度", color = Ink, fontSize = 13.sp, modifier = Modifier.widthIn(min = 52.dp))
+                                Slider(
+                                    value = bubbleOpacity,
+                                    onValueChange = {
+                                        bubbleOpacity = it
+                                        store.bubbleOpacity = it
+                                        appearanceTick++
+                                    },
+                                    valueRange = 0f..1f,
+                                    colors = orbSliderColors,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("${(bubbleOpacity * 100).roundToInt()}%", color = SubInk, fontSize = 12.sp,
+                                    modifier = Modifier.widthIn(min = 38.dp), textAlign = TextAlign.End)
+                            }
+                            ColorSpectrumPicker(
+                                title = "我的气泡颜色",
+                                hexColor = userBubbleColor,
+                                accentColor = Accent,
+                                inkColor = Ink,
+                                subInkColor = SubInk,
+                                onColorSelected = { hex ->
+                                    userBubbleColor = hex
+                                    store.userBubbleColor = hex
+                                    appearanceTick++
+                                }
+                            )
+                            ColorSpectrumPicker(
+                                title = "AI 气泡颜色",
+                                hexColor = aiBubbleColor,
+                                accentColor = Accent,
+                                inkColor = Ink,
+                                subInkColor = SubInk,
+                                onColorSelected = { hex ->
+                                    aiBubbleColor = hex
+                                    store.aiBubbleColor = hex
+                                    appearanceTick++
+                                }
+                            )
+                        }
+                        if (wallpaperMode == "separate") {
+                            Text("分别调整各界面模糊与暗度", color = SubInk, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("chat" to "对话页", "sidebar" to "侧边栏", "settings" to "设置页").forEach { (tid, tlabel) ->
+                                    val sel = blurTarget == tid
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) Accent else Color.White.copy(alpha = 0.85f))
+                                            .clickable { blurTarget = tid }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(tlabel, color = if (sel) Color.White else Ink, fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        val shownBlur = if (wallpaperMode == "separate") store.wallpaperBlurFor(blurTarget) else wallpaperBlur
+                        val shownDim = if (wallpaperMode == "separate") store.wallpaperDimFor(blurTarget) else wallpaperDim
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("模糊", color = Ink, fontSize = 14.sp,
                                 maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
-                            Slider(value = wallpaperBlur,
+                            Slider(value = shownBlur,
                                 onValueChange = {
-                                    wallpaperBlur = it; store.wallpaperBlur = it
+                                    if (wallpaperMode == "separate") {
+                                        store.setWallpaperBlurFor(blurTarget, it)
+                                        appearanceTick++
+                                    } else {
+                                        wallpaperBlur = it; store.wallpaperBlur = it
+                                    }
                                 },
                                 valueRange = 0f..24f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Accent,
-                                    activeTrackColor = Accent,
-                                    inactiveTrackColor = Accent.copy(alpha = 0.22f)
-                                ),
+                                colors = orbSliderColors,
                                 modifier = Modifier.weight(1f))
-                            Text(wallpaperBlur.toInt().toString(),
+                            Text(shownBlur.toInt().toString(),
                                 color = SubInk, fontSize = 13.sp,
                                 maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 28.dp),
                                 textAlign = TextAlign.End)
@@ -1434,18 +1593,19 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("暗度", color = Ink, fontSize = 14.sp,
                                 maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 48.dp))
-                            Slider(value = wallpaperDim,
+                            Slider(value = shownDim,
                                 onValueChange = {
-                                    wallpaperDim = it; store.wallpaperDim = it
+                                    if (wallpaperMode == "separate") {
+                                        store.setWallpaperDimFor(blurTarget, it)
+                                        appearanceTick++
+                                    } else {
+                                        wallpaperDim = it; store.wallpaperDim = it
+                                    }
                                 },
                                 valueRange = 0f..0.65f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Accent,
-                                    activeTrackColor = Accent,
-                                    inactiveTrackColor = Accent.copy(alpha = 0.22f)
-                                ),
+                                colors = orbSliderColors,
                                 modifier = Modifier.weight(1f))
-                            Text((wallpaperDim * 100).toInt().toString() + "%",
+                            Text((shownDim * 100).toInt().toString() + "%",
                                 color = SubInk, fontSize = 13.sp,
                                 maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 40.dp),
                                 textAlign = TextAlign.End)
