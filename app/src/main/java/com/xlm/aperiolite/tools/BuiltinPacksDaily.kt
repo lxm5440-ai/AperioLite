@@ -312,7 +312,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             else {
                 val obj = runCatching { org.json.JSONObject(t.trim()) }.getOrNull()
                 val runId = obj?.optLong("run_id", 0L)?.takeIf { it > 0L }
-                    ?: Regex("/runs/(\d+)").find(t)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    ?: Regex("/runs/(\\d+)").find(t)?.groupValues?.getOrNull(1)?.toLongOrNull()
                     ?: 0L
                 GithubConnector.getWorkflowRunFailureLog(ctx, pair.first, pair.second, runId)
             }
