@@ -210,11 +210,17 @@ object MailConnectorFacade {
 
     private fun encode(v: String): String = URLEncoder.encode(v, "UTF-8")
 
+    internal fun expectedRedirectUri(provider: Provider): String =
+        "com.xlm.aperiolite://oauth2redirect/${provider.id}"
+
+    internal fun isValidRedirectUri(provider: Provider, raw: String): Boolean =
+        raw.trim() == expectedRedirectUri(provider)
+
     fun saveConfig(ctx: Context, config: OAuthConfig): Pair<Boolean, String> {
         val clientId = config.clientId.trim()
         if (clientId.isBlank()) return false to "请先填写 ${config.provider.displayName} 应用 Client ID"
         val redirect = config.redirectUri.trim()
-        if (redirect.isBlank()) return false to "请填写 Redirect URI"
+        if (!isValidRedirectUri(config.provider, redirect)) return false to "Redirect URI 必须与应用内已注册回调地址一致：${expectedRedirectUri(config.provider)}"
         val obj = loadRecord(ctx, config.provider)
         obj.put("provider", config.provider.id)
             .put("clientId", clientId)
@@ -244,7 +250,7 @@ object MailConnectorFacade {
             provider = provider,
             clientId = clientId,
             redirectUri = obj.optString("redirectUri")
-                .ifBlank { "com.xlm.aperiolite://oauth2redirect/${provider.id}" },
+                .ifBlank { expectedRedirectUri(provider) },
             tenantId = obj.optString("tenantId").ifBlank { "common" },
             scopes = scopes
         )
