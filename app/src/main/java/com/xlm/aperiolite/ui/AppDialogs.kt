@@ -1903,6 +1903,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
         if (cropTarget != null && cropBitmap != null) {
             val target = cropTarget!!
             val bmp = cropBitmap!!
+            val isAvatar = (target == "avatar" || target == "userAvatar")
+            val isSquareTarget = isAvatar || target == "orb"
+            val cropAspect = if (isSquareTarget) 1f else 0.52f
             Dialog(onDismissRequest = { cropTarget = null; cropBitmap = null }) {
                 Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
@@ -1914,7 +1917,12 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(if ((target == "avatar" || target == "userAvatar")) "裁剪头像" else "裁剪背景",
+                            Text(
+                                when {
+                                    target == "orb" -> "裁剪光点图标"
+                                    isAvatar -> "裁剪头像"
+                                    else -> "裁剪背景"
+                                },
                                 color = Ink, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f))
@@ -1930,20 +1938,18 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         }
                         Box(
                             Modifier.fillMaxWidth()
-                                .aspectRatio(if ((target == "avatar" || target == "userAvatar")) 1f else 0.52f)
-                                .clip(if ((target == "avatar" || target == "userAvatar")) CircleShape
+                                .aspectRatio(cropAspect)
+                                .clip(if (isSquareTarget) RoundedCornerShape(20.dp)
                                     else RoundedCornerShape(22.dp))
                                 .background(Color(0xFFEEF4FF))
                                 .pointerInput(bmp.width, bmp.height, target) {
                                     detectTransformGestures { _, pan, zoom, _ ->
                                         val nextZoom = (cropZoom * zoom).coerceIn(1f, 3f)
                                         cropZoom = nextZoom
-                                        val aspect = if (target == "avatar" ||
-                                            target == "userAvatar") 1f else 0.52f
                                         val baseW = minOf(bmp.width.toFloat(),
-                                            bmp.height * aspect)
+                                            bmp.height * cropAspect)
                                         val baseH = minOf(bmp.height.toFloat(),
-                                            bmp.width / aspect)
+                                            bmp.width / cropAspect)
                                         val panX = ((bmp.width - baseW / nextZoom) / 2f) *
                                             (size.width / baseW) * nextZoom
                                         val panY = ((bmp.height - baseH / nextZoom) / 2f) *
@@ -1961,21 +1967,19 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     scaleX = cropZoom; scaleY = cropZoom
-                                    // 预览位移与实际输出裁剪的偏移比例一致，避免预览/保存错位。
-                                    val aspect = if (target == "avatar" ||
-                                        target == "userAvatar") 1f else 0.52f
+                                    // 预览位移取反，与 cropAppearanceBitmap 的 left/top 方向严格一致（所见即所得）
                                     val baseW = minOf(bmp.width.toFloat(),
-                                        bmp.height * aspect)
+                                        bmp.height * cropAspect)
                                     val baseH = minOf(bmp.height.toFloat(),
-                                        bmp.width / aspect)
-                                    translationX = cropOffsetX *
+                                        bmp.width / cropAspect)
+                                    translationX = -cropOffsetX *
                                         ((bmp.width - baseW / cropZoom) / 2f) *
                                         (size.width / baseW) * cropZoom
-                                    translationY = cropOffsetY *
+                                    translationY = -cropOffsetY *
                                         ((bmp.height - baseH / cropZoom) / 2f) *
                                         (size.height / baseH) * cropZoom
                                 })
-                            if (target != "avatar" && target != "userAvatar" && wallpaperDim > 0f) {
+                            if (!isSquareTarget && wallpaperDim > 0f) {
                                 Box(Modifier.fillMaxSize().background(
                                     Color.Black.copy(alpha = wallpaperDim)))
                             }
@@ -2042,22 +2046,27 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 moveCropButton("↓", 0f, 0.16f)
                             }
                         }
-                        Text("也可以直接在图片上拖动；方向键可微调位置。",
+                        Text("不想裁掉上下/左右？可直接点下方「保留全图」。",
                             color = SubInk, fontSize = 12.sp,
                             modifier = Modifier.align(Alignment.CenterHorizontally))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 cropTarget = null; cropBitmap = null
                             }, shape = SettingsVisuals.controlShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("取消", color = Ink)
+                                modifier = Modifier.weight(0.85f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                                Text("取消", color = Ink, fontSize = 13.sp)
+                            }
+                            OutlinedButton(onClick = { saveAppearanceFull() },
+                                shape = SettingsVisuals.controlShape,
+                                modifier = Modifier.weight(1.1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                                Text("保留全图", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Button(onClick = { saveAppearanceCrop() },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Accent),
                                 shape = SettingsVisuals.controlShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                Text("保存")
+                                modifier = Modifier.weight(1.05f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
+                                Text("保存裁剪", fontSize = 13.sp)
                             }
                         }
                     }

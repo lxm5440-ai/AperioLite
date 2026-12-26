@@ -89,9 +89,9 @@ fun ColorSpectrumPicker(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFFF5F7FB))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -99,32 +99,43 @@ fun ColorSpectrumPicker(
                 .fillMaxWidth()
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Box(
                 Modifier
-                    .size(26.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
                     .background(Color(parsedInt))
-                    .border(1.2.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
+                    .border(1.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
             )
-            Column(Modifier.weight(1f)) {
-                Text(title, color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    if (expanded) "拖动色谱自由挑色" else "点开色谱挑色",
-                    color = subInkColor,
-                    fontSize = 10.sp
+                    title,
+                    color = inkColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+                Text(
+                    hexColor.uppercase(),
+                    color = subInkColor.copy(alpha = 0.72f),
+                    fontSize = 10.sp,
+                    maxLines = 1
                 )
             }
             Text(
                 if (expanded) "收起" else "挑色",
                 color = accentColor,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(accentColor.copy(alpha = 0.10f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
 

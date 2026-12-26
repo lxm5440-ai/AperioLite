@@ -4082,6 +4082,64 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        fun saveAppearanceFull() {
+            val target = cropTarget ?: return
+            val src = cropBitmap ?: return
+            val isSquare = (target == "avatar" || target == "userAvatar" || target == "orb")
+            val maxDim = if (isSquare) 640 else 1600
+            AppExecutors.launch {
+                val ok = try {
+                    val out = java.io.ByteArrayOutputStream()
+                    if (isSquare) {
+                        val canvasBmp = android.graphics.Bitmap.createBitmap(
+                            maxDim, maxDim, android.graphics.Bitmap.Config.ARGB_8888
+                        )
+                        val scale = minOf(
+                            maxDim.toFloat() / src.width.toFloat(),
+                            maxDim.toFloat() / src.height.toFloat()
+                        )
+                        val dstW = (src.width * scale).toInt().coerceAtLeast(1)
+                        val dstH = (src.height * scale).toInt().coerceAtLeast(1)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(src, dstW, dstH, true)
+                        val canvas = android.graphics.Canvas(canvasBmp)
+                        canvas.drawBitmap(
+                            scaled,
+                            (maxDim - dstW) / 2f,
+                            (maxDim - dstH) / 2f,
+                            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                        )
+                        canvasBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    } else {
+                        val scale = minOf(1f, maxDim.toFloat() / maxOf(src.width, src.height).toFloat())
+                        val scaled = if (scale < 1f) {
+                            android.graphics.Bitmap.createScaledBitmap(
+                                src,
+                                (src.width * scale).toInt().coerceAtLeast(1),
+                                (src.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else src
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 86, out)
+                    }
+                    store.saveAppearanceImage(target, out.toByteArray())
+                } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr); false }
+                runOnUiThread {
+                    if (ok) {
+                        appearanceTick++
+                        cropTarget = null; cropBitmap = null
+                        if (target == "orb") {
+                            store.dotStyle = "image"
+                            FloatingDotService.refreshAppearance(this@MainActivity)
+                        }
+                        notice = when (target) {
+                            "orb" -> "已保留完整光点原图"
+                            "avatar", "userAvatar" -> "已保留完整头像（未裁剪）"
+                            else -> "已保留完整背景原图"
+                        }
+                    } else notice = "图片保存失败，换一张试试"
+                }
+            }
+        }
 
         fun launchCamera() {
             runCatching {
@@ -10641,13 +10699,7 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
-                                        onVariantStep = ::onVariantStep,
-                                        appearanceVersion = appearanceTick,
-                                        bubbleStyleValue = store.bubbleStyle,
-                                        bubbleOpacityValue = store.bubbleOpacity,
-                                        userBubbleColorHex = store.userBubbleColor,
-                                        aiBubbleColorHex = store.aiBubbleColor,
-                                        onNotice = { notice = it })
+                                        onVariantStep = ::onVariantStep)
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -10663,13 +10715,7 @@ class MainActivity : ComponentActivity() {
                                             userAvatarBitmap = userAvatarBmp,
                                             live = true,
                                             onOpenLink = ::onMarkdownLink,
-                                            onCopyCode = ::onMarkdownCopyCode,
-                                            appearanceVersion = appearanceTick,
-                                            bubbleStyleValue = store.bubbleStyle,
-                                            bubbleOpacityValue = store.bubbleOpacity,
-                                            userBubbleColorHex = store.userBubbleColor,
-                                            aiBubbleColorHex = store.aiBubbleColor,
-                                            onNotice = { notice = it })
+                                            onCopyCode = ::onMarkdownCopyCode)
                                     }
                                 }
                             }
@@ -11759,13 +11805,7 @@ class MainActivity : ComponentActivity() {
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
-        onVariantStep: ((Int, Int) -> Unit)? = null,
-        appearanceVersion: Int = 0,
-        bubbleStyleValue: String = "rounded",
-        bubbleOpacityValue: Float = 0.86f,
-        userBubbleColorHex: String = "#E6F1FF",
-        aiBubbleColorHex: String = "#FFFFFF",
-        onNotice: ((String) -> Unit)? = null) {
+        onVariantStep: ((Int, Int) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -11796,8 +11836,8 @@ class MainActivity : ComponentActivity() {
         }
         // 双侧头像 + 双侧气泡：用户消息靠右、助手消息靠左，
         // 统一气泡边界与宽度，恢复清晰的说话人层级。
-        val bubbleStylePref = remember(appearanceVersion) { bubbleStyleValue }
-        val bubbleOpacityPref = remember(appearanceVersion) { bubbleOpacityValue }
+        val bubbleStylePref = remember(appearanceTick) { store.bubbleStyle }
+        val bubbleOpacityPref = remember(appearanceTick) { store.bubbleOpacity }
         val bubbleShape = when (bubbleStylePref) {
             "capsule" -> RoundedCornerShape(26.dp)
             "minimal" -> RoundedCornerShape(14.dp)
@@ -11805,13 +11845,32 @@ class MainActivity : ComponentActivity() {
             "glass" -> RoundedCornerShape(22.dp)
             else -> RoundedCornerShape(20.dp)
         }
-        val userBubbleBase = remember(appearanceVersion, userBubbleColorHex) {
-            runCatching { Color(android.graphics.Color.parseColor(userBubbleColorHex)) }
+        val userBubbleBase = remember(appearanceTick) {
+            runCatching { Color(android.graphics.Color.parseColor(store.userBubbleColor)) }
                 .getOrDefault(Color(0xFFE6F1FF))
         }
-        val aiBubbleBase = remember(appearanceVersion, aiBubbleColorHex) {
-            runCatching { Color(android.graphics.Color.parseColor(aiBubbleColorHex)) }
+        val aiBubbleBase = remember(appearanceTick) {
+            runCatching { Color(android.graphics.Color.parseColor(store.aiBubbleColor)) }
                 .getOrDefault(Color.White)
+        }
+        val bubbleBorderEnabledPref = remember(appearanceTick) { store.bubbleBorderEnabled }
+        val bubbleTextModePref = remember(appearanceTick) { store.bubbleTextMode }
+        val bubbleTextCustomColor = remember(appearanceTick) {
+            runCatching { Color(android.graphics.Color.parseColor(store.bubbleTextColor)) }
+                .getOrDefault(Color.White)
+        }
+        val useLightTextPref = when (bubbleTextModePref) {
+            "light" -> true
+            "dark" -> false
+            "custom" -> false
+            else -> (bubbleStylePref == "minimal" || bubbleOpacityPref < 0.35f) &&
+                (wallpaperFor("chat") != null)
+        }
+        val resolvedBubbleTextColor = when (bubbleTextModePref) {
+            "light" -> Color.White
+            "dark" -> Ink
+            "custom" -> bubbleTextCustomColor
+            else -> if (useLightTextPref) Color.White else Ink
         }
         val maxBubble = (androidx.compose.ui.platform.LocalConfiguration
             .current.screenWidthDp * 0.74f).dp
@@ -11842,14 +11901,13 @@ class MainActivity : ComponentActivity() {
                         .then(if (selected)
                             Modifier.background(SelectedBubbleBrush)
                         else when (bubbleStylePref) {
-                            "minimal" -> Modifier.background(
-                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.25f).coerceIn(0f, 0.35f))
-                            )
+                            // 无框悬浮：真正 0% 底色无矩形框，文字直接浮在壁纸上
+                            "minimal" -> Modifier.background(Color.Transparent)
                             "outline" -> Modifier.background(
-                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.55f).coerceIn(0f, 0.7f))
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.42f).coerceIn(0f, 0.62f))
                             )
                             "glass" -> Modifier.background(
-                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.68f).coerceIn(0f, 0.82f))
+                                (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = (bubbleOpacityPref * 0.65f).coerceIn(0f, 0.82f))
                             )
                             else -> Modifier.background(
                                 (if (isUser) userBubbleBase else aiBubbleBase).copy(alpha = bubbleOpacityPref.coerceIn(0f, 1f))
@@ -11857,11 +11915,11 @@ class MainActivity : ComponentActivity() {
                         })
                         .then(if (selected)
                             Modifier.border(1.dp, Accent, bubbleShape)
+                        else if (!bubbleBorderEnabledPref || bubbleStylePref == "minimal") Modifier
                         else when (bubbleStylePref) {
-                            "minimal" -> Modifier
-                            "outline" -> Modifier.border(1.1.dp, (if (isUser) Accent else Color.White).copy(alpha = 0.65f), bubbleShape)
-                            "glass" -> Modifier.border(0.9.dp, Color.White.copy(alpha = 0.55f), bubbleShape)
-                            else -> Modifier.border(0.7.dp, Color.White.copy(alpha = (bubbleOpacityPref * 0.9f).coerceIn(0f, 0.9f)), bubbleShape)
+                            "outline" -> Modifier.border(1.2.dp, (if (isUser) Accent else Color.White).copy(alpha = 0.72f), bubbleShape)
+                            "glass" -> Modifier.border(0.9.dp, Color.White.copy(alpha = 0.58f), bubbleShape)
+                            else -> Modifier.border(0.8.dp, Color.White.copy(alpha = (bubbleOpacityPref * 0.9f).coerceIn(0.15f, 0.9f)), bubbleShape)
                         })
                         .then(clickMod)
                         .padding(horizontal = 13.dp, vertical = 10.dp)
@@ -11892,9 +11950,20 @@ class MainActivity : ComponentActivity() {
                             Column {
                                 for (chunk in chunkCache.chunksFor(
                                     shownText.ifEmpty { "…" })) {
-                                    Text(chunk, color = Ink,
+                                    val needTextShadow = useLightTextPref || bubbleTextModePref == "light" || bubbleStylePref == "minimal"
+                                    Text(
+                                        chunk,
+                                        color = resolvedBubbleTextColor,
                                         fontSize = (15 * fontScale).sp,
-                                        lineHeight = (21 * fontScale).sp)
+                                        lineHeight = (21 * fontScale).sp,
+                                        style = if (needTextShadow && bubbleTextModePref != "dark") androidx.compose.ui.text.TextStyle(
+                                            shadow = androidx.compose.ui.graphics.Shadow(
+                                                color = Color.Black.copy(alpha = 0.65f),
+                                                offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
+                                                blurRadius = 4f
+                                            )
+                                        ) else androidx.compose.ui.text.TextStyle.Default
+                                    )
                                 }
                             }
                         }
@@ -11908,6 +11977,11 @@ class MainActivity : ComponentActivity() {
                             MarkdownText(shownText.ifEmpty { "…" },
                                 fontScale = fontScale,
                                 streaming = live,
+                                colors = MarkdownColors(
+                                    text = resolvedBubbleTextColor,
+                                    muted = resolvedBubbleTextColor.copy(alpha = 0.78f),
+                                    link = if (useLightTextPref) Color(0xFF93C5FD) else Color(0xFF2E7FC2)
+                                ),
                                 onOpenLink = onOpenLink,
                                 onCopyCode = onCopyCode)
                         }
@@ -12001,7 +12075,7 @@ class MainActivity : ComponentActivity() {
                             accent = Accent,
                             ink = Ink,
                             subInk = SubInk,
-                            onNotice = { onNotice?.invoke(it) }
+                            onNotice = { notice = it }
                         )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么

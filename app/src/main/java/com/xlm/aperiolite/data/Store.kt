@@ -1174,6 +1174,25 @@ class Store(ctx: Context) {
             val safe = v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#FFFFFF"
             sp.edit().putString("ai_bubble_color", safe).apply()
         }
+    /** 气泡文字颜色模式：auto 自动 / light 亮白 / dark 深黑 / custom 色谱自选。 */
+    var bubbleTextMode: String
+        get() = str("bubble_text_mode", "auto").takeIf {
+            it in setOf("auto", "light", "dark", "custom")
+        } ?: "auto"
+        set(v) { sp.edit().putString("bubble_text_mode",
+            if (v in setOf("auto", "light", "dark", "custom")) v else "auto").apply() }
+    var bubbleTextColor: String
+        get() = str("bubble_text_color", "#FFFFFF").takeIf {
+            it.matches(Regex("#[0-9A-Fa-f]{6}"))
+        } ?: "#FFFFFF"
+        set(v) {
+            val safe = v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#FFFFFF"
+            sp.edit().putString("bubble_text_color", safe).apply()
+        }
+    /** 是否显示气泡描边（无框悬浮下始终隐藏）。 */
+    var bubbleBorderEnabled: Boolean
+        get() = bool("bubble_border_enabled", true)
+        set(v) { sp.edit().putBoolean("bubble_border_enabled", v).apply() }
     var dotAccentColor: String
         get() = str("dot_accent_color", "#B8E6FF").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#B8E6FF"
         set(v) { sp.edit().putString("dot_accent_color", v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#B8E6FF").apply() }
@@ -1260,6 +1279,95 @@ class Store(ctx: Context) {
     fun clearAllAppearanceImages() {
         listOf("all", "chat", "sidebar", "settings", "avatar", "userAvatar", "orb")
             .forEach { clearAppearanceImage(it) }
+    }
+    /** 整套外观预设保存 / 列表 / 一键切换 / 删除。 */
+    data class AppearancePresetItem(val name: String, val summary: String, val savedAt: Long)
+    fun listAppearancePresets(): List<AppearancePresetItem> {
+        val raw = str("appearance_presets_json", "{}")
+        val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<AppearancePresetItem>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val o = root.optJSONObject(k) ?: continue
+            out.add(AppearancePresetItem(
+                name = k,
+                summary = o.optString("summary", "自定义外观"),
+                savedAt = o.optLong("savedAt", 0L)
+            ))
+        }
+        return out.sortedByDescending { it.savedAt }
+    }
+    fun saveAppearancePreset(nameRaw: String): Boolean {
+        val name = nameRaw.trim().take(24)
+        if (name.isEmpty()) return false
+        val root = runCatching { org.json.JSONObject(str("appearance_presets_json", "{}")) }
+            .getOrDefault(org.json.JSONObject())
+        val obj = org.json.JSONObject().apply {
+            put("theme", theme)
+            put("dotUseAppTheme", dotUseAppTheme)
+            put("dotTint", dotTint)
+            put("dotCustomColor", dotCustomColor)
+            put("dotAccentColor", dotAccentColor)
+            put("dotStyle", dotStyle)
+            put("dotImageShape", dotImageShape)
+            put("dotImageRing", dotImageRing)
+            put("dotSize", dotSize)
+            put("dotOpacity", dotOpacity.toDouble())
+            put("dotGlow", dotGlow.toDouble())
+            put("dotMotion", dotMotion.toDouble())
+            put("dotCoreScale", dotCoreScale.toDouble())
+            put("bubbleStyle", bubbleStyle)
+            put("bubbleOpacity", bubbleOpacity.toDouble())
+            put("userBubbleColor", userBubbleColor)
+            put("aiBubbleColor", aiBubbleColor)
+            put("bubbleTextMode", bubbleTextMode)
+            put("bubbleTextColor", bubbleTextColor)
+            put("bubbleBorderEnabled", bubbleBorderEnabled)
+            put("wallpaperMode", wallpaperMode)
+            put("wallpaperBlur", wallpaperBlur.toDouble())
+            put("wallpaperDim", wallpaperDim.toDouble())
+            put("summary", "$theme · $bubbleStyle · ${(bubbleOpacity * 100).toInt()}%")
+            put("savedAt", System.currentTimeMillis())
+        }
+        root.put(name, obj)
+        return sp.edit().putString("appearance_presets_json", root.toString()).commit()
+    }
+    fun applyAppearancePreset(name: String): Boolean {
+        val root = runCatching { org.json.JSONObject(str("appearance_presets_json", "{}")) }
+            .getOrNull() ?: return false
+        val o = root.optJSONObject(name) ?: return false
+        theme = o.optString("theme", theme)
+        dotUseAppTheme = o.optBoolean("dotUseAppTheme", dotUseAppTheme)
+        dotTint = o.optString("dotTint", dotTint)
+        dotCustomColor = o.optString("dotCustomColor", dotCustomColor)
+        dotAccentColor = o.optString("dotAccentColor", dotAccentColor)
+        dotStyle = o.optString("dotStyle", dotStyle)
+        dotImageShape = o.optString("dotImageShape", dotImageShape)
+        dotImageRing = o.optBoolean("dotImageRing", dotImageRing)
+        dotSize = o.optInt("dotSize", dotSize)
+        dotOpacity = o.optDouble("dotOpacity", dotOpacity.toDouble()).toFloat()
+        dotGlow = o.optDouble("dotGlow", dotGlow.toDouble()).toFloat()
+        dotMotion = o.optDouble("dotMotion", dotMotion.toDouble()).toFloat()
+        dotCoreScale = o.optDouble("dotCoreScale", dotCoreScale.toDouble()).toFloat()
+        bubbleStyle = o.optString("bubbleStyle", bubbleStyle)
+        bubbleOpacity = o.optDouble("bubbleOpacity", bubbleOpacity.toDouble()).toFloat()
+        userBubbleColor = o.optString("userBubbleColor", userBubbleColor)
+        aiBubbleColor = o.optString("aiBubbleColor", aiBubbleColor)
+        bubbleTextMode = o.optString("bubbleTextMode", bubbleTextMode)
+        bubbleTextColor = o.optString("bubbleTextColor", bubbleTextColor)
+        bubbleBorderEnabled = o.optBoolean("bubbleBorderEnabled", bubbleBorderEnabled)
+        wallpaperMode = o.optString("wallpaperMode", wallpaperMode)
+        wallpaperBlur = o.optDouble("wallpaperBlur", wallpaperBlur.toDouble()).toFloat()
+        wallpaperDim = o.optDouble("wallpaperDim", wallpaperDim.toDouble()).toFloat()
+        return true
+    }
+    fun deleteAppearancePreset(name: String): Boolean {
+        val root = runCatching { org.json.JSONObject(str("appearance_presets_json", "{}")) }
+            .getOrNull() ?: return false
+        if (!root.has(name)) return false
+        root.remove(name)
+        return sp.edit().putString("appearance_presets_json", root.toString()).commit()
     }
     /** 设备空间电脑端地址（局域网 IP:端口），只存本机。 */
     var pcAddress: String
@@ -2999,64 +3107,121 @@ class Store(ctx: Context) {
                 RestoreOutcome(false) else {
                 // 换机解不开、需重填的密钥逐项收集，恢复结果明说
                 val needsRefill = mutableListOf<String>()
-                fun strictMsgs(items: JSONArray, key: String): List<Msg> {
+                fun strictMsgs(key: String): List<Msg> {
+                    val a = JSONArray(o.optString(key, "[]"))
                     val out = mutableListOf<Msg>()
-                    for (i in 0 until items.length()) {
-                        val m = items.getJSONObject(i)
-                        val role = m.opt("r") as? String ?: throw IllegalArgumentException(key)
-                        val text = m.opt("t") as? String ?: throw IllegalArgumentException(key)
+                    for (i in 0 until a.length()) {
+                        val m = a.getJSONObject(i)
+                        val role = m.opt("r") as? String
+                            ?: throw IllegalArgumentException(key)
+                        val text = m.opt("t") as? String
+                            ?: throw IllegalArgumentException(key)
                         if (role !in VALID_ROLES) throw IllegalArgumentException(key)
                         if (text.isNotBlank()) out += Msg(role, text,
                             at = m.optLong("at", 0L).coerceAtLeast(0L),
-                            trace = (m.opt("tr") as? String)?.take(MAX_TRACE_CHARS) ?: "",
+                            trace = (m.opt("tr") as? String)
+                                ?.take(MAX_TRACE_CHARS) ?: "",
                             attachments = attachmentsFromJson(m, text))
                     }
                     return cleanMsgs(out)
                 }
-                fun strictMsgs(key: String) = strictMsgs(
-                    JSONArray(o.optString(key, "[]")), key)
+
                 val history = strictMsgs("history")
+
                 val workArr = JSONArray(o.optString("workPages", "[]"))
-                val cleanPages = (0 until workArr.length()).map { i ->
+                val pages = mutableListOf<WorkPage>()
+                for (i in 0 until workArr.length()) {
                     val p = workArr.getJSONObject(i)
-                    val ctx = p.optJSONArray("context")
-                        ?: if (p.has("context")) throw IllegalArgumentException("workPages")
-                        else JSONArray()
+                    val ctxArr = when {
+                        !p.has("context") -> JSONArray()
+                        else -> p.optJSONArray("context")
+                            ?: throw IllegalArgumentException("workPages")
+                    }
+                    val ctx = mutableListOf<Msg>()
+                    for (j in 0 until ctxArr.length()) {
+                        val m = ctxArr.getJSONObject(j)
+                        val role = m.opt("r") as? String
+                            ?: throw IllegalArgumentException("workPages")
+                        val text = m.opt("t") as? String
+                            ?: throw IllegalArgumentException("workPages")
+                        if (role !in VALID_ROLES) {
+                            throw IllegalArgumentException("workPages")
+                        }
+                        if (text.isNotBlank()) ctx += Msg(role, text,
+                            at = m.optLong("at", 0L).coerceAtLeast(0L),
+                            trace = (m.opt("tr") as? String)
+                                ?.take(MAX_TRACE_CHARS) ?: "",
+                            attachments = attachmentsFromJson(m, text))
+                    }
                     val (createdText, createdMs) = workCreatedPair(
                         p.opt("created"), p.optLong("createdMs"))
-                    WorkPage(p.optLong("id"),
-                        (p.opt("title") as? String)?.trim()?.take(100)?.ifEmpty { "工作页" }
-                            ?: "工作页", createdText,
-                        strictMsgs(ctx, "workPages").takeLast(MAX_WORK_CONTEXT),
-                        createdMs)
-                }.distinctBy { it.id }.take(MAX_WORK_PAGES)
-                // 新备份整套换；旧备份没有对话页段时把 history 迁成一页。
-                val importedChat = if (o.has("chatPages")) {
+                    pages += WorkPage(
+                        p.optLong("id"),
+                        (p.opt("title") as? String)?.trim()?.take(100)
+                            ?.ifEmpty { "工作页" } ?: "工作页",
+                        createdText,
+                        cleanMsgs(ctx).takeLast(MAX_WORK_CONTEXT),
+                        createdMs
+                    )
+                }
+                val cleanPages = pages.distinctBy { it.id }.take(MAX_WORK_PAGES)
+
+                // 对话页：新备份整套换；旧备份没有这一段，把 history
+                // 迁成一页，恢复后侧边栏照样一页一条
+                val importedChatPages: List<ChatPage>
+                val importedChatId: Long
+                if (o.has("chatPages")) {
                     val arr = JSONArray(o.optString("chatPages", "[]"))
-                    if (arr.length() > MAX_CHAT_PAGES) throw IllegalArgumentException("chatPages")
-                    val parsed = (0 until arr.length()).map { i ->
+                    if (arr.length() > MAX_CHAT_PAGES) {
+                        throw IllegalArgumentException("chatPages")
+                    }
+                    val parsed = mutableListOf<ChatPage>()
+                    for (i in 0 until arr.length()) {
                         val pg = arr.getJSONObject(i)
-                        ChatPage(pg.optLong("id"),
-                            (pg.opt("title") as? String)?.trim()?.take(100) ?: "",
+                        val msArr = pg.optJSONArray("msgs") ?: JSONArray()
+                        val ms = mutableListOf<Msg>()
+                        for (j in 0 until msArr.length()) {
+                            val m = msArr.getJSONObject(j)
+                            val role = m.opt("r") as? String
+                                ?: throw IllegalArgumentException("chatPages")
+                            val text = m.opt("t") as? String
+                                ?: throw IllegalArgumentException("chatPages")
+                            if (role !in VALID_ROLES) {
+                                throw IllegalArgumentException("chatPages")
+                            }
+                            if (text.isNotBlank()) ms += Msg(role, text,
+                                at = m.optLong("at", 0L).coerceAtLeast(0L),
+                                trace = (m.opt("tr") as? String)
+                                    ?.take(MAX_TRACE_CHARS) ?: "",
+                                attachments = attachmentsFromJson(m, text))
+                        }
+                        parsed += ChatPage(
+                            pg.optLong("id"),
+                            (pg.opt("title") as? String)?.trim()?.take(100)
+                                ?: "",
                             pg.optLong("updated"),
-                            strictMsgs(pg.optJSONArray("msgs") ?: JSONArray(),
-                                "chatPages").takeLast(MAX_CHAT_PAGE_MSGS),
+                            cleanMsgs(ms).takeLast(MAX_CHAT_PAGE_MSGS),
                             pg.optBoolean("renamed", false))
                     }
                     val cleaned = parsed.filter { it.id != 0L }
-                        .distinctBy { it.id }.sortedByDescending { it.updatedAt }
-                    val pages = cleaned.ifEmpty {
-                        listOf(ChatPage(1L, "", System.currentTimeMillis(), history))
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.updatedAt }
+                    importedChatPages = cleaned.ifEmpty {
+                        listOf(ChatPage(1L, "", System.currentTimeMillis(),
+                            history))
                     }
                     val want = o.optLong("currentChatId", 0L)
-                    pages to if (pages.any { it.id == want }) want else pages.first().id
+                    importedChatId =
+                        if (importedChatPages.any { it.id == want }) want
+                        else importedChatPages.first().id
                 } else {
-                    val now = System.currentTimeMillis()
-                    val only = ChatPage(maxOf(now, 1L), "", now, history)
-                    listOf(only) to only.id
+                    val only = ChatPage(
+                        maxOf(System.currentTimeMillis(), 1L), "",
+                        System.currentTimeMillis(), history)
+                    importedChatPages = listOf(only)
+                    importedChatId = only.id
                 }
-                val importedChatPages = importedChat.first
-                val importedChatId = importedChat.second
+                // history 镜像当前页，两边永远一致
                 val importedHistory = importedChatPages
                     .first { it.id == importedChatId }.msgs
 
@@ -3754,6 +3919,4 @@ class Store(ctx: Context) {
             RestoreOutcome(false)
         }
     }
-
-
 }

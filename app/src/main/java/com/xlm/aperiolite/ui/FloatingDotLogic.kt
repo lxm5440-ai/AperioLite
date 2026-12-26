@@ -270,9 +270,9 @@ internal fun floatingBubbleBg(
         runCatching { Color.parseColor(fillColorHex) }.getOrDefault(defaultFill)
     } else defaultFill
     val effectiveAlpha = when (style) {
-        "minimal" -> (opacity * 0.42f).coerceIn(0.18f, 0.55f)
+        "minimal" -> 0f
         "glass" -> (opacity * 0.72f).coerceIn(0.35f, 0.85f)
-        "outline" -> (opacity * 0.62f).coerceIn(0.30f, 0.78f)
+        "outline" -> (opacity * 0.45f).coerceIn(0.20f, 0.70f)
         else -> opacity.coerceIn(0.38f, 1f)
     }
     setColor(Color.argb(
