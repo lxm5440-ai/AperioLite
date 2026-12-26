@@ -693,7 +693,7 @@ internal fun skillPhraseMatches(query: String, phrase: String): Boolean {
     if (q.isEmpty() || p.isEmpty()) return false
     val asciiWord = Regex("^[a-z0-9_ -]+$", RegexOption.IGNORE_CASE)
     return if (asciiWord.matches(p)) {
-        val escaped = Regex.escape(p).replace(" ", "\\s+")
+        val escaped = p.split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) }
         Regex("(?<![\\p{L}\\p{N}_])$escaped(?![\\p{L}\\p{N}_])",
             RegexOption.IGNORE_CASE).containsMatchIn(q)
     } else p in q
