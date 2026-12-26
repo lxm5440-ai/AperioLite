@@ -116,6 +116,47 @@ object ConnectorRegistry {
         return out
     }
 
+    data class HealthSummary(
+        val total: Int,
+        val connected: Int,
+        val needsAttention: Int,
+        val totalTools: Int,
+        val summaryLine: String
+    )
+
+    fun needsAttention(snapshot: Snapshot): Boolean =
+        snapshot.health == Health.ERROR ||
+            snapshot.health == Health.NEEDS_AUTH ||
+            snapshot.health == Health.NEEDS_CHECK
+
+    fun recoveryHint(snapshot: Snapshot): String = when (snapshot.health) {
+        Health.CONNECTED -> "连接正常，可用工具 ${snapshot.toolCount} 个。"
+        Health.NEEDS_CONFIG -> "尚未完成配置，填写客户端信息或令牌后即可连接。"
+        Health.NEEDS_AUTH -> "授权已过期或未登录，请重新授权。"
+        Health.NEEDS_CHECK -> "凭据已保存，但尚未验证连通性；建议先执行一次连接检测。"
+        Health.DISABLED -> "当前已停用，需要时可重新开启。"
+        Health.ERROR -> if (snapshot.error.isNotBlank()) "连接异常：${snapshot.error}"
+            else "连接异常，请检查网络、令牌权限或服务地址。"
+    }
+
+    fun summarizeHealth(items: List<Snapshot>): HealthSummary {
+        val connected = items.count { it.health == Health.CONNECTED }
+        val attention = items.count { needsAttention(it) }
+        val tools = items.filter { it.health == Health.CONNECTED }.sumOf { it.toolCount }
+        val line = when {
+            items.isEmpty() -> "暂无已发现连接器"
+            attention > 0 -> "已连接 $connected/${items.size} · $attention 项需处理 · $tools 个工具"
+            else -> "已连接 $connected/${items.size} · $tools 个工具可用"
+        }
+        return HealthSummary(
+            total = items.size,
+            connected = connected,
+            needsAttention = attention,
+            totalTools = tools,
+            summaryLine = line
+        )
+    }
+
     fun healthLabel(health: Health): String = when (health) {
         Health.CONNECTED -> "已连接"
         Health.NEEDS_CONFIG -> "待配置"

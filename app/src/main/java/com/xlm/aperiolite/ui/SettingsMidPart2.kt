@@ -750,8 +750,31 @@ internal fun MainActivity.settingsPermissionsPart(scope: ColumnScope, s: MainAct
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("控制系统可访问的设备权限", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text("点击各项即可跳转系统设置授权或撤销，状态实时刷新。", color = SubInk, fontSize = 12.sp)
+                                val coreMicOk = checkSelfPermission(
+                                    android.Manifest.permission.RECORD_AUDIO
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                val coreNotifOk = android.os.Build.VERSION.SDK_INT < 33 ||
+                                    checkSelfPermission(
+                                        android.Manifest.permission.POST_NOTIFICATIONS
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                val coreOverlayOk = android.os.Build.VERSION.SDK_INT < 23 ||
+                                    android.provider.Settings.canDrawOverlays(this@settingsPermissionsPart)
+                                val missingCore = buildList {
+                                    if (!coreMicOk) add("麦克风")
+                                    if (!coreNotifOk) add("通知")
+                                    if (!coreOverlayOk) add("悬浮窗")
+                                }
+                                val readyCount = 3 - missingCore.size
+                                Text(
+                                    if (missingCore.isEmpty()) "核心权限已就绪 ($readyCount/3)"
+                                    else "核心权限 $readyCount/3 · 缺少：${missingCore.joinToString("、")}",
+                                    color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    if (missingCore.isEmpty()) "麦克风、通知与悬浮窗均已授权，点击下方各项可随时调整。"
+                                    else "点击下方对应开关即可授权或跳转系统设置，返回后自动刷新。",
+                                    color = SubInk, fontSize = 12.sp
+                                )
                             }
                         }
                         Spacer(Modifier.height(6.dp))
