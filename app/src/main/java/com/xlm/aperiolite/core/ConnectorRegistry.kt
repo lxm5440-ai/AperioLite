@@ -99,7 +99,7 @@ object ConnectorRegistry {
                 displayName = provider.displayName,
                 health = health,
                 summary = st.summary,
-                toolCount = if (health == Health.CONNECTED) 3 else 0,
+                toolCount = MailConnectorFacade.availableToolCount(ctx, provider),
                 error = st.lastError
             )
         }
