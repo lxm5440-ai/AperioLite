@@ -891,7 +891,9 @@ private fun skillUseTool() = Ap1Tool(
     val requested = runCatching {
         val value = raw.trim()
         if (value.startsWith("{")) JSONObject(value).optString("text").trim()
-        else value.removePrefix("加载Skill正文").trim().trim('「', '」', '"', '\\'')
+        else value.removePrefix("加载Skill正文").trim()
+            .removeSurrounding("「", "」").removeSurrounding("\"")
+            .removeSurrounding("'")
     }.getOrDefault("")
     if (requested.isBlank()) return@Ap1Tool ToolResult(false,
         "缺少 Skill 准确名称；请先查看相关 Skill 目录。")
