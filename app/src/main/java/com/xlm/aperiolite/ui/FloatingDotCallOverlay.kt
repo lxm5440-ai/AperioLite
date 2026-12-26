@@ -64,6 +64,12 @@ internal object FloatingDotCallOverlay {
         inst.handler.post { inst.hideCallSheetInternal() }
     }
 
+    fun reset() {
+        active = false
+        onToggleScreen = null
+        onHangup = null
+    }
+
     fun withOverlayHidden(inst: FloatingDotService?,
                           block: (restore: () -> Unit) -> Unit) {
         if (inst == null || inst.root == null ||

@@ -3755,7 +3755,7 @@ class FloatingDotService : Service() {
         panel = null
         wakeSheet = null
         callSheet = null
-        FloatingDotCallOverlay.active = false
+        FloatingDotCallOverlay.reset()
         running = false
         super.onDestroy()
     }
