@@ -347,6 +347,10 @@ object BuiltinPlugins {
             "未加载" in store.scriptMigrationNotice ->
                 store.scriptMigrationNotice = ""
         }
+        // Verified MCP discoveries join the same Agent tool catalog.
+        // This only reads the last successful tools/list cache; no startup network call.
+        runCatching { McpDynamicTools.sync(ctx, hostCode) }
+            .onFailure { AppLog.swallowed("McpDynamicTools", it) }
         // Keep capability discovery synchronized with the authoritative plugin registry.
         CapabilityHub.syncFromPluginRegistry()
     }

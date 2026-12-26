@@ -24,6 +24,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -1918,25 +1919,26 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 .clip(if ((target == "avatar" || target == "userAvatar")) CircleShape
                                     else RoundedCornerShape(22.dp))
                                 .background(Color(0xFFEEF4FF))
-                                .pointerInput(cropZoom, bmp.width, bmp.height, target) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
+                                .pointerInput(bmp.width, bmp.height, target) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        val nextZoom = (cropZoom * zoom).coerceIn(1f, 3f)
+                                        cropZoom = nextZoom
                                         val aspect = if (target == "avatar" ||
                                             target == "userAvatar") 1f else 0.52f
                                         val baseW = minOf(bmp.width.toFloat(),
                                             bmp.height * aspect)
                                         val baseH = minOf(bmp.height.toFloat(),
                                             bmp.width / aspect)
-                                        val panX = ((bmp.width - baseW / cropZoom) / 2f) *
-                                            (size.width / baseW) * cropZoom
-                                        val panY = ((bmp.height - baseH / cropZoom) / 2f) *
-                                            (size.height / baseH) * cropZoom
+                                        val panX = ((bmp.width - baseW / nextZoom) / 2f) *
+                                            (size.width / baseW) * nextZoom
+                                        val panY = ((bmp.height - baseH / nextZoom) / 2f) *
+                                            (size.height / baseH) * nextZoom
                                         if (panX > 0.5f)
                                             cropOffsetX = (cropOffsetX -
-                                                dragAmount.x / panX).coerceIn(-1f, 1f)
+                                                pan.x / panX).coerceIn(-1f, 1f)
                                         if (panY > 0.5f)
                                             cropOffsetY = (cropOffsetY -
-                                                dragAmount.y / panY).coerceIn(-1f, 1f)
+                                                pan.y / panY).coerceIn(-1f, 1f)
                                     }
                                 }
                         ) {

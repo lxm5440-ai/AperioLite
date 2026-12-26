@@ -26,6 +26,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.GithubConnector
+import com.xlm.aperiolite.tools.GithubOAuthDeviceFlow
+import java.util.concurrent.atomic.AtomicBoolean
 import com.xlm.aperiolite.tools.MailConnectorFacade
 import com.xlm.aperiolite.tools.McpManager
 
@@ -62,6 +64,13 @@ fun AccountConnectorCenter(
     var ghDetail by remember { mutableStateOf("") }
     var ghConfirmDisconnect by remember { mutableStateOf(false) }
     var githubExpanded by remember { mutableStateOf(false) }
+    var ghClientId by remember(refreshTick) {
+        mutableStateOf(Store.liteString(ctx, "github_oauth_client_id", "").orEmpty())
+    }
+    var ghOAuthBusy by remember { mutableStateOf(false) }
+    var ghOAuthStatus by remember { mutableStateOf("") }
+    var ghOAuthUserCode by remember { mutableStateOf("") }
+    val ghOAuthCancelled = remember { AtomicBoolean(false) }
 
     // MCP 状态
     var showMcpEditor by remember { mutableStateOf(false) }
@@ -125,6 +134,160 @@ fun AccountConnectorCenter(
                 onOpenUrl("https://github.com/settings/personal-access-tokens/new")
             }.padding(vertical = 2.dp)
         )
+        Text(
+            "官方 OAuth（推荐）",
+            color = inkColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            "先创建 GitHub OAuth App，启用 Device Flow，然后填写 Client ID。无需 Client Secret；授权后令牌会加密保存。",
+            color = subInkColor, fontSize = 11.sp, lineHeight = 15.sp
+        )
+        Text(
+            "创建 OAuth App",
+            color = accentColor, fontSize = 11.sp,
+            modifier = Modifier.clickable {
+                onOpenUrl("https://github.com/settings/developers")
+            }.padding(vertical = 2.dp)
+        )
+        OutlinedTextField(
+            value = ghClientId,
+            onValueChange = { ghClientId = it.take(200) },
+            singleLine = true,
+            label = { Text("OAuth App Client ID", fontSize = 12.sp) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                enabled = !ghOAuthBusy,
+                onClick = {
+                    val clientId = ghClientId.trim()
+                    if (clientId.isBlank()) {
+                        onNotice("请先填写 GitHub OAuth App Client ID")
+                        return@OutlinedButton
+                    }
+                    if (!Store.putStringSync(ctx, "github_oauth_client_id", clientId)) {
+                        onNotice("Client ID 保存失败，请重试")
+                        return@OutlinedButton
+                    }
+                    ghOAuthCancelled.set(false)
+                    ghOAuthBusy = true
+                    ghOAuthStatus = "正在向 GitHub 申请设备授权码…"
+                    AppExecutors.launch {
+                        val deviceResult = GithubOAuthDeviceFlow.requestDeviceCode(clientId)
+                        if (deviceResult.isFailure) {
+                            val message = deviceResult.exceptionOrNull()?.message
+                                ?: "设备授权申请失败"
+                            runUi { ghOAuthBusy = false; ghOAuthStatus = message }
+                            return@launch
+                        }
+                        val device = deviceResult.getOrThrow()
+                        runUi {
+                            ghOAuthUserCode = device.userCode
+                            ghOAuthStatus = "请在 GitHub 页面输入验证码：${device.userCode}\n授权地址：${device.verificationUri}"
+                            onOpenUrl(device.verificationUri)
+                        }
+                        var interval = device.intervalSeconds
+                        val expiresAt = System.currentTimeMillis() +
+                            device.expiresInSeconds * 1000L
+                        while (!ghOAuthCancelled.get() &&
+                            System.currentTimeMillis() < expiresAt) {
+                            try {
+                                Thread.sleep(interval * 1000L)
+                            } catch (e: InterruptedException) {
+                                runUi {
+                                    ghOAuthBusy = false
+                                    ghOAuthStatus = "授权等待已中断"
+                                }
+                                return@launch
+                            }
+                            if (ghOAuthCancelled.get()) break
+                            when (val poll = GithubOAuthDeviceFlow.poll(
+                                clientId, device.deviceCode, interval)) {
+                                GithubOAuthDeviceFlow.PollResult.Pending -> Unit
+                                is GithubOAuthDeviceFlow.PollResult.SlowDown ->
+                                    interval = poll.nextIntervalSeconds
+                                GithubOAuthDeviceFlow.PollResult.Expired -> {
+                                    runUi {
+                                        ghOAuthBusy = false
+                                        ghOAuthStatus = "设备验证码已过期，请重新开始授权"
+                                    }
+                                    return@launch
+                                }
+                                GithubOAuthDeviceFlow.PollResult.Denied -> {
+                                    runUi {
+                                        ghOAuthBusy = false
+                                        ghOAuthStatus = "你拒绝了 GitHub 授权"
+                                    }
+                                    return@launch
+                                }
+                                is GithubOAuthDeviceFlow.PollResult.Failed -> {
+                                    runUi {
+                                        ghOAuthBusy = false
+                                        ghOAuthStatus = poll.message
+                                    }
+                                    return@launch
+                                }
+                                is GithubOAuthDeviceFlow.PollResult.Authorized -> {
+                                    val status = GithubConnector.verifyConnection(
+                                        ctx, poll.accessToken)
+                                    if (!status.ok || status.login.isBlank()) {
+                                        runUi {
+                                            ghOAuthBusy = false
+                                            ghOAuthStatus = "授权成功但账号验证失败：${status.error}"
+                                        }
+                                        return@launch
+                                    }
+                                    val saved = GithubConnector.updateCredential(
+                                        ctx, status.login, poll.accessToken)
+                                    runUi {
+                                        ghOAuthBusy = false
+                                        if (saved.first) {
+                                            store.markAccountVerified("github")
+                                            ghUser = status.login
+                                            ghToken = ""
+                                            ghDetail = "OAuth 已连接：@${status.login}（${status.scopes.joinToString(", ").ifBlank { "权限由 GitHub 授权页决定" }}）"
+                                            ghOAuthStatus = "GitHub 官方 OAuth 授权完成，令牌已加密保存。"
+                                            refreshTick++
+                                            onChanged()
+                                            onNotice("GitHub OAuth 连接成功：@${status.login}")
+                                        } else {
+                                            ghOAuthStatus = saved.second
+                                        }
+                                    }
+                                    return@launch
+                                }
+                            }
+                        }
+                        if (ghOAuthCancelled.get()) {
+                            runUi { ghOAuthBusy = false; ghOAuthStatus = "已取消授权" }
+                        } else if (System.currentTimeMillis() >= expiresAt) {
+                            runUi { ghOAuthBusy = false; ghOAuthStatus = "授权等待超时，请重新开始" }
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+            ) { Text(if (ghOAuthBusy) "等待 GitHub 授权…" else "开始 OAuth 授权", fontSize = 11.sp) }
+            if (ghOAuthBusy) {
+                OutlinedButton(
+                    onClick = { ghOAuthCancelled.set(true) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
+                ) { Text("取消", fontSize = 11.sp) }
+            }
+        }
+        if (ghOAuthStatus.isNotBlank()) {
+            Text(ghOAuthStatus, color = subInkColor, fontSize = 11.sp,
+                lineHeight = 15.sp)
+            if (ghOAuthUserCode.isNotBlank() && ghOAuthBusy) {
+                TextButton(onClick = {
+                    copyToClipboard(ctx, ghOAuthUserCode)
+                    onNotice("已复制 GitHub 设备验证码")
+                }) { Text("复制验证码", fontSize = 11.sp) }
+            }
+        }
         OutlinedTextField(
             value = ghUser,
             onValueChange = { ghUser = it },

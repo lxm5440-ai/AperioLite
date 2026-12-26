@@ -1139,6 +1139,9 @@ class Store(ctx: Context) {
         } ?: "halo"
         set(v) { sp.edit().putString("dot_style",
             if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
+    var dotAccentColor: String
+        get() = str("dot_accent_color", "#B8E6FF").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#B8E6FF"
+        set(v) { sp.edit().putString("dot_accent_color", v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#B8E6FF").apply() }
     var dotSize: Int
         get() = int("dot_size", 68).coerceIn(40, 112)
         set(v) { sp.edit().putInt("dot_size", v.coerceIn(40, 112)).apply() }
@@ -1146,7 +1149,6 @@ class Store(ctx: Context) {
         get() = StoreLitePrefs.safeFloat(sp, "dot_opacity", 0.94f, 0.55f, 1f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_opacity", v, 0.94f, 0.55f, 1f) }
 
-    /** Advanced floating orb appearance controls. */
     var dotGlow: Float
         get() = StoreLitePrefs.safeFloat(sp, "dot_glow", 0.72f, 0f, 1f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_glow", v, 0.72f, 0f, 1f) }
@@ -1157,7 +1159,6 @@ class Store(ctx: Context) {
         get() = StoreLitePrefs.safeFloat(sp, "dot_core_scale", 1f, 0.65f, 1.35f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_core_scale", v, 1f, 0.65f, 1.35f) }
 
-    // ---- 外观自定义：壁纸式背景 + 头像，图片复制到应用目录，不依赖相册权限 ----
     /** unified 一张图统一用；separate 对话/侧边栏/设置分别用。 */
     var wallpaperMode: String
         get() = str("wallpaper_mode", "unified").takeIf { it in setOf("unified", "separate") }
@@ -2004,7 +2005,6 @@ class Store(ctx: Context) {
     internal fun chatIndexFile(): File =
         File(chatPagesDir(), "index.json")
 
-
     // 读对话页文件已拆到同包 StoreCodecs.kt（棘轮 3760）。
 
     /**
@@ -2425,7 +2425,6 @@ class Store(ctx: Context) {
         }
     }
 
-
     /** 返回是否排上保存；失败写 saveErrorState 明说，不静默吞。 */
     fun saveWorkPages(list: List<WorkPage>): Boolean {
         // 恢复中不写工作页，同 saveHistory 门闩
@@ -2461,7 +2460,6 @@ class Store(ctx: Context) {
             }
         }
     }
-
 
     // 任务日志存取已拆到同包 StoreTaskLog.kt
     // （巨型文件棘轮 3760，表达式与文案原文未动）。
@@ -2663,7 +2661,6 @@ class Store(ctx: Context) {
     // 旧版本存的其它账号类型不在列表里：读不到、导不出、恢复时忽略，不报错。
     // 密钥一律 Keystore 加密存，不明文、不进日志。
 
-
     /**
      * 保存账号。返回 false = 没保存（类型/格式不对或密钥加密失败），
      * 且不半写入：绝不出现新账号配旧密钥。密钥传空 = 不改已保存的，
@@ -2802,7 +2799,6 @@ class Store(ctx: Context) {
         }
         out.toString()
     } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); "[]" }
-
 
     /** 本地备份导出：设置（不含明文密钥，只带加密串）+ 历史 + 工作页 + 任务日志。 */
     fun exportBackup(): String =
@@ -3722,27 +3718,22 @@ class Store(ctx: Context) {
                             }
                     }
                 }
-                // 对话页文件同步写（并作废排队中的异步写），
-                // 写失败整包拒绝，不留一半新一半旧
+                // 对话页同步写并作废排队写；失败则整包拒绝。
                 mutationStarted = true
                 if (!writeChatPagesSync(importedChatPages, importedChatId)) {
                     throw IllegalArgumentException("chatPages")
                 }
                 storedSchemaVersion = CURRENT_SCHEMA_VERSION
-                // commit 结果必须查：以前不管成败都报恢复成功，
-                // SP 没落盘时重启就变回旧数据还以为恢复好了
+                // 必须检查 commit 结果，避免未落盘却报告恢复成功。
                 if (!editor.commit()) {
                     throw IllegalStateException("commit")
                 }
                 lastChatJournal = importedJournal
-                // 任务日志整份换成备份里的（jsonl 文件，不走增量）；
-                // 写失败也算恢复没完全成功，回滚明说
+                // 任务日志整份替换；写失败也视为恢复失败并回滚。
                 if (!saveTaskLog(logs, replace = true)) {
                     throw IllegalStateException("taskLog")
                 }
-                // 备份导入直写了存储，进程内缓存失效/换新；
-                // 只清配置缓存会让历史/对话页/工作页还停在导入前的旧数据。
-                // 对话页/历史 cache 直接换成导入值，save 后 load 一致
+                // 备份导入直写存储，需同步替换进程内缓存，保证 save/load 一致。
                 invalidateProfileCache()
                 synchronized(dataLock) {
                     cachedChatPages = importedChatPages
