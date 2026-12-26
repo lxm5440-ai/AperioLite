@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xlm.aperiolite.core.AppExecutors
@@ -275,10 +276,8 @@ fun ImagePreviewDialog(
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .background(Color(0x660B1220))
-                    .clickable(
-                        indication = null,
-                        interactionSource = remember { MutableInteractionSource() }
-                    ) { }
+                    // 工具栏始终位于图片/加载层上方，避免透明父点击层吞掉按钮触摸。
+                    .zIndex(2f)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -316,9 +315,9 @@ fun ImagePreviewDialog(
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.18f))
+                        .background(Color.White.copy(alpha = 0.22f))
                         .clickable { onDismiss() },
                     contentAlignment = Alignment.Center
                 ) {
