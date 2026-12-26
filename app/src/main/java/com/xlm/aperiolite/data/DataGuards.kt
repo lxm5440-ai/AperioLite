@@ -896,8 +896,6 @@ object FakeToolCallGuard {
     */
     fun looksLike(text: String, userText: String = "",
         allowClaim: Boolean = false): Boolean {
-        // 主模型直通：不再用正则把模型正常回复整段替换成固定模板。
-        return false
         if (text.isBlank()) return false
         val u = userText.trim()
         if (hasDirectLabel(text)) return true
@@ -1044,19 +1042,16 @@ object ZeroActionGuard {
                 summaryMode: Boolean = false,
                 alreadyRetried: Boolean = false,
                 withTools: Boolean = true): Verdict {
-        // 主模型直通：不再事后驳回重跑、不再整段撤回或替换模型回复。
-        return Verdict.ALLOW
         if (toolCount > 0 || summaryMode) return Verdict.ALLOW
         val r = reply.trim()
         if (r.isEmpty()) return Verdict.ALLOW
         // 实时编数与写任务假完成同等：问天气/股价/
         // 电量、零工具却给具体数字，先驳回真查一次，
         // 再不行明说没查到，不让编数上屏
-        // 直通模式：不再事后把模型已生成的回复整段撤回/替换成死板模板
-        // （数据源没给数值时由工具结果本身说明，避免出现「搜到了又撤回」）。
         if (com.xlm.aperiolite.core.RealtimeFacts
                 .isUnverifiedClaim(userText, r))
-            return Verdict.ALLOW
+            return if (alreadyRetried || !withTools)
+                Verdict.HANDOFF else Verdict.REJECT_RETRY
         if (!isWriteTask(userText)) return Verdict.ALLOW
         val claim = FakeToolCallGuard.looksLike(r, userText) ||
             FakeToolCallGuard.containsCompletionClaim(r, userText)
@@ -1219,8 +1214,6 @@ object RefusalGuard {
 
     fun verdict(userText: String, reply: String, toolCount: Int,
                 alreadyRetried: Boolean = false): Verdict {
-        // 主模型直通：不再事后驳回重跑或拼接「更正：……」模板。
-        return Verdict.ALLOW
         if (toolCount > 0) return Verdict.ALLOW
         if (!isOwnTask(userText)) return Verdict.ALLOW
         val r = reply.trim()
