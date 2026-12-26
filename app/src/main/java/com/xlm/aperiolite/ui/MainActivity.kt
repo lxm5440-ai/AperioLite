@@ -12004,7 +12004,14 @@ class MainActivity : ComponentActivity() {
                 com.xlm.aperiolite.core.RealtimeFacts.promptRule(false) +
                 (if (effContextHint.isEmpty()) "" else " " + effContextHint)
             // 本地模型同样不能被旧假调用历史带偏
-            val cleanHistory = history.map { m ->
+            // 本地模型与云端共用同一套历史窗口/角色清洗/长度预算，
+            // 避免本地路径把整段历史无上限塞进推理，或因重生成/长聊
+            // 与云端上下文口径不一致而丢失关键轮次。
+            val boundedLocalHistory = historyForModel(
+                history, maxMsgs = 400,
+                maxChars = ContextBudget.limitChars(
+                    modelOverride.ifBlank { store.localModelPath }))
+            val cleanHistory = boundedLocalHistory.map { m ->
                 if (m.role == "assistant") m.copy(
                     text = FakeToolCallGuard.sanitizeAssistantHistory(m.text))
                 else m

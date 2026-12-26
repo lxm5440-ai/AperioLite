@@ -113,7 +113,7 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
             val lang = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
                 RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1).orEmpty()
             GitHubTrending.fetch(range, lang)
-        } }))
+        } })))
 
 internal fun builtinPackSystem(): Pair<PluginManifest, Plugin> =
     builtinPack("system", "系统工具", listOf(SimpleTool("系统状态", "system_status",
