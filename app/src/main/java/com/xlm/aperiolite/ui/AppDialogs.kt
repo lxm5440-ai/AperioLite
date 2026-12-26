@@ -1234,8 +1234,9 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         }
                         }
                         modelMenuHeader()
-                        modelMenuCards()
+                        // 思考强度放在模型列表前面，打开模型胶囊即可立即看到并调整。
                         modelMenuThinking()
+                        modelMenuCards()
                     }
                 }
                 }
