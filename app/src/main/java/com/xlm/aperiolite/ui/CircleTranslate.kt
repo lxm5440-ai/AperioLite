@@ -487,13 +487,10 @@ class CircleTranslateService : Service() {
         return max(dp(42), h + dp(10))
     }
 
-    private fun glassBg() = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR,
-        intArrayOf(Color.argb(238, 244, 250, 255),
-            Color.argb(228, 214, 235, 255),
-            Color.argb(232, 255, 227, 236))).apply {
+    private fun glassBg() = GradientDrawable().apply {
         cornerRadius = dp(22).toFloat()
-        setStroke(max(1, dp(1)), Color.argb(200, 255, 255, 255))
+        setColor(Color.WHITE)
+        setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
     }
 
     private fun chip(text: String, onClick: () -> Unit) = TextView(this).apply {

@@ -186,15 +186,16 @@ internal val ChipGradients = listOf(
 )
 
 // 气泡/头像渐变只建一次：滚动时每条消息重建 Brush 是白费帧
-internal val UserBubbleBrush = Brush.linearGradient(listOf(AccentLight, Accent))
+internal val UserBubbleBrush = Brush.verticalGradient(listOf(
+    Color(0xFFF1F4F8), Color(0xFFF1F4F8)))
 internal val AssistantBubbleBrush = Brush.linearGradient(
     listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.92f)))
 internal val SelectedBubbleBrush = Brush.linearGradient(
     listOf(Color(0xFFD6EBFF), Color(0xFFD6EBFF)))
-internal val UserAvatarBrush = Brush.linearGradient(
-    listOf(Color(0xFFFFC9D6), PinkNode))
-internal val AssistantAvatarBrush = Brush.linearGradient(
-    listOf(AccentLight, Accent))
+internal val UserAvatarBrush = Brush.verticalGradient(
+    listOf(Color(0xFFE9EEF5), Color(0xFFE9EEF5)))
+internal val AssistantAvatarBrush = Brush.verticalGradient(
+    listOf(Color(0xFFEFF2F6), Color(0xFFEFF2F6)))
 internal val TopGlassBrush = Brush.verticalGradient(listOf(
     Color.White, Color.White))
 // 模型配置与弹窗统一纯白底；用细边框和浅灰分隔建立层级。

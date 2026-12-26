@@ -8492,9 +8492,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     Modifier.fillMaxWidth().height(118.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Brush.linearGradient(listOf(
-                            Color(0xFFD9EEFB), Color(0xFFE6E4FB),
-                            Color(0xFFFBE3EF))))
+                        .background(Color(0xFFF1F4F8))
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         val w = size.width; val h = size.height
@@ -8526,8 +8524,7 @@ class MainActivity : ComponentActivity() {
                         Box(
                             Modifier.size(62.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(
-                                    Color(0xFFCEE6F2), Color(0xFF8FC3DF))))
+                                .background(Color(0xFFE9EEF5))
                         ) {
                             Image(
                                 painterResource(
@@ -8543,8 +8540,7 @@ class MainActivity : ComponentActivity() {
                                     rotationZ = -2f },
                                 style = TextStyle(
                                     brush = Brush.linearGradient(listOf(
-                                        Color(0xFF3E8FD9), Color(0xFF7A7FE0),
-                                        Color(0xFFE87FA8))),
+                                        Ink, Ink)),
                                     fontFamily = FontFamily.Cursive,
                                     fontStyle = FontStyle.Italic,
                                     fontWeight = FontWeight.ExtraBold,
@@ -9702,12 +9698,11 @@ class MainActivity : ComponentActivity() {
                                             topStart = 18.dp, topEnd = 18.dp,
                                             bottomStart = 18.dp,
                                             bottomEnd = 6.dp))
-                                        .background(Brush.horizontalGradient(
-                                            listOf(AccentLight, Accent)))
+                                        .background(Color(0xFFF1F4F8))
                                         .padding(horizontal = 14.dp,
                                             vertical = 10.dp)) {
                                         SelectionContainer {
-                                            Text(m.mine, color = Color.White,
+                                            Text(m.mine, color = Ink,
                                                 fontSize = 15.sp)
                                         }
                                     }
@@ -9715,9 +9710,7 @@ class MainActivity : ComponentActivity() {
                                 Row(Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.Top) {
                                     Box(Modifier.size(34.dp).clip(CircleShape)
-                                        .background(Brush.linearGradient(
-                                            listOf(Color(0xFFCDEEDD),
-                                                Color(0xFFD6EBFF))))
+                                        .background(Color(0xFFEFF2F6))
                                         .border(1.dp, Color.White, CircleShape),
                                         contentAlignment = Alignment.Center) {
                                         Text("电",
@@ -10195,14 +10188,8 @@ class MainActivity : ComponentActivity() {
                     .shadow(10.dp, RoundedCornerShape(24.dp))
                     .clip(RoundedCornerShape(24.dp))
                     // 流光在绘制阶段读动画值：只重绘胶囊，不每帧重组整行
-                    .drawBehind {
-                        drawRect(Brush.horizontalGradient(listOf(
-                            AccentLight.copy(alpha = 0.92f),
-                            Color.White.copy(alpha = 0.94f),
-                            Color(0xFFFFD9E2).copy(alpha = 0.92f),
-                            Accent.copy(alpha = 0.92f))))
-                    }
-                    .border(1.5.dp, Color.White.copy(alpha = 0.95f),
+                    .background(Color.White)
+                    .border(1.dp, SettingsVisuals.borderColor,
                         RoundedCornerShape(24.dp))
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -10373,8 +10360,7 @@ class MainActivity : ComponentActivity() {
                                         .border(1.dp, Color.White, CircleShape))
                             } else {
                                 Box(Modifier.size(16.dp).clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(
-                                        Color(0xFF9BC9F2), Color(0xFF527FAF)))),
+                                    .background(Color(0xFFCBD5E1)),
                                     contentAlignment = Alignment.Center) {
                                     Canvas(Modifier.size(16.dp)) {
                                         val p = Color.White
@@ -11548,7 +11534,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f))
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(Brush.horizontalGradient(listOf(AccentLight, Accent)))
+                        .background(Accent)
                         .clickable { onNew() }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) { Text("＋ 新建工作", color = Color.White, fontSize = 13.sp,

@@ -119,12 +119,10 @@ class VirtualScreenService : Service() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(18, 14, 18, 14)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xE6DFF2FF.toInt(), 0xE6FFE3EC.toInt(),
-                    0xE6DFF7E8.toInt())).apply {
-                cornerRadius = 36f
-                setStroke(2, Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = 28f
+                setStroke(1, Color.rgb(230, 236, 244))
             }
         }
         val title = TextView(this).apply {

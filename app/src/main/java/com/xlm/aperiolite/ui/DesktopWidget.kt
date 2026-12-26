@@ -277,13 +277,8 @@ class WidgetInputActivity : ComponentActivity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.parseColor("#F2F9FF"),
-                    Color.parseColor("#D8ECFF"),
-                    Color.parseColor("#FFE3F0"))
-            ).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), Color.WHITE)
             }
