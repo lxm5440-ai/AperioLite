@@ -2,6 +2,9 @@ package com.xlm.aperiolite.tools
 
 import android.content.Context
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.CapabilityHub
+import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.syncFromPluginRegistry
 import com.xlm.aperiolite.core.ErrorText
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.SecretStore
@@ -62,11 +65,11 @@ object McpManager {
 
     private fun syncDynamicCatalog(ctx: Context) {
         runCatching {
-            val hostPluginsReady = com.xlm.aperiolite.core.PluginRegistry
+            val hostPluginsReady = PluginRegistry
                 .manifests().any { it.source != "MCP远程" }
             if (hostPluginsReady) McpDynamicTools.sync(ctx, 1)
             else McpDynamicTools.clear()
-            com.xlm.aperiolite.core.CapabilityHub.syncFromPluginRegistry()
+            CapabilityHub.syncFromPluginRegistry()
         }.onFailure { AppLog.swallowed("McpManager.catalog", it) }
     }
 
