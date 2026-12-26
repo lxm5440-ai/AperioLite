@@ -16,6 +16,10 @@ class GithubConnectorTest {
             com.xlm.aperiolite.core.ConnectorRegistry.Health.NEEDS_CHECK,
             com.xlm.aperiolite.core.ConnectorRegistry.githubHealth(true)
         )
+        assertEquals(
+            com.xlm.aperiolite.core.ConnectorRegistry.Health.CONNECTED,
+            com.xlm.aperiolite.core.ConnectorRegistry.githubHealth(true, 1L)
+        )
     }
 
     @Test fun parsesRepositoryFromOwnerRepoAndJson() {
