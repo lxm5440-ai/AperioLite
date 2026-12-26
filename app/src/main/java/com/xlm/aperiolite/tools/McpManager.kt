@@ -62,7 +62,10 @@ object McpManager {
 
     private fun syncDynamicCatalog(ctx: Context) {
         runCatching {
-            McpDynamicTools.sync(ctx, 1)
+            val hostPluginsReady = com.xlm.aperiolite.core.PluginRegistry
+                .manifests().any { it.source != "MCP远程" }
+            if (hostPluginsReady) McpDynamicTools.sync(ctx, 1)
+            else McpDynamicTools.clear()
             com.xlm.aperiolite.core.CapabilityHub.syncFromPluginRegistry()
         }.onFailure { AppLog.swallowed("McpManager.catalog", it) }
     }
