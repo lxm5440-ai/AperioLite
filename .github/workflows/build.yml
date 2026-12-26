@@ -8,6 +8,7 @@ on:
       - 'app/src/test/**'
       - 'app/src/androidTest/**'
       - 'app/build.gradle.kts'
+      - 'tools/make_update.py'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [main]
@@ -20,11 +21,13 @@ on:
       - 'app/src/test/java/com/xlm/aperiolite/CapabilityHubTest.kt'
       - 'app/build.gradle.kts'
       - '.github/workflows/build.yml'
+# contents: write 供发版差分步骤创建 Release 并把 update.json 回写 main
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  # 发版差分不可中途取消，后续运行排队等待
+  cancel-in-progress: false
 jobs:
  build:
   runs-on: ubuntu-latest
@@ -89,5 +92,142 @@ jobs:
       path: app/build/outputs/apk/debug/*.apk
       if-no-files-found: ignore
       retention-days: 3
-
-# Trigger full validation after Kotlin compilation repairs.
+   # ---- 发版差分（增量更新落地）----
+   # 仅 main 上的 push / 手动触发且签名已配置时评估：当前 versionName 尚无
+   # Release 才发版（升版即发版信号）；已有 Release 则跳过，普通代码推送不重复发。
+   - name: Plan incremental release
+     id: release
+     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.signing.outputs.configured == 'true'
+     env:
+      GH_TOKEN: ${{ github.token }}
+     run: |
+      version_name="$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+      version_code="$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+      if [ -z "$version_name" ] || [ -z "$version_code" ]; then
+       echo "::error::无法从 app/build.gradle.kts 解析 versionName/versionCode"
+       exit 1
+      fi
+      tag="v$version_name"
+      if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+       publish=false
+      else
+       publish=true
+      fi
+      {
+       echo "publish=$publish"
+       echo "version_name=$version_name"
+       echo "version_code=$version_code"
+       echo "tag=$tag"
+      } >> "$GITHUB_OUTPUT"
+      echo "### 发版差分" >> "$GITHUB_STEP_SUMMARY"
+      if [ "$publish" = "true" ]; then
+       echo "- $tag (versionCode $version_code) 尚无 Release，本次将生成差分补丁并发版。" >> "$GITHUB_STEP_SUMMARY"
+      else
+       echo "- $tag 已有 Release，跳过发版差分。" >> "$GITHUB_STEP_SUMMARY"
+      fi
+   - name: Download previous release APK
+     id: prev
+     if: steps.release.outputs.publish == 'true'
+     env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ steps.release.outputs.tag }}
+      VERSION_CODE: ${{ steps.release.outputs.version_code }}
+     run: |
+      mkdir -p prev-apk release-assets
+      gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" > "$RUNNER_TEMP/releases.json"
+      prev_tag="$(jq -r --arg tag "$TAG" '[.[] | select(.draft == false and .tag_name != $tag)][0].tag_name // empty' "$RUNNER_TEMP/releases.json")"
+      if [ -z "$prev_tag" ]; then
+       echo "::error::找不到上一版 Release，无法生成差分补丁"
+       exit 1
+      fi
+      prev_asset="$(jq -r --arg tag "$prev_tag" '[.[] | select(.tag_name == $tag)][0].assets | map(select(.name | endswith(".apk"))) | sort_by(if (.name | contains("signed")) then 0 else 1 end) | .[0].name // empty' "$RUNNER_TEMP/releases.json")"
+      if [ -z "$prev_asset" ]; then
+       echo "::error::上一版 Release $prev_tag 没有 APK 资产，无法生成差分补丁"
+       exit 1
+      fi
+      gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" --pattern "$prev_asset" --dir prev-apk
+      mv "prev-apk/$prev_asset" prev-apk/old.apk
+      sdk_root="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+      aapt="$(ls "$sdk_root"/build-tools/*/aapt | sort -V | tail -n 1)"
+      badging="$("$aapt" dump badging prev-apk/old.apk | head -n 1)"
+      from_name="$(printf '%s' "$badging" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+      from_code="$(printf '%s' "$badging" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+      if [ -z "$from_name" ] || [ -z "$from_code" ] || [ "$from_code" -ge "$VERSION_CODE" ]; then
+       echo "::error::上一版 $prev_tag (versionName $from_name, versionCode $from_code) 不低于当前版 versionCode $VERSION_CODE，拒绝生成差分"
+       exit 1
+      fi
+      {
+       echo "prev_tag=$prev_tag"
+       echo "prev_asset=$prev_asset"
+       echo "from_version_name=$from_name"
+       echo "from_version_code=$from_code"
+      } >> "$GITHUB_OUTPUT"
+      echo "- 上一版：$prev_tag / $prev_asset (versionName $from_name, versionCode $from_code)" >> "$GITHUB_STEP_SUMMARY"
+   - name: Generate incremental patch and update.json
+     id: patch
+     if: steps.release.outputs.publish == 'true'
+     env:
+      VERSION_NAME: ${{ steps.release.outputs.version_name }}
+      VERSION_CODE: ${{ steps.release.outputs.version_code }}
+      FROM_VERSION_NAME: ${{ steps.prev.outputs.from_version_name }}
+      FROM_VERSION_CODE: ${{ steps.prev.outputs.from_version_code }}
+     run: |
+      apk_name="AP-v$VERSION_NAME-signed.apk"
+      patch_name="ap2-$FROM_VERSION_CODE-to-$VERSION_CODE.patch"
+      cp app/build/outputs/apk/release/app-release.apk "release-assets/$apk_name"
+      sdk_root="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+      aapt="$(ls "$sdk_root"/build-tools/*/aapt | sort -V | tail -n 1)"
+      apksigner="$(ls "$sdk_root"/build-tools/*/apksigner | sort -V | tail -n 1)"
+      old_badging="$("$aapt" dump badging prev-apk/old.apk | head -n 1)"
+      new_badging="$("$aapt" dump badging "release-assets/$apk_name" | head -n 1)"
+      old_package="$(printf '%s' "$old_badging" | sed -nE "s/.*package: name='([^']+)'.*/\1/p")"
+      new_package="$(printf '%s' "$new_badging" | sed -nE "s/.*package: name='([^']+)'.*/\1/p")"
+      new_name="$(printf '%s' "$new_badging" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+      new_code="$(printf '%s' "$new_badging" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+      if [ "$old_package" != "$new_package" ] || [ "$new_name" != "$VERSION_NAME" ] || [ "$new_code" != "$VERSION_CODE" ]; then
+       echo "::error::新包校验失败：package $old_package -> $new_package, versionName $new_name, versionCode $new_code（期望 $VERSION_NAME / $VERSION_CODE）"
+       exit 1
+      fi
+      old_cert="$("$apksigner" verify --print-certs prev-apk/old.apk | grep -i -m 1 'certificate SHA-256 digest' | grep -oE '[0-9a-fA-F]{64}' | tr 'A-F' 'a-f')"
+      new_cert="$("$apksigner" verify --print-certs "release-assets/$apk_name" | grep -i -m 1 'certificate SHA-256 digest' | grep -oE '[0-9a-fA-F]{64}' | tr 'A-F' 'a-f')"
+      if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then
+       echo "::error::新旧包签名证书不一致（旧 $old_cert，新 $new_cert），拒绝发版差分"
+       exit 1
+      fi
+      base_url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION_NAME"
+      python3 tools/make_update.py prev-apk/old.apk "release-assets/$apk_name" --from-version-name "$FROM_VERSION_NAME" --from-version-code "$FROM_VERSION_CODE" --version-name "$VERSION_NAME" --version-code "$VERSION_CODE" --apk-url "$base_url/$apk_name" --patch-url "$base_url/$patch_name" --out-dir release-assets --repo-copy update.json
+      test -s "release-assets/$patch_name"
+      test -s release-assets/update.json
+      python3 -m json.tool update.json
+      printf '%s\n' "AperioLite v$VERSION_NAME (versionCode $VERSION_CODE)" "" "- 全量包：$apk_name" "- 增量补丁：$patch_name（$FROM_VERSION_NAME / $FROM_VERSION_CODE -> $VERSION_NAME / $VERSION_CODE，应用内增量更新自动使用，校验失败自动回退全量）" "- 更新清单：update.json（已同步回 main 分支根目录）" > release-assets/release-notes.md
+      ls -lh release-assets
+      {
+       echo "apk_name=$apk_name"
+       echo "patch_name=$patch_name"
+      } >> "$GITHUB_OUTPUT"
+      {
+       echo "- 全量包：$apk_name（$(stat -c%s "release-assets/$apk_name") bytes）"
+       echo "- 差分补丁：$patch_name（$(stat -c%s "release-assets/$patch_name") bytes）"
+       echo "- 签名证书 SHA-256：$new_cert（与上一版一致）"
+      } >> "$GITHUB_STEP_SUMMARY"
+   - name: Create GitHub Release with APK, patch and update.json
+     if: steps.release.outputs.publish == 'true'
+     env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ steps.release.outputs.tag }}
+      APK_NAME: ${{ steps.patch.outputs.apk_name }}
+      PATCH_NAME: ${{ steps.patch.outputs.patch_name }}
+     run: |
+      gh release create "$TAG" "release-assets/$APK_NAME" "release-assets/$PATCH_NAME" release-assets/update.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AperioLite $TAG" --notes-file release-assets/release-notes.md --latest
+      echo "- Release：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+   # Release 先发、清单后回写：手机双源比对（Release 资产与 main 根目录）一致才下载
+   - name: Sync update.json back to main
+     if: steps.release.outputs.publish == 'true'
+     env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_NAME: ${{ steps.release.outputs.version_name }}
+     run: |
+      sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/update.json?ref=main" --jq .sha)"
+      base64 -w 0 update.json > "$RUNNER_TEMP/update.json.b64"
+      gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/update.json" -f message="update.json v$VERSION_NAME [skip ci]" -f branch=main -f sha="$sha" -F content="@$RUNNER_TEMP/update.json.b64" --jq .commit.sha
+      echo "- update.json 已回写 main（v$VERSION_NAME）" >> "$GITHUB_STEP_SUMMARY"
