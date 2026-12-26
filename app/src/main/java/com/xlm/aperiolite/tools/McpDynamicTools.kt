@@ -67,43 +67,64 @@ internal object McpDynamicTools {
     internal fun safeInputSchema(raw: String): String {
         if (raw.length > 12000) return EMPTY_SCHEMA
         return runCatching {
-            val schema = JSONObject(raw)
-            if (schema.optString("type") != "object") return EMPTY_SCHEMA
-            val properties = schema.optJSONObject("properties") ?: JSONObject()
-            val safeProperties = JSONObject()
-            val keys = properties.keys()
-            var count = 0
-            while (keys.hasNext() && count < 48) {
-                val key = keys.next()
-                if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) continue
-                val value = properties.optJSONObject(key) ?: continue
-                val type = value.optString("type")
-                if (type !in setOf("string", "number", "integer", "boolean", "array", "object")) continue
-                val safe = JSONObject().put("type", type)
-                value.optString("description").take(240).takeIf { it.isNotBlank() }
-                    ?.let { safe.put("description", it) }
-                value.optString("format").takeIf { it in setOf("date", "date-time", "time", "uri") }
-                    ?.let { safe.put("format", it) }
-                if (type == "array") {
-                    val items = value.optJSONObject("items")
-                    val itemType = items?.optString("type").orEmpty()
-                    if (itemType in setOf("string", "number", "integer", "boolean"))
-                        safe.put("items", JSONObject().put("type", itemType))
+            fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
+                if (depth > 3) return null
+                val type = node.optString("type")
+                if (type !in setOf("object", "string", "number", "integer", "boolean", "array"))
+                    return null
+                val out = JSONObject().put("type", type)
+                McpManager.sanitizeToolDescription(node.optString("description"))
+                    .take(240).takeIf { it.isNotBlank() }
+                    ?.let { out.put("description", it) }
+                node.optString("format")
+                    .takeIf { it in setOf("date", "date-time", "time", "uri", "email") }
+                    ?.let { out.put("format", it) }
+                val enum = node.optJSONArray("enum")
+                if (enum != null && enum.length() <= 40) {
+                    val safeEnum = JSONArray()
+                    for (i in 0 until enum.length()) {
+                        val item = enum.opt(i)
+                        if (item is String && item.length <= 120) safeEnum.put(item)
+                    }
+                    if (safeEnum.length() > 0) out.put("enum", safeEnum)
                 }
-                safeProperties.put(key, safe)
-                count++
-            }
-            val required = JSONArray()
-            schema.optJSONArray("required")?.let { arr ->
-                for (i in 0 until minOf(arr.length(), 32)) {
-                    val key = arr.optString(i)
-                    if (safeProperties.has(key)) required.put(key)
+                if (type == "object") {
+                    val props = node.optJSONObject("properties")
+                    val safeProps = JSONObject()
+                    if (props != null) {
+                        val keys = props.keys()
+                        var count = 0
+                        while (keys.hasNext() && count < 48) {
+                            val key = keys.next()
+                            if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) continue
+                            val child = props.optJSONObject(key) ?: continue
+                            sanitizeNode(child, depth + 1)?.let {
+                                safeProps.put(key, it); count++
+                            }
+                        }
+                    }
+                    out.put("properties", safeProps)
+                    val required = JSONArray()
+                    node.optJSONArray("required")?.let { arr ->
+                        for (i in 0 until minOf(arr.length(), 32)) {
+                            val key = arr.optString(i)
+                            if (safeProps.has(key)) required.put(key)
+                        }
+                    }
+                    if (required.length() > 0) out.put("required", required)
+                    out.put("additionalProperties", false)
+                } else if (type == "array") {
+                    val items = node.optJSONObject("items")
+                    val safeItems = items?.let { sanitizeNode(it, depth + 1) }
+                    if (safeItems == null) return null
+                    out.put("items", safeItems)
                 }
+                return out
             }
-            JSONObject().put("type", "object")
-                .put("properties", safeProperties)
-                .put("required", required)
-                .toString()
+            val root = sanitizeNode(JSONObject(raw), 0)
+                ?.takeIf { it.optString("type") == "object" }
+                ?: return EMPTY_SCHEMA
+            root.toString().take(12000)
         }.getOrDefault(EMPTY_SCHEMA)
     }
 
