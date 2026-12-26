@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.ModelPresets
 import com.xlm.aperiolite.data.ModelProfile
 import com.xlm.aperiolite.data.ModelRole
@@ -82,6 +83,95 @@ object AiCore {
             payload.put("model", route.profile.model)
         }
         return AICore.request(route.profile.baseUrl, key, payload)
+    }
+
+    enum class ErrorKind {
+        MISSING_CONFIG,
+        MISSING_KEY,
+        AUTH_FAILED,
+        RATE_LIMITED,
+        MODEL_NOT_FOUND,
+        TIMEOUT,
+        NETWORK,
+        SERVER_ERROR,
+        UNKNOWN
+    }
+
+    data class NormalizedError(
+        val kind: ErrorKind,
+        val userMessage: String,
+        val retryable: Boolean,
+        val httpCode: Int = 0
+    )
+
+    enum class CapabilityFit {
+        VERIFIED,
+        UNVERIFIED,
+        UNSUPPORTED
+    }
+
+    /** 统一错误分类与可读提示，供所有模型/连接器调用方复用。 */
+    fun classifyError(httpCode: Int, message: String = ""): NormalizedError {
+        val lower = message.lowercase()
+        return when {
+            httpCode == 401 || httpCode == 403 -> NormalizedError(
+                ErrorKind.AUTH_FAILED,
+                "模型鉴权失败（HTTP $httpCode），请检查 API Key 或权限。",
+                retryable = false,
+                httpCode = httpCode
+            )
+            httpCode == 404 -> NormalizedError(
+                ErrorKind.MODEL_NOT_FOUND,
+                "未找到指定模型或接口地址（HTTP 404），请检查模型名与 Base URL。",
+                retryable = false,
+                httpCode = httpCode
+            )
+            httpCode == 429 -> NormalizedError(
+                ErrorKind.RATE_LIMITED,
+                "请求过于频繁或额度已满（HTTP 429），请稍后重试。",
+                retryable = true,
+                httpCode = httpCode
+            )
+            httpCode in 500..599 -> NormalizedError(
+                ErrorKind.SERVER_ERROR,
+                "模型服务暂时异常（HTTP $httpCode），可稍后重试。",
+                retryable = true,
+                httpCode = httpCode
+            )
+            lower.contains("timeout") || lower.contains("timed out") -> NormalizedError(
+                ErrorKind.TIMEOUT,
+                "请求超时，请检查网络或适当放宽超时时间。",
+                retryable = true,
+                httpCode = httpCode
+            )
+            lower.contains("unable to resolve host") || lower.contains("connectexception") ||
+                lower.contains("network") -> NormalizedError(
+                ErrorKind.NETWORK,
+                "网络连接失败，请检查设备网络状态。",
+                retryable = true,
+                httpCode = httpCode
+            )
+            else -> NormalizedError(
+                ErrorKind.UNKNOWN,
+                if (message.isNotBlank()) message else "模型调用失败，请重试。",
+                retryable = false,
+                httpCode = httpCode
+            )
+        }
+    }
+
+    /** 校验当前选中模型是否已验证具备任务所需能力（绝不猜测未测能力）。 */
+    fun checkCapabilityFit(route: Route): CapabilityFit {
+        val state = when (route.task) {
+            Task.TOOL_SELECTION -> route.profile.caps.tools
+            Task.VISION -> route.profile.caps.vision
+            Task.CHAT, Task.TRANSLATE, Task.SUMMARY -> route.profile.caps.chat
+        }
+        return when (state) {
+            ModelCapabilities.YES -> CapabilityFit.VERIFIED
+            ModelCapabilities.NO -> CapabilityFit.UNSUPPORTED
+            else -> CapabilityFit.UNVERIFIED
+        }
     }
 
     /** 自动聊天模型 + 工具选择模型的统一入口。 */
