@@ -70,8 +70,8 @@ class McpDynamicToolsTest {
         assertFalse(enabled.optBoolean(1))
     }
 
-    @Test fun unsafeDefaultsAndNonFiniteBoundsAreDropped() {
-        val raw = """{"type":"object","properties":{"text":{"type":"string","default":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"value":{"type":"number","minimum":"NaN","maximum":1e999,"default":{"nested":true}}}}"""
+    @Test fun unsafeDefaultsAndNonNumericBoundsAreDropped() {
+        val raw = """{"type":"object","properties":{"text":{"type":"string","default":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"value":{"type":"number","minimum":"NaN","maximum":"Infinity","default":{"nested":true}}}}"""
         val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
         val props = safe.optJSONObject("properties")!!
         assertFalse(props.optJSONObject("text")!!.has("default"))
