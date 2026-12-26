@@ -596,6 +596,19 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         // 窗内空白处点击自己吃掉，不穿透到下面的应用
         isClickable = true
     }
+    // 顶部拉手：上下拖改小窗高度
+    val grip = FrameLayout(this).apply {
+        contentDescription = "上下拖动调整小窗高度"
+        addView(View(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(Color.argb(120, 130, 145, 165))
+            }
+        }, FrameLayout.LayoutParams(dp(46), dp(5), Gravity.CENTER))
+    }
+    attachPanelResize(grip)
+    box.addView(grip, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(24)))
     val header = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -679,22 +692,6 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     }
     panelHistoryColumn = panelHistory
     chatCol.addView(panelHistory)
-    val body = TextView(this).apply {
-        text = "你好，我是 Aperio。\n点按说话，或输入消息。"
-        setTextColor(Color.rgb(52, 70, 92))
-        textSize = 14f
-        setLineSpacing(0f, 1.18f)
-        setPadding(dp(12), dp(9), dp(12), dp(9))
-        val apPrefs = com.xlm.aperiolite.data.Store(this@buildPanel)
-        background = floatingBubbleBg(mine = false, dp = ::dp, fillColorHex = apPrefs.aiBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
-    }
-    bodyView = body
-    chatCol.addView(body, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        gravity = Gravity.START
-        rightMargin = dp(36)
-    })
     val mine = TextView(this).apply {
         setTextColor(Color.rgb(40, 58, 84))
         textSize = 14f
@@ -710,6 +707,22 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         gravity = Gravity.END
         leftMargin = dp(36)
+    })
+    val body = TextView(this).apply {
+        text = "你好，我是 Aperio。\n点按说话，或输入消息。"
+        setTextColor(Color.rgb(52, 70, 92))
+        textSize = 14f
+        setLineSpacing(0f, 1.18f)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        val apPrefs = com.xlm.aperiolite.data.Store(this@buildPanel)
+        background = floatingBubbleBg(mine = false, dp = ::dp, fillColorHex = apPrefs.aiBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
+    }
+    bodyView = body
+    chatCol.addView(body, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        gravity = Gravity.START
+        rightMargin = dp(36)
         topMargin = dp(8)
     })
     val scroll = ScrollView(this).apply {
@@ -1277,7 +1290,8 @@ private fun FloatingDotService.renderFloatingHistory(target: LinearLayout?) {
     history.forEach { msg ->
         val mine = msg.role == "user"
         val bubble = TextView(this).apply {
-            text = msg.text.take(1600)
+            text = (if (mine) msg.text
+                else ToolReplySplit.answer(msg.text)).take(1600)
             setTextColor(if (mine) Color.rgb(40, 58, 84)
                 else Color.rgb(52, 70, 92))
             textSize = 13.5f
@@ -1510,4 +1524,39 @@ internal fun FloatingDotService.setBody(text: String) {
     // 唤醒窗文字一律由 wakeAnswer 显式写入。
     bodyView?.text = text
     if (text.isNotBlank()) scrollChatToBottom(force = true)
+}
+
+/** 小窗高度拖拽：贴底时底边不动，否则同步挪 y；松手记住高度。 */
+private fun FloatingDotService.attachPanelResize(handle: View) {
+    var downY = 0f
+    var startH = 0
+    var startY = 0
+    handle.setOnTouchListener { _, e ->
+        val lp = params ?: return@setOnTouchListener false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downY = e.rawY; startH = lp.height; startY = lp.y
+                handler.removeCallbacks(idleRunnable)
+                true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val bottom = (lp.gravity and Gravity.BOTTOM) == Gravity.BOTTOM
+                val room = if (bottom) screenH - lp.y - dp(40)
+                    else startY + startH - dp(36)
+                val h = (startH - (e.rawY - downY).toInt())
+                    .coerceIn(dp(280), max(dp(280), minOf(room, panelMaxH)))
+                if (!bottom) lp.y = startY + startH - h
+                lp.height = h
+                root?.let { runCatching { wm?.updateViewLayout(it, lp) }
+                    .onFailure { AppLog.swallowed("FloatingDot", it) } }
+                true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                savePanelHeight(lp.height)
+                scheduleIdle()
+                true
+            }
+            else -> false
+        }
+    }
 }
