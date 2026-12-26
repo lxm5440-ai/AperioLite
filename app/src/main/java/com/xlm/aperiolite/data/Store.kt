@@ -1118,10 +1118,10 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putBoolean("dot_use_app_theme", v).apply() }
     var dotTint: String
         get() = str("dot_tint", "sky").takeIf {
-            it in setOf("sky", "violet", "mint", "rose", "amber")
+            it in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white")
         } ?: "sky"
         set(v) { sp.edit().putString("dot_tint",
-            if (v in setOf("sky", "violet", "mint", "rose", "amber"))
+            if (v in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white"))
                 v else "sky").apply() }
     var dotStyle: String
         get() = str("dot_style", "halo").takeIf {
