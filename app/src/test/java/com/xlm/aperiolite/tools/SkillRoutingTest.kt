@@ -19,4 +19,16 @@ class SkillRoutingTest {
         assertEquals(0, skillMatchScore("写作", "文章润色", "文案", ""))
         assertEquals(0, skillMatchScore("写作", "文章润色", "文案", "帮我查电池电量"))
     }
+
+    @Test fun shortEnglishKeywordUsesWordBoundaries() {
+        assertEquals(0, skillMatchScore("UI", "", "UI", "build"))
+        assertEquals(true, skillMatchScore("UI", "", "UI", "UI design") > 0)
+        assertEquals(true, skillMatchScore("API tools", "", "", "use API tools") > 0)
+    }
+
+    @Test fun mixedChineseSkillPhrasesKeepSubstringMatching() {
+        assertEquals(true,
+            skillMatchScore("网页操作", "浏览器自动化", "页面接管",
+                "优化浏览器自动化页面接管") > 0)
+    }
 }
