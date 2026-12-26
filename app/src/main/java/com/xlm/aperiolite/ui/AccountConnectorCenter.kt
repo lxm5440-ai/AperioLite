@@ -683,6 +683,12 @@ fun AccountConnectorCenter(
             )
         }
         var errText by remember { mutableStateOf("") }
+        val sendScope = if (provider == MailConnectorFacade.Provider.GMAIL)
+            "https://www.googleapis.com/auth/gmail.send"
+        else "https://graph.microsoft.com/Mail.Send"
+        var allowSend by remember(provider) {
+            mutableStateOf(existing?.scopes?.contains(sendScope) == true)
+        }
 
         AlertDialog(
             onDismissRequest = {},
@@ -715,27 +721,43 @@ fun AccountConnectorCenter(
                     )
                     Text(
                         if (provider == MailConnectorFacade.Provider.GMAIL)
-                            "请在 Google Cloud Console 创建 OAuth 客户端并启用 Gmail API（默认仅申请 readonly 权限）。"
+                            "默认仅申请 Gmail readonly 权限。"
                         else
-                            "请在 Microsoft Entra 注册应用并授予 Mail.Read 权限（默认仅只读）。",
+                            "默认仅申请 Microsoft Graph Mail.Read 权限。",
                         color = subInkColor,
                         fontSize = 11.sp,
                         lineHeight = 15.sp
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowSend, onCheckedChange = { allowSend = it })
+                        Column(Modifier.weight(1f)) {
+                            Text("允许 AI 发送邮件", color = inkColor, fontSize = 12.sp)
+                            Text("额外申请发送权限；发送仍需逐次确认。", color = subInkColor, fontSize = 10.sp)
+                        }
+                    }
                     if (errText.isNotBlank()) Text(errText, color = dangerColor, fontSize = 11.sp)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val (ok, msg) = MailConnectorFacade.saveConfig(
-                        ctx,
-                        MailConnectorFacade.OAuthConfig(provider, clientId, redirectUri, tenantId)
+                    val nextScopes = provider.defaultScopes +
+                        if (allowSend) listOf(sendScope) else emptyList()
+                    val nextConfig = MailConnectorFacade.OAuthConfig(
+                        provider, clientId, redirectUri, tenantId, nextScopes
                     )
+                    val permissionsChanged = existing != null && (
+                        existing.clientId != nextConfig.clientId ||
+                        existing.redirectUri != nextConfig.redirectUri ||
+                        existing.tenantId != nextConfig.tenantId ||
+                        existing.scopes != nextConfig.scopes
+                    )
+                    val (ok, msg) = MailConnectorFacade.saveConfig(ctx, nextConfig)
                     if (ok) {
+                        if (permissionsChanged) MailConnectorFacade.disconnect(ctx, provider, clearClientConfig = false)
                         editingMailProvider = null
                         refreshTick++
                         onChanged()
-                        onNotice(msg)
+                        onNotice(if (permissionsChanged) "$msg；权限或应用配置已变化，请重新授权" else msg)
                     } else {
                         errText = msg
                     }
