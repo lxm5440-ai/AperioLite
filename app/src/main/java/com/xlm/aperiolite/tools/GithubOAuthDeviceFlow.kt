@@ -29,10 +29,12 @@ internal object GithubOAuthDeviceFlow {
         data class Failed(val message: String) : PollResult
     }
 
+    internal fun isValidClientId(raw: String): Boolean =
+        raw.trim().matches(Regex("[A-Za-z0-9_.-]{1,200}"))
+
     fun requestDeviceCode(clientId: String): Result<DeviceCode> {
         val id = clientId.trim()
-        if (id.isBlank() || id.length > 200 ||
-            !id.matches(Regex("[A-Za-z0-9_]+"))) {
+        if (!isValidClientId(id)) {
             return Result.failure(IllegalArgumentException("GitHub OAuth Client ID 格式不正确"))
         }
         return runCatching {
