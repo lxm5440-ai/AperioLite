@@ -8762,7 +8762,7 @@ class MainActivity : ComponentActivity() {
                         .shadow(12.dp, RoundedCornerShape(28.dp))
                         .clip(RoundedCornerShape(28.dp))
                         .background(ModelGlassBrush)
-                        .border(1.dp, Color.White.copy(alpha = 0.95f),
+                        .border(1.dp, SettingsVisuals.borderColor,
                             RoundedCornerShape(28.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -9271,7 +9271,7 @@ class MainActivity : ComponentActivity() {
             ModelGlassWindow(
                 title = ModelPresets.iconOf(prov) + " " + prov +
                     " · " + list.size + " 个模型",
-                subtitle = "点「切换」激活，参数点「编辑」改，长按卡片删除",
+                subtitle = "",
                 onClose = { modelProviderWindow = null }
             ) {
                 noticeInDialog(s)
@@ -9296,11 +9296,11 @@ class MainActivity : ComponentActivity() {
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
                         contentPadding = PaddingValues(
-                            horizontal = 8.dp, vertical = 4.dp)
+                            horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Text("＋ 添加模型", fontSize = 14.sp,
+                        Text("＋ 添加模型", fontSize = 12.sp,
                             fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
@@ -9310,13 +9310,13 @@ class MainActivity : ComponentActivity() {
                         },
                         enabled = true,
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 36.dp),
                         contentPadding = PaddingValues(
-                            horizontal = 8.dp, vertical = 4.dp)
+                            horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(if (modelTestBusyId.isNotEmpty())
                             "停止测试" else "◎ 测试全部",
-                            color = Accent, fontSize = 14.sp,
+                            color = Accent, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold)
                     }
                 }
@@ -9364,12 +9364,12 @@ class MainActivity : ComponentActivity() {
                     Column(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.78f))
+                            .background(Color.White)
                             .border(1.dp, when {
                                 modelTestBusyId == prof.id -> Accent
                                 isCurrent -> Color(0xFF1E9E57)
                                 prof.testState == "fail" -> Color(0xFFD93A2B)
-                                else -> AccentLight
+                                else -> SettingsVisuals.borderColor
                             }, RoundedCornerShape(18.dp))
                             // 整卡点按切换到这份配置（与卡内「切换」同逻辑）；
                             // 长按整卡删除（进二次确认）；卡内测能力/编辑/
@@ -9402,8 +9402,8 @@ class MainActivity : ComponentActivity() {
                                             "没有可删的模型配置"
                                     else profileToDelete = prof
                                 })
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(prof.model.ifBlank { "未填模型" },
@@ -9412,8 +9412,8 @@ class MainActivity : ComponentActivity() {
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
                             if (isCurrent) {
-                                Text("● 当前激活", color = Color(0xFF1E9E57),
-                                    fontSize = 11.sp,
+                                Text("当前", color = Color(0xFF15803D),
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1, softWrap = false,
                                     modifier = Modifier
@@ -9425,31 +9425,13 @@ class MainActivity : ComponentActivity() {
                                             vertical = 2.dp))
                             }
                         }
-                        Text(prof.name + " · 思考" +
-                            ThinkingLevel.label(prof.thinking),
-                            color = SubInk, fontSize = 12.sp, maxLines = 1)
+                        Text(prof.name + " · " + ThinkingLevel.label(prof.thinking),
+                            color = SubInk, fontSize = 11.sp, maxLines = 1)
                         if (prof.caps.checked) {
                             CapabilityChips(prof.caps.badges(),
                                 prefix = "实测")
-                            Text(if (prof.caps.contextTokens > 0)
-                                "上下文 " + ModelCapabilities
-                                    .contextText(prof.caps.contextTokens)
-                                else "上下文 接口没给，点测能力再读",
-                                color = SubInk, fontSize = 11.sp)
-                            val (profAge, profStale) = capsAgeText(prof.caps)
-                            if (profAge.isNotEmpty()) Text(profAge,
-                                color = if (profStale) Coral else SubInk,
-                                fontSize = 11.sp,
-                                fontWeight = if (profStale) FontWeight.Bold
-                                    else FontWeight.Normal)
-                            modelTestLatencyMs[prof.id]?.let { ms ->
-                                Text("上次测试耗时 " +
-                                    if (ms < 1000) ms.toString() + " 毫秒"
-                                    else String.format(
-                                        java.util.Locale.CHINA,
-                                        "%.1f 秒", ms / 1000.0),
-                                    color = SubInk, fontSize = 11.sp)
-                            }
+                            // 能力用小胶囊呈现；上下文/耗时等次要长说明收起。
+
                         } else {
                             CapabilityChips(ModelToolSupport.guessBadges(
                                 prof.baseUrl, prof.model), prefix = "预计")
@@ -9476,17 +9458,17 @@ class MainActivity : ComponentActivity() {
                                 prof.testState == "fail" -> Color(0xFFD93A2B)
                                 else -> SubInk
                             },
-                            fontSize = 12.sp, maxLines = 2,
+                            fontSize = 11.sp, maxLines = 1,
                             fontWeight = if (prof.testState.isNotEmpty())
                                 FontWeight.Bold else FontWeight.Normal)
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!isCurrent) {
-                                Text("切换", color = Accent, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
+                                Text("切换", color = Accent, fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
@@ -9506,7 +9488,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Text(if (modelTestBusyId == prof.id)
                                 "停止" else "测能力",
-                                color = Accent, fontSize = 14.sp,
+                                color = Accent, fontSize = 12.sp,
                                 maxLines = 1, softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
@@ -9517,7 +9499,7 @@ class MainActivity : ComponentActivity() {
                                         testModelConfig(prof)
                                     else notice = "正在检测另一个模型，先点停止"
                                 }.padding(horizontal = 2.dp, vertical = 6.dp))
-                            Text("编辑", color = Accent, fontSize = 14.sp,
+                            Text("编辑", color = Accent, fontSize = 12.sp,
                                 maxLines = 1, softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
@@ -9536,7 +9518,7 @@ class MainActivity : ComponentActivity() {
                                         showModelEditWindow = true
                                     }
                                 }.padding(horizontal = 2.dp, vertical = 6.dp))
-                            Text("复制", color = Accent, fontSize = 14.sp,
+                            Text("复制", color = Accent, fontSize = 12.sp,
                                 maxLines = 1, softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
@@ -9555,7 +9537,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }.padding(horizontal = 2.dp, vertical = 6.dp))
-                            Text("删除", color = Coral, fontSize = 14.sp,
+                            Text("删除", color = Coral, fontSize = 12.sp,
                                 maxLines = 1, softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,

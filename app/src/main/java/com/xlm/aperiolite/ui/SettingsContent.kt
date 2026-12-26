@@ -324,16 +324,16 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     containerColor = Accent),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 42.dp),
+                                    .heightIn(min = 36.dp),
                                 contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 4.dp)
+                                    horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(if (modelListBusy) "停止拉取"
                                     else if (modelList.isNotEmpty())
                                         "① 选择模型"
                                     else "① 拉取模型列表",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1)
                             }
                             OutlinedButton(
@@ -345,14 +345,14 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 enabled = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
-                                    .heightIn(min = 42.dp),
+                                    .heightIn(min = 36.dp),
                                 contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 4.dp)
+                                    horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(if (modelTestBusyId.isNotEmpty())
                                     "停止检测" else "② 检测能力",
-                                    color = Accent, fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    color = Accent, fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1)
                             }
                         }

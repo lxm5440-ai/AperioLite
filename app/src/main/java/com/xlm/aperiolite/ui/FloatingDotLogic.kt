@@ -237,20 +237,15 @@ object TaskStopLogic {
 // 对话气泡底从 FloatingDotService 拆出（技术点2）：dp 换算以
 // 回调传入，不捕获服务。
 /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
-internal fun floatingBubbleBg(mine: Boolean, dp: (Int) -> Int) = GradientDrawable(
-    GradientDrawable.Orientation.LEFT_RIGHT,
-    if (mine) intArrayOf(Color.argb(235, 190, 226, 255),
-        Color.argb(235, 255, 205, 228))
-    else intArrayOf(Color.argb(242, 255, 255, 255),
-        Color.argb(228, 240, 248, 255))
-).apply {
+internal fun floatingBubbleBg(mine: Boolean, dp: (Int) -> Int) = GradientDrawable().apply {
+    setColor(if (mine) Color.rgb(245, 247, 250) else Color.WHITE)
     val r = dp(18).toFloat()
     val tail = dp(5).toFloat()
     cornerRadii = if (mine)
         floatArrayOf(r, r, r, r, tail, tail, r, r)
     else
         floatArrayOf(r, r, r, r, r, r, tail, tail)
-    setStroke(max(1, dp(1)), Color.argb(170, 255, 255, 255))
+    setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
 }
 
 /**

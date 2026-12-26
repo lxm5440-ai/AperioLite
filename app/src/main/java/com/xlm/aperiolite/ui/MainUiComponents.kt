@@ -64,7 +64,7 @@ private val ThumbShape14 = RoundedCornerShape(14.dp)
 private val DeviceSpaceBrush = Brush.linearGradient(
     listOf(Color(0xFFD6EBFF), AccentLight, Accent))
 private val AppearanceThumbBrush = Brush.linearGradient(
-    listOf(Color(0xFFD6EBFF), Color(0xFFFFE3EC)))
+    listOf(Color(0xFFF1F4F9), Color(0xFFE9EEF5)))
 private val WallpaperWhiteOverlay = Color.White.copy(alpha = 0.16f)
 private val NavBadgeDefault = Triple("⚙", Color(0xFFF1F5F9), Color(0xFF475569))
 private val NavBadgeStyles: Map<String, Triple<String, Color, Color>> = mapOf(

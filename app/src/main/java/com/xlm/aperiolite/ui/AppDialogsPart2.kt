@@ -907,12 +907,8 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                 Surface(shape = RoundedCornerShape(18.dp),
                     color = Color.Transparent,
                     modifier = Modifier.widthIn(max = 264.dp)
-                        .background(
-                            Brush.linearGradient(listOf(
-                                Color(0xE6EAF4FF), Color(0xD9FDEFF4),
-                                Color(0xE6E6F7F1))),
-                            RoundedCornerShape(18.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.75f),
+                        .background(Color.White, RoundedCornerShape(18.dp))
+                        .border(1.dp, SettingsVisuals.borderColor,
                             RoundedCornerShape(18.dp))) {
                     Column(Modifier.padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {

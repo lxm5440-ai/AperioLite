@@ -195,15 +195,11 @@ internal val UserAvatarBrush = Brush.linearGradient(
     listOf(Color(0xFFFFC9D6), PinkNode))
 internal val AssistantAvatarBrush = Brush.linearGradient(
     listOf(AccentLight, Accent))
-internal val TopGlassBrush = Brush.horizontalGradient(listOf(
-    AccentLight.copy(alpha = 0.70f), Color.White.copy(alpha = 0.55f),
-    Color(0xFFFFD9E2).copy(alpha = 0.55f), Accent.copy(alpha = 0.70f)))
-// 模型页流光玻璃窗口底：蓝→白→粉流光，够不透明保证字看得清
-internal val ModelGlassBrush = Brush.linearGradient(listOf(
-    Color(0xFFD6EBFF).copy(alpha = 0.96f),
-    Color.White.copy(alpha = 0.94f),
-    Color(0xFFFFE3EC).copy(alpha = 0.94f),
-    Color(0xFFEAF3FF).copy(alpha = 0.96f)))
+internal val TopGlassBrush = Brush.verticalGradient(listOf(
+    Color.White, Color.White))
+// 模型配置与弹窗统一纯白底；用细边框和浅灰分隔建立层级。
+internal val ModelGlassBrush = Brush.verticalGradient(listOf(
+    Color.White, Color.White))
 
 /** 从应用目录读外观图片，采样解码防大图占内存；坏图返回 null 走默认。 */
 internal fun decodeAppearanceBitmap(file: java.io.File): android.graphics.Bitmap? =

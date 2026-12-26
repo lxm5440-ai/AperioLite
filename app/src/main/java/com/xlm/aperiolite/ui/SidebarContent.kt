@@ -184,8 +184,7 @@ internal fun MainActivity.sidebarContent(s: MainActivity.AppState) {
                 Box(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Brush.horizontalGradient(
-                            listOf(Color(0xFF3B82F6), Accent)))
+                        .background(Accent)
                         .clickable {
                             if (busy || pending != null) {
                                 notice = "正忙着，办完再开新窗口"

@@ -141,8 +141,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
                                 Modifier.weight(1f).clip(SettingsVisuals.controlShape)
-                                    .background(Brush.horizontalGradient(
-                                        listOf(AccentLight, Accent)))
+                                    .background(Accent)
                                     .clickable { newChatPage() }
                                     .padding(vertical = 14.dp),
                                 contentAlignment = Alignment.Center

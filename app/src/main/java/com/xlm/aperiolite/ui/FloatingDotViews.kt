@@ -141,16 +141,10 @@ internal fun buildCallSheet(ctx: Context, dp: (Int) -> Int,
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(10), dp(6), dp(8), dp(6))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(
-                Color.argb(242, 248, 252, 255),
-                Color.argb(232, 214, 236, 255),
-                Color.argb(238, 255, 220, 235)
-            )
-        ).apply {
-            cornerRadius = dp(29).toFloat()
-            setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(Color.WHITE)
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         elevation = dp(10).toFloat()
         visibility = View.GONE
@@ -238,7 +232,7 @@ internal fun smallButton(ctx: Context, dp: (Int) -> Int, text: String, onClick: 
         background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
             setColor(Color.argb(150, 255, 255, 255))
-            setStroke(max(1, dp(1)), Color.argb(130, 255, 255, 255))
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         setOnClickListener { onClick() }
     }
@@ -247,20 +241,16 @@ internal fun actionButton(ctx: Context, dp: (Int) -> Int, text: String, onClick:
     TextView(ctx).apply {
         this.text = text
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        textSize = 13f
-        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.rgb(55, 65, 81))
+        textSize = 12f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        minHeight = dp(38)
-        setPadding(dp(6), dp(8), dp(6), dp(8))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(Color.argb(235, 91, 168, 230),
-                Color.argb(235, 190, 170, 245),
-                Color.argb(235, 255, 170, 205))
-        ).apply {
-            cornerRadius = dp(12).toFloat()
-            setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
+        minHeight = dp(34)
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(11).toFloat()
+            setColor(Color.rgb(248, 250, 252))
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         setOnClickListener { onClick() }
     }
@@ -595,16 +585,10 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(10), dp(14), dp(12))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                Color.argb(238, 248, 252, 255),
-                Color.argb(224, 205, 232, 255),
-                Color.argb(232, 255, 214, 233)
-            )
-        ).apply {
-            cornerRadius = dp(28).toFloat()
-            setStroke(max(1, dp(1)), Color.argb(190, 255, 255, 255))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(Color.WHITE)
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         elevation = dp(10).toFloat()
         visibility = View.GONE
@@ -652,8 +636,8 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         setPadding(dp(10), dp(8), dp(10), dp(8))
         background = GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
-            setColor(Color.argb(185, 255, 255, 255))
-            setStroke(max(1, dp(1)), Color.argb(120, 160, 195, 225))
+            setColor(Color.rgb(248, 250, 252))
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         setOnClickListener { showEdge(animated = true) }
     }, LinearLayout.LayoutParams(
@@ -669,8 +653,8 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         setPadding(dp(8), dp(6), dp(8), dp(6))
         background = GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
-            setColor(Color.argb(155, 255, 255, 255))
-            setStroke(max(1, dp(1)), Color.argb(100, 170, 185, 205))
+            setColor(Color.rgb(248, 250, 252))
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         contentDescription = "关闭悬浮助手"
         setOnClickListener {
@@ -760,7 +744,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         background = GradientDrawable().apply {
             cornerRadius = dp(22).toFloat()
             setColor(Color.argb(190, 255, 255, 255))
-            setStroke(max(1, dp(1)), Color.argb(150, 145, 199, 242))
+            setStroke(max(1, dp(1)), Color.rgb(226, 232, 240))
         }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -931,16 +915,10 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14), dp(6), dp(14), dp(12))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                Color.argb(244, 248, 250, 252),
-                Color.argb(236, 224, 238, 252),
-                Color.argb(240, 255, 228, 240)
-            )
-        ).apply {
-            cornerRadius = dp(32).toFloat()
-            setStroke(max(1, dp(1)), Color.argb(200, 255, 255, 255))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(26).toFloat()
+            setColor(Color.WHITE)
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
         elevation = dp(12).toFloat()
         visibility = View.GONE
@@ -997,10 +975,10 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         setLineSpacing(0f, 1.18f)
         setPadding(dp(16), dp(11), dp(16), dp(11))
         maxWidth = max(dp(160), wakeW - dp(120))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(Color.rgb(86, 156, 245), Color.rgb(64, 132, 240))
-        ).apply { cornerRadius = dp(22).toFloat() }
+        background = GradientDrawable().apply {
+            cornerRadius = dp(22).toFloat()
+            setColor(Color.rgb(245, 247, 250))
+        }
     }
     wakeUserBubble = mine
     userRow.addView(mine, LinearLayout.LayoutParams(
@@ -1108,16 +1086,10 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(8), dp(6), dp(8), dp(6))
-        background = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(
-                Color.argb(235, 255, 255, 255),
-                Color.argb(225, 214, 236, 255),
-                Color.argb(232, 255, 214, 233)
-            )
-        ).apply {
-            cornerRadius = dp(28).toFloat()
-            setStroke(max(1, dp(1)), Color.argb(180, 255, 255, 255))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(Color.WHITE)
+            setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
         }
     }
     capsule.addView(GlassOrbView(this).apply {
@@ -1250,12 +1222,10 @@ private fun FloatingDotService.renderFloatingHistory(target: LinearLayout?) {
             setLineSpacing(0f, 1.16f)
             setPadding(dp(11), dp(8), dp(11), dp(8))
             maxWidth = (screenW * 0.78f).toInt()
-            background = if (mine) GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(220, 237, 255),
-                    Color.rgb(205, 229, 255))
-            ).apply { cornerRadius = dp(17).toFloat() }
-            else GradientDrawable().apply {
+            background = if (mine) GradientDrawable().apply {
+                cornerRadius = dp(17).toFloat()
+                setColor(Color.rgb(245, 247, 250))
+            } else GradientDrawable().apply {
                 cornerRadius = dp(17).toFloat()
                 setColor(Color.argb(205, 255, 255, 255))
                 setStroke(max(1, dp(1)),
