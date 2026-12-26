@@ -40,7 +40,17 @@ class Part2MemoryFileStore(
         val report = memory.importJson(raw)
         if (!report.compatible) {
             val backup = File(storageDir, "$fileName.corrupt")
-            runCatching { file.copyTo(backup, overwrite = true) }
+            val backupResult = runCatching {
+                file.copyTo(backup, overwrite = true)
+            }
+            if (backupResult.isFailure) {
+                val detail = backupResult.exceptionOrNull()?.message ?: "未知原因"
+                val warning = listOf(
+                    report.warning.takeIf { it.isNotBlank() },
+                    "损坏备份创建失败：$detail"
+                ).filterNotNull().joinToString("；")
+                return report.copy(warning = warning)
+            }
         }
         return report
     }

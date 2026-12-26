@@ -124,6 +124,11 @@ import java.util.concurrent.TimeUnit
 
 // 设置页按分区拆小函数（ColumnScope），模型区再按卡拆；
 // settingsMid(this, s) 仍在原位置调用（应用接入之后、日志之前；this 为 ColumnScope）。
+
+// 将预设颜色解析集中到表达式函数，解析失败时使用调用方提供的主题回退色。
+private fun parseOrbPresetColor(hex: String, fallback: Color): Color =
+    runCatching { Color(android.graphics.Color.parseColor(hex)) }
+        .getOrDefault(fallback)
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
@@ -1084,8 +1089,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             ) {
                                 OrbAppearancePresets.ALL.forEach { preset ->
                                     val swatchColor = remember(preset.tintHex) {
-                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }
-                                            .getOrDefault(Accent)
+                                        parseOrbPresetColor(preset.tintHex, Accent)
                                     }
                                     val active = !dotUseAppTheme && dotTint == "custom" &&
                                         dotCustomColor.equals(preset.tintHex, ignoreCase = true)
