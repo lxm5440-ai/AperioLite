@@ -1001,6 +1001,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotCustomColor by remember {
                             mutableStateOf(store.dotCustomColor)
                         }
+                        var dotAccentColor by remember {
+                            mutableStateOf(store.dotAccentColor)
+                        }
                         var dotSize by remember {
                             mutableFloatStateOf(store.dotSize.toFloat())
                         }
@@ -1115,6 +1118,29 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     }
                                 }) { Text("应用", color = Ink) }
                             }
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("渐变 / 高光颜色", color = SubInk, fontSize = 12.sp)
+                                    BasicTextField(value = dotAccentColor,
+                                        onValueChange = { dotAccentColor = it.take(7) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                                        cursorBrush = SolidColor(Accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp))
+                                }
+                                OutlinedButton(onClick = {
+                                    if (dotAccentColor.matches(Regex("#[0-9A-Fa-f]{6}"))) {
+                                        store.dotAccentColor = dotAccentColor
+                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                        notice = "已应用光点渐变高光颜色"
+                                    } else {
+                                        notice = "高光颜色格式应为 #RRGGBB"
+                                    }
+                                }) { Text("应用", color = Ink) }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("大小", color = Ink, fontSize = 14.sp,
                                     modifier = Modifier.width(42.dp))
@@ -1178,6 +1204,8 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 dotGlow = 0.72f
                                 dotMotion = 1f
                                 dotCoreScale = 1f
+                                dotAccentColor = "#B8E6FF"
+                                store.dotAccentColor = "#B8E6FF"
                                 store.dotGlow = 0.72f
                                 store.dotMotion = 1f
                                 store.dotCoreScale = 1f
