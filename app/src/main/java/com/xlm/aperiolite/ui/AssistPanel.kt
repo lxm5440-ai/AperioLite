@@ -948,7 +948,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     GateDecision.NEED_CONFIRM ->
                     "这件要你确认（付款终点或看过外部内容后" +
                         "发送/删除），面板里不直接办，未执行。" +
-                        "回 AP 里说一遍就能确认执行。"
+                        "此面板不会保存这次待确认操作或剩余步骤。请回 AP 主聊天重新发起操作并再次确认；原队列不会自动续跑。"
                 else -> {
                     val r = ToolPipeline.runSingle(
                         appCtx, tool, question, Stop.token())
@@ -1194,7 +1194,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                                 (if (rest.isNotEmpty())
                                     "，后面还有 " + rest.size +
                                         " 件也未执行" else "") +
-                                "。回 AP 里说一遍就能确认执行。"
+                                "。此面板不会保存这次待确认操作或剩余步骤。请回 AP 主聊天重新发起操作并再次确认；原队列不会自动续跑。"
                         })
                     if (outcome.paused)
                         return AssistLoopOutcome(
