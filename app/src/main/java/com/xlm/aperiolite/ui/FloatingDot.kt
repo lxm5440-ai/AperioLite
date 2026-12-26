@@ -713,8 +713,11 @@ class FloatingDotService : Service() {
                                     panelImeOriginY = null
                                 }
                             } else if (wakeKeepPanelGeometry) {
-                                val w = lp?.width ?: panelW
-                                val h = lp?.height ?: panelH
+                                // Android/IME may have temporarily resized the overlay while
+                                // the editor was focused. Restore the panel's canonical size;
+                                // never treat the keyboard-shrunk LayoutParams as its new size.
+                                val w = panelW
+                                val h = panelH
                                 val originY = clampY(wakePanelOriginY, h)
                                 val y = if (imeBottomInset > 0)
                                     FloatingImeLayoutLogic.fitAboveIme(
@@ -925,11 +928,12 @@ class FloatingDotService : Service() {
         val h = wakeH()
         root?.visibility = View.VISIBLE
         if (wakeKeepPanelGeometry) {
-            // 复用当前 WindowManager 窗口：保持发送前的小窗宽高和横向位置，
-            // 键盘出现只上移，不重建窗口、不切到底部胶囊的尺寸/位置。
+            // 复用当前 WindowManager 窗口：保持发送前的小窗位置与标准尺寸。
+            // 关键：键盘显示期间系统可能缩小 LayoutParams.height；
+            // 不能把这个临时高度带进聊天态，否则只剩底部输入栏可见。
             val lp = params
-            val w = lp?.width ?: panelW
-            val currentH = lp?.height ?: panelH
+            val w = panelW
+            val currentH = panelH
             val originY = clampY(wakePanelOriginY, currentH)
             val y = if (imeBottomInset > 0)
                 clampY(min(originY, screenH - imeBottomInset - currentH - dp(12)), currentH)
