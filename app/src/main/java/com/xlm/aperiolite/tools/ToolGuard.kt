@@ -230,8 +230,16 @@ object ExternalTaint {
     private val intentScopes = HashMap<String, MutableSet<String>>()
     /** 本任务亲手确认/取消过的范围记录（同类+参数范围是其子集才覆盖）。 */
     private data class ScopeRecord(
-        val kind: String, val toolName: String,
+        val kind: String, val approvalKey: String,
         val scope: Set<String>, val exactArg: String)
+
+    /**
+     * 邮件/消息发送确认必须绑定具体发送连接器，Gmail 确认
+     * 不能放行 Outlook；删除类则允许同一已确认删除范围在
+     * 不同执行后端间续跑（例如 delete_files 转 terminal rm）。
+     */
+    private fun approvalKey(nameEn: String, kind: String): String =
+        if (kind == "delete") "delete" else nameEn.lowercase()
     private val approved = ArrayList<ScopeRecord>()
     private val declined = ArrayList<ScopeRecord>()
 
@@ -709,9 +717,10 @@ object ExternalTaint {
                     now: Long = System.currentTimeMillis()) {
         val kind = actionKind(nameEn, arg) ?: return
         synchronized(lock) {
-            val rec = ScopeRecord(kind, nameEn.lowercase(),
+            val rec = ScopeRecord(kind, approvalKey(nameEn, kind),
                 scopeTokens(arg), normalizeArg(arg))
             approved.removeAll { it.kind == kind &&
+                it.approvalKey == rec.approvalKey &&
                 it.exactArg == rec.exactArg }
             approved += rec
             if (approved.size > 16) approved.removeAt(0)
@@ -731,7 +740,8 @@ object ExternalTaint {
             // 同类都覆盖；给了范围只覆盖其子集——确认删
             // apk 后参数删 apk+照片是超范围，照样弹（不因
             // apk 交集直达）；参数范围不明不靠记忆放行
-            rec.kind == kind && rec.toolName == nameEn.lowercase() &&
+            rec.kind == kind &&
+                rec.approvalKey == approvalKey(nameEn, kind) &&
                 (rec.exactArg == exact ||
                     tokensCover(rec.scope, arg,
                         argEmptyCovered = false))
@@ -754,9 +764,10 @@ object ExternalTaint {
                     now: Long = System.currentTimeMillis()) {
         val kind = actionKind(nameEn, arg) ?: return
         synchronized(lock) {
-            val rec = ScopeRecord(kind, scopeTokens(arg),
-                normalizeArg(arg))
+            val rec = ScopeRecord(kind, approvalKey(nameEn, kind),
+                scopeTokens(arg), normalizeArg(arg))
             declined.removeAll { it.kind == kind &&
+                it.approvalKey == rec.approvalKey &&
                 it.exactArg == rec.exactArg }
             declined += rec
             if (declined.size > 16) declined.removeAt(0)

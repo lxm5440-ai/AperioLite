@@ -35,6 +35,11 @@ class ExternalConfirmPopup20261224Test {
         // Gmail 的批准不能放行 Outlook。
         assertTrue(ExternalTaint.needsConfirm(
             "outlook_send_message", args, "", tainted = true, now = t0 + 1000))
+        ExternalTaint.approveTool("outlook_send_message", args, t0 + 2000)
+        assertFalse(ExternalTaint.needsConfirm(
+            "outlook_send_message", args, "", tainted = true, now = t0 + 3000))
+        assertFalse(ExternalTaint.needsConfirm(
+            "gmail_send_message", args, "", tainted = true, now = t0 + 3000))
     }
 
     @Test fun ownDeleteInstructionNeverPops() {
