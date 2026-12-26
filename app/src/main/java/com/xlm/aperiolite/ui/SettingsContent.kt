@@ -1109,7 +1109,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             ) {
                                 OrbAppearancePresets.ALL.forEach { preset ->
                                     val swatchColor = remember(preset.tintHex) {
-                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }
+                                        runCatching { Color(android.graphics.Color.parseColor(preset.tintHex)) }.onFailure { AppLog.swallowed("主题色解析", it) }
                                             .getOrDefault(Accent)
                                     }
                                     val active = !dotUseAppTheme && dotTint == "custom" &&
