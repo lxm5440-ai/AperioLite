@@ -684,7 +684,8 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         textSize = 14f
         setLineSpacing(0f, 1.18f)
         setPadding(dp(12), dp(9), dp(12), dp(9))
-        background = floatingBubbleBg(mine = false, dp = ::dp)
+        val apPrefs = com.xlm.aperiolite.data.Store(this@buildPanel)
+        background = floatingBubbleBg(mine = false, dp = ::dp, fillColorHex = apPrefs.aiBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
     }
     bodyView = body
     chatCol.addView(body, LinearLayout.LayoutParams(
@@ -698,7 +699,8 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         textSize = 14f
         setLineSpacing(0f, 1.18f)
         setPadding(dp(12), dp(9), dp(12), dp(9))
-        background = floatingBubbleBg(mine = true, dp = ::dp)
+        val apPrefs = com.xlm.aperiolite.data.Store(this@buildPanel)
+        background = floatingBubbleBg(mine = true, dp = ::dp, fillColorHex = apPrefs.userBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
         visibility = View.GONE
     }
     userBubble = mine
@@ -1016,7 +1018,8 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         setLineSpacing(0f, 1.18f)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         maxWidth = max(dp(160), wakeW - dp(120))
-        background = floatingBubbleBg(mine = true, dp = ::dp)
+        val apPrefs = com.xlm.aperiolite.data.Store(this@buildWakeSheet)
+        background = floatingBubbleBg(mine = true, dp = ::dp, fillColorHex = apPrefs.userBubbleColor, opacity = apPrefs.bubbleOpacity, style = apPrefs.bubbleStyle)
     }
     wakeUserBubble = mine
     userRow.addView(mine, LinearLayout.LayoutParams(

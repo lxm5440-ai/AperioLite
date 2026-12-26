@@ -258,15 +258,42 @@ object TaskStopLogic {
 // 对话气泡底从 FloatingDotService 拆出（技术点2）：dp 换算以
 // 回调传入，不捕获服务。
 /** 对话气泡底：左白右蓝粉，一角小圆角当气泡尾。 */
-internal fun floatingBubbleBg(mine: Boolean, dp: (Int) -> Int) = GradientDrawable().apply {
-    setColor(if (mine) Color.rgb(245, 247, 250) else Color.WHITE)
-    val r = dp(18).toFloat()
-    val tail = dp(5).toFloat()
+internal fun floatingBubbleBg(
+    mine: Boolean,
+    dp: (Int) -> Int,
+    fillColorHex: String? = null,
+    opacity: Float = 1f,
+    style: String = "rounded"
+) = GradientDrawable().apply {
+    val defaultFill = if (mine) Color.rgb(245, 247, 250) else Color.WHITE
+    val base = if (!fillColorHex.isNullOrBlank()) {
+        runCatching { Color.parseColor(fillColorHex) }.getOrDefault(defaultFill)
+    } else defaultFill
+    val effectiveAlpha = when (style) {
+        "minimal" -> (opacity * 0.42f).coerceIn(0.18f, 0.55f)
+        "glass" -> (opacity * 0.72f).coerceIn(0.35f, 0.85f)
+        "outline" -> (opacity * 0.62f).coerceIn(0.30f, 0.78f)
+        else -> opacity.coerceIn(0.38f, 1f)
+    }
+    setColor(Color.argb(
+        (effectiveAlpha * 255).toInt().coerceIn(0, 255),
+        Color.red(base), Color.green(base), Color.blue(base)
+    ))
+    val r = dp(when (style) {
+        "capsule" -> 24
+        "minimal" -> 12
+        "glass" -> 20
+        else -> 18
+    }).toFloat()
+    val tail = dp(if (style == "capsule") 8 else 5).toFloat()
     cornerRadii = if (mine)
         floatArrayOf(r, r, r, r, tail, tail, r, r)
     else
         floatArrayOf(r, r, r, r, r, r, tail, tail)
-    setStroke(max(1, dp(1)), Color.rgb(230, 236, 244))
+    if (style != "minimal") {
+        val strokeAlpha = if (style == "outline") 200 else (effectiveAlpha * 220).toInt().coerceIn(60, 235)
+        setStroke(max(1, dp(1)), Color.argb(strokeAlpha, 224, 232, 242))
+    }
 }
 
 /**

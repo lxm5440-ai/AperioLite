@@ -10319,7 +10319,11 @@ class MainActivity : ComponentActivity() {
                           )
                       }
               ) {
-                val currentPageTarget = if (showSettings) "settings" else "chat"
+                val currentPageTarget = when {
+                    showSidebar -> "sidebar"
+                    showSettings -> "settings"
+                    else -> "chat"
+                }
                 val currentWallpaper = wallpaperFor(currentPageTarget)
                 val activeBlur = if (store.wallpaperMode == "separate")
                     store.wallpaperBlurFor(currentPageTarget) else wallpaperBlur
@@ -10332,6 +10336,9 @@ class MainActivity : ComponentActivity() {
                 // 主界面 Column 内容拆三段小 lambda，顺序不变；
                 // 定义在 BoxWithConstraints 内，才能捕获 isTablet/compactHeight。
                 // 主界面：顶部栏与聊天/工作胶囊
+                val chromeAlpha = remember(appearanceTick) {
+                    (0.28f + store.bubbleOpacity * 0.72f).coerceIn(0.28f, 1f)
+                }
                 val mainTopBar: @Composable ColumnScope.() -> Unit = {
                     Spacer(Modifier.height(if (compactHeight) 2.dp else 4.dp))
                     // 顶部一行：左 ☰ 侧边栏（设置唯一入口在侧边栏），中间玻璃胶囊管模型，
@@ -10339,7 +10346,7 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
+                                .background(Color.White.copy(alpha = chromeAlpha))
                                 .border(1.dp, SettingsVisuals.borderColor, RoundedCornerShape(12.dp))
                                 .semantics { contentDescription = "打开侧边栏" }
                                 .clickable { showSidebar = true }
@@ -10355,8 +10362,8 @@ class MainActivity : ComponentActivity() {
                             Modifier.weight(1f)
                                 .widthIn(max = 204.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White)
-                                .border(1.dp, SettingsVisuals.borderColor,
+                                .background(Color.White.copy(alpha = chromeAlpha))
+                                .border(1.dp, SettingsVisuals.borderColor.copy(alpha = chromeAlpha),
                                     RoundedCornerShape(999.dp))
                                 .semantics { contentDescription = "模型与思考程度" }
                                 .clickable { showTopMenu = true }
