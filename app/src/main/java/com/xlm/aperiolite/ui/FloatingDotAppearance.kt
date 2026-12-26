@@ -59,8 +59,14 @@ internal fun FloatingDotService.loadDotAppearance() {
         "white" -> Color.rgb(235, 242, 255)
         else -> Color.rgb(64, 160, 255)
     }
+    val accentColor = runCatching {
+        Color.parseColor(prefs.dotAccentColor)
+    }.getOrDefault(Color.rgb(184, 230, 255))
     orb?.apply {
-        tintColor = dotTintColor; opacity = dotOpacity; style = dotStyle
+        tintColor = dotTintColor
+        this.accentColor = accentColor
+        opacity = dotOpacity
+        style = dotStyle
         glowStrength = prefs.dotGlow
         motionSpeed = prefs.dotMotion
         coreScale = prefs.dotCoreScale
