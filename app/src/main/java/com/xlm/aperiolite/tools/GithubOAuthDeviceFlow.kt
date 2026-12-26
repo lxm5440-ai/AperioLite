@@ -61,7 +61,10 @@ internal object GithubOAuthDeviceFlow {
         }
     }
 
-    fun poll(clientId: String, deviceCode: String): PollResult {
+    fun poll(
+        clientId: String, deviceCode: String,
+        currentIntervalSeconds: Int = 5
+    ): PollResult {
         val id = clientId.trim()
         if (id.isBlank() || deviceCode.isBlank() ||
             deviceCode.length > 1024) return PollResult.Failed("设备授权参数无效")
@@ -71,14 +74,16 @@ internal object GithubOAuthDeviceFlow {
                 .add("device_code", deviceCode)
                 .add("grant_type", GRANT)
                 .build())
-            parsePollResponse(raw)
+            parsePollResponse(raw, currentIntervalSeconds)
         } catch (e: Exception) {
             PollResult.Failed("GitHub 授权轮询失败：" +
                 com.xlm.aperiolite.core.ErrorText.of(e, "网络异常").take(180))
         }
     }
 
-    internal fun parsePollResponse(raw: String): PollResult {
+    internal fun parsePollResponse(
+        raw: String, currentIntervalSeconds: Int = 5
+    ): PollResult {
         val json = runCatching { JSONObject(raw) }.getOrNull()
             ?: return PollResult.Failed("GitHub 授权响应格式无效")
         val token = json.optString("access_token")
@@ -87,7 +92,7 @@ internal object GithubOAuthDeviceFlow {
         return when (json.optString("error")) {
             "authorization_pending" -> PollResult.Pending
             "slow_down" -> PollResult.SlowDown(
-                (json.optInt("interval", 5) + 5).coerceIn(1, 60))
+                (currentIntervalSeconds.coerceAtLeast(1) + 5).coerceAtMost(60))
             "expired_token" -> PollResult.Expired
             "access_denied" -> PollResult.Denied
             "incorrect_device_code" -> PollResult.Failed("设备授权码无效")
