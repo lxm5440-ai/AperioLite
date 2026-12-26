@@ -1230,21 +1230,33 @@ class FloatingDotService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
-                    if (abs(dx) + abs(dy) > dp(5)) { // 阈值小一点，光点早点跟手
+                    if (abs(dx) + abs(dy) > dp(2)) { // 低阈值即时跟手
                         if (!moved) {
                             moved = true
                             handler.removeCallbacks(longPress)
                             showCancelZone()
                         }
-                        val bottomAnchored = (lp.gravity and Gravity.BOTTOM) != 0
+                        val bottomAnchored = (fromPanel || mode == Mode.PANEL) &&
+                            (lp.gravity and Gravity.BOTTOM) != 0
                         if (!fromPanel && mode == Mode.EDGE) {
                             mode = Mode.DOT
+                            lp.gravity = Gravity.TOP or Gravity.START
                             lp.width = dotW; lp.height = dotH
                             lp.x = (e.rawX - dotW / 2).toInt()
                             lp.y = (e.rawY - dotH / 2).toInt()
+                            startX = lp.x; startY = lp.y
+                            downRawX = e.rawX; downRawY = e.rawY
                             applyModeVisuals()
-                            lp.x = lp.x.coerceIn(-lp.width / 2, screenW - lp.width / 2)
-                            lp.y = lp.y.coerceIn(0, screenH - dp(30))
+                            lp.x = lp.x.coerceIn(0, max(0, screenW - lp.width))
+                            lp.y = lp.y.coerceIn(0, max(0, screenH - dp(30)))
+                        } else if (!fromPanel && mode == Mode.DOT &&
+                            (lp.gravity and Gravity.BOTTOM) != 0) {
+                            // 防止从底部弹窗切回光点后残留 Gravity.BOTTOM 导致上下颠倒与横向锁死
+                            lp.gravity = Gravity.TOP or Gravity.START
+                            lp.x = (e.rawX - dotW / 2).toInt().coerceIn(0, max(0, screenW - dotW))
+                            lp.y = (e.rawY - dotH / 2).toInt().coerceIn(0, max(0, screenH - dp(30)))
+                            startX = lp.x; startY = lp.y
+                            downRawX = e.rawX; downRawY = e.rawY
                         } else if (bottomAnchored) {
                             val maxX = max(0, (screenW - lp.width) / 2)
                             lp.x = (startX + dx.toInt()).coerceIn(-maxX, maxX)
@@ -1298,7 +1310,7 @@ class FloatingDotService : Service() {
                             else -> showEdge(animated = true)
                         }
                     } else if (moved) {
-                        val bottomAnchored = (lp.gravity and Gravity.BOTTOM) != 0
+                        val bottomAnchored = (fromPanel || mode == Mode.PANEL) && (lp.gravity and Gravity.BOTTOM) != 0
                         if (bottomAnchored && (fromPanel || mode == Mode.PANEL)) {
                             scheduleIdle()
                         } else {
