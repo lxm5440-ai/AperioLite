@@ -343,8 +343,6 @@ object ModelRoles {
      */
     fun pickFastChat(candidates: List<RoleCandidate>,
                      currentId: String): RoleCandidate? {
-        // 尊重用户所选模型：禁止按模型名猜速度、在后台偷偷降级成 glm-4-flash 等弱模型。
-        return null
         val usable = candidates.filter {
             it.isChatCandidate && it.model.isNotBlank() &&
                 it.hasKey && HostGuard.isHttpsUrl(it.baseUrl) &&
