@@ -145,7 +145,7 @@ private class McpDynamicTool(
         if (Stop.shouldAbort()) return ToolOutcome.Cancelled("已停止，MCP工具未执行")
         val issues = call.args.validate(typedArgSpecs())
         if (issues.isNotEmpty()) return ToolOutcome.Refused(
-            "MCP工具参数不符合要求：" + issues.take(4).joinToString("；") { it.message }
+            "MCP工具参数不符合要求：" + issues.take(4).joinToString("；") { (it.field + ": " + it.expected) }
         )
         return try {
             val result = McpManager.call(
