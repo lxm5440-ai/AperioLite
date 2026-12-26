@@ -1136,6 +1136,17 @@ class Store(ctx: Context) {
         get() = StoreLitePrefs.safeFloat(sp, "dot_opacity", 0.94f, 0.55f, 1f)
         set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_opacity", v, 0.94f, 0.55f, 1f) }
 
+    /** Advanced floating orb appearance controls. */
+    var dotGlow: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_glow", 0.72f, 0f, 1f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_glow", v, 0.72f, 0f, 1f) }
+    var dotMotion: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_motion", 1f, 0f, 2f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_motion", v, 1f, 0f, 2f) }
+    var dotCoreScale: Float
+        get() = StoreLitePrefs.safeFloat(sp, "dot_core_scale", 1f, 0.65f, 1.35f)
+        set(v) { StoreLitePrefs.putSafeFloat(sp, "dot_core_scale", v, 1f, 0.65f, 1.35f) }
+
     // ---- 外观自定义：壁纸式背景 + 头像，图片复制到应用目录，不依赖相册权限 ----
     /** unified 一张图统一用；separate 对话/侧边栏/设置分别用。 */
     var wallpaperMode: String
