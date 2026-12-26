@@ -5189,10 +5189,10 @@ class MainActivity : ComponentActivity() {
                             busy = false; activeWorkId = null
                             if ((autoRead || fromVoice) &&
                                 !Stop.stopped) {
-                                // 汇总路径朗读真结果，不念未核实解读；
-                                // 没返回内容把提示念出来，不静默
+                                // 汇总路径只念模型回答；模型没返回时念
+                                // 工具结果，没返回内容把提示念出来，不静默
                                 if (fallbackText.isNotEmpty())
-                                    speaker.feed(fallbackText)
+                                    speaker.feed(ToolReplySplit.answer(shown))
                                 else if (reply.isBlank())
                                     speaker.feed(shown)
                                 speaker.flush()
@@ -10790,8 +10790,10 @@ class MainActivity : ComponentActivity() {
                                 maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
                                     val text = selectedMsgs.sorted()
-                                        .mapNotNull { msgs.getOrNull(it)?.text }
-                                        .joinToString("\n\n")
+                                        .mapNotNull { msgs.getOrNull(it) }
+                                        .joinToString("\n\n") {
+                                            if (it.role == "assistant") ToolReplySplit.answer(it.text)
+                                            else it.text }
                                     notice = if (copyClip(text))
                                         "已复制所选（含敏感内容，已标记敏感；" +
                                             "用完记得清剪贴板）"
@@ -11979,9 +11981,13 @@ class MainActivity : ComponentActivity() {
                         // 回复富文本真渲染；长按正文直接选字
                         // 复制任意文段（选择性复制），长按气泡
                         // 空白/头像仍开消息菜单
+                        val parts = remember(shownText) {
+                            ToolReplySplit.split(shownText) }
+                        var showRaw by remember { mutableStateOf(false) }
                         key(bubbleSelTick) {
                         SelectionContainer {
-                            MarkdownText(shownText.ifEmpty { "…" },
+                            MarkdownText(
+                                (parts?.body ?: shownText).ifEmpty { "…" },
                                 fontScale = fontScale,
                                 streaming = live,
                                 colors = MarkdownColors(
@@ -11992,6 +11998,29 @@ class MainActivity : ComponentActivity() {
                                 onOpenLink = onOpenLink,
                                 onCopyCode = onCopyCode)
                         }
+                        }
+                        if (parts != null) {
+                            Text(if (showRaw) "收起原始结果 ▴"
+                                else "查看原始结果 ▾",
+                                color = if (useLightTextPref) Color(0xFF93C5FD)
+                                    else Color(0xFF2E7FC2),
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .clickable { showRaw = !showRaw }
+                                    .padding(vertical = 8.dp))
+                            if (showRaw) {
+                                SelectionContainer {
+                                    MarkdownText(parts.raw,
+                                        fontScale = fontScale * 0.9f,
+                                        colors = MarkdownColors(
+                                            text = resolvedBubbleTextColor.copy(alpha = 0.78f),
+                                            muted = resolvedBubbleTextColor.copy(alpha = 0.6f),
+                                            link = if (useLightTextPref) Color(0xFF93C5FD) else Color(0xFF2E7FC2)
+                                        ),
+                                        onOpenLink = onOpenLink,
+                                        onCopyCode = onCopyCode)
+                                }
+                            }
                         }
                     }
                     if (mediaMatch != null) {

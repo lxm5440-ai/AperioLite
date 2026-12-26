@@ -168,9 +168,9 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                     // 直达标注不带出去
                                                     notice = if (copyClip(
                                                             if (msg.role == "assistant")
-                                                                com.xlm.aperiolite.core
+                                                                ToolReplySplit.answer(com.xlm.aperiolite.core
                                                                     .ResultAudience
-                                                                    .forScreen(msg.text)
+                                                                    .forScreen(msg.text))
                                                             else msg.text))
                                                         "已复制（含敏感内容，" +
                                                             "已标记敏感、预览隐藏；" +
@@ -712,9 +712,9 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                         // 朗读剥直达标注
                                                         speaker.feed(
                                                             if (msg.role == "assistant")
-                                                                com.xlm.aperiolite.core
+                                                                ToolReplySplit.answer(com.xlm.aperiolite.core
                                                                     .ResultAudience
-                                                                    .forScreen(msg.text)
+                                                                    .forScreen(msg.text))
                                                             else msg.text)
                                                         speaker.flush()
                                                         notice = "正在朗读"

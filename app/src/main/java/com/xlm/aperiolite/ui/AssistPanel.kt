@@ -1466,8 +1466,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     // 统一剥干净，上屏和朗读都只用剥后文本
                     val modelAnswer = com.xlm.aperiolite.core
                         .ResultAudience.forScreen(answer).trim()
-                    // 真结果打底、模型解读分开标注（与主
-                    // 聊天同口径）：模型翻案盖不住真结果
+                    // 存档/追问带真结果；上屏回答在前、原始结果
+                    // 在后，朗读和复制只用回答
                     val shownAnswer = when {
                         toolFallback.isBlank() ||
                             loop.terminal.isNotBlank() ->
@@ -1479,13 +1479,17 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                             "\n\n模型解读（未核实，以上" +
                             "真结果为准）：\n" + modelAnswer
                     }
-                    lastAnswer = shownAnswer
+                    val parts = ToolReplySplit.split(shownAnswer)
+                    val spokenAnswer = parts?.body ?: shownAnswer
+                    lastAnswer = spokenAnswer
                     turns += AssistTurn("assistant", shownAnswer)
                     answerView?.text = "你问：" +
                         (action?.label ?: question.trim()) +
-                        "\n\n" + shownAnswer
+                        "\n\n" + spokenAnswer +
+                        (parts?.let { "\n\n—— 原始结果 ——\n" + it.raw } ?: "")
                     answerScroll?.post {
-                        answerScroll?.fullScroll(View.FOCUS_DOWN)
+                        answerScroll?.fullScroll(
+                            if (parts == null) View.FOCUS_DOWN else View.FOCUS_UP)
                     }
                     copyReplyBtn?.visibility =
                         if (action == AssistAction.REPLY)
@@ -1499,7 +1503,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         else -> "好了。追问直接打字/语音，" +
                             "「带上当前屏幕」开着就继续带屏幕问。"
                     }
-                    if (settings.readAloud) speak(shownAnswer)
+                    if (settings.readAloud) speak(spokenAnswer)
                     }
                 }
             } catch (e: Exception) {
