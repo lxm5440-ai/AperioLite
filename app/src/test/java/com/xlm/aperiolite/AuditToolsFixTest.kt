@@ -64,8 +64,9 @@ class AuditToolsFixTest {
             fakeTool("set_reminder", Risk.CONFIRM, "提醒我"))
         assertEquals("translate_text",
             DirectRouter.route("翻译电量", tools)?.nameEn)
-        assertEquals("web_search",
-            DirectRouter.route("搜索现在几点", tools)?.nameEn)
+        // 搜索结果必须回到 Agent 工具循环交给模型归纳，
+        // DirectRouter 不直接执行 web_search。
+        assertNull(DirectRouter.route("搜索现在几点", tools))
         assertEquals("pc_type_text",
             DirectRouter.route("在电脑上打字 电量", tools)?.nameEn)
         assertEquals("set_reminder",

@@ -230,8 +230,8 @@ object ExternalTaint {
     private val intentScopes = HashMap<String, MutableSet<String>>()
     /** 本任务亲手确认/取消过的范围记录（同类+参数范围是其子集才覆盖）。 */
     private data class ScopeRecord(
-        val kind: String, val scope: Set<String>,
-        val exactArg: String)
+        val kind: String, val toolName: String,
+        val scope: Set<String>, val exactArg: String)
     private val approved = ArrayList<ScopeRecord>()
     private val declined = ArrayList<ScopeRecord>()
 
@@ -709,8 +709,8 @@ object ExternalTaint {
                     now: Long = System.currentTimeMillis()) {
         val kind = actionKind(nameEn, arg) ?: return
         synchronized(lock) {
-            val rec = ScopeRecord(kind, scopeTokens(arg),
-                normalizeArg(arg))
+            val rec = ScopeRecord(kind, nameEn.lowercase(),
+                scopeTokens(arg), normalizeArg(arg))
             approved.removeAll { it.kind == kind &&
                 it.exactArg == rec.exactArg }
             approved += rec
@@ -731,9 +731,10 @@ object ExternalTaint {
             // 同类都覆盖；给了范围只覆盖其子集——确认删
             // apk 后参数删 apk+照片是超范围，照样弹（不因
             // apk 交集直达）；参数范围不明不靠记忆放行
-            rec.kind == kind && (rec.exactArg == exact ||
-                tokensCover(rec.scope, arg,
-                    argEmptyCovered = false))
+            rec.kind == kind && rec.toolName == nameEn.lowercase() &&
+                (rec.exactArg == exact ||
+                    tokensCover(rec.scope, arg,
+                        argEmptyCovered = false))
         }
     }
 

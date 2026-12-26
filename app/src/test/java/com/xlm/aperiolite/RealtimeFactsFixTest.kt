@@ -76,7 +76,7 @@ class RealtimeFactsFixTest {
     }
 
     // 2 天气/新闻/股价等触发面走现有 web_search
-    @Test fun realtimeTopicsDirectToWebSearch() {
+    @Test fun realtimeTopicsStayInModelToolLoop() {
         val tools = builtinPackWeb().second.tools() +
             builtinPackSystem().second.tools() +
             builtinPackDaily().second.tools() +
@@ -84,9 +84,14 @@ class RealtimeFactsFixTest {
         for (q in listOf("今天北京天气怎么样", "明天会下雨吗",
             "查天气", "今天有什么新闻", "看看热搜",
             "茅台股价多少", "查汇率", "美元汇率多少",
-            "昨晚比赛比分多少", "现在路况怎么样"))
-            assertEquals(q, "web_search",
-                DirectRouter.route(q, tools)?.nameEn)
+            "昨晚比赛比分多少", "现在路况怎么样")) {
+            // web_search 保留在模型候选/工具短名单中，由 Agent
+            // 执行后再归纳；不允许 DirectRouter 把搜索结果原样贴出。
+            assertNull(q, DirectRouter.route(q, tools))
+            assertTrue(q, RealtimeFacts.directSearchQuery(q) != null)
+            assertTrue(q, RealtimeFacts.shortlistFloorNames(q)
+                .contains("web_search"))
+        }
         assertEquals("system_status",
             DirectRouter.route("电量多少？", tools)?.nameEn)
         // 概念/写作不直达搜索

@@ -215,7 +215,13 @@ class ToolChoiceEvalTest {
         Case("直达", "把手电筒打开",
             check = direct("把手电筒打开", "flashlight")),
         Case("直达", "搜索今天的新闻",
-            check = direct("搜索今天的新闻", "web_search")),
+            check = {
+                val query = "搜索今天的新闻"
+                if (DirectRouter.route(query, tools) == null &&
+                    ModelShortlist.pick(query, tools).tools.any {
+                        it.nameEn == "web_search" }) null
+                else "搜索应交 Agent 工具循环，不应由 DirectRouter 直接执行"
+            }),
         Case("直达", "删除文件",
             check = direct("删除文件", "delete_files")),
         Case("直达", "查一下电量还有多少",
