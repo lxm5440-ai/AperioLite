@@ -1,3 +1,13 @@
+<p align="center">
+  <img src="https://github.com/lxm5440-ai.png?size=160" width="120" alt="Aperio 云朵图标">
+</p>
+
+<p align="center">
+  <img alt="最新版本" src="https://img.shields.io/github/v/release/lxm5440-ai/AperioLite?label=Release&color=7fb3d5">
+  <img alt="Android" src="https://img.shields.io/badge/Android-Kotlin%20%2B%20Jetpack%20Compose-3ddc84">
+  <img alt="个人 AI 助手" src="https://img.shields.io/badge/AI-%E4%B8%AA%E4%BA%BA%E5%8A%A9%E6%89%8B-8ecae6">
+</p>
+
 # Aperio
 原生 Kotlin+Compose，依赖少构建快。只有聊天、工作两区，不做多余分组。
 - 聊天区：普通聊天全能力，流式聊天、历史、直达+模型工具、停止
