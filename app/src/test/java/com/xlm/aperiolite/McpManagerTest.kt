@@ -73,6 +73,13 @@ class McpManagerTest {
             "enc-token", "enc-token", true, true, verifiedNow = true
         ))
     }
+    @Test fun onlyRecentlyDiscoveredMcpToolsCanBeInvoked() {
+        val known = setOf("search_issues", "read_file")
+        assertTrue(McpManager.isDiscoveredTool("search_issues", known))
+        assertFalse(McpManager.isDiscoveredTool("delete_everything", known))
+        assertFalse(McpManager.isDiscoveredTool("", known))
+    }
+
     @Test fun blocksToolInvocationUntilCurrentConnectionIsVerified() {
         assertFalse(McpManager.canInvokeTools(0L, ""))
         assertFalse(McpManager.canInvokeTools(123L, "连接超时"))
