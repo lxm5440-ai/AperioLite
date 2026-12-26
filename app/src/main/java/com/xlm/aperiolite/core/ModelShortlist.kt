@@ -57,7 +57,7 @@ object ModelShortlist {
      *  只会整轮报错，那是能力事实不是规则限制）。 */
     const val MIN_PICKED = 12
     const val MAX_PICKED = 64
-    const val DEFAULT_PICK_LIMIT = 64
+    const val DEFAULT_PICK_LIMIT = 32
 
     /**
      * 用户口头怎么说（键是真实 nameEn）。模型认的是工具
