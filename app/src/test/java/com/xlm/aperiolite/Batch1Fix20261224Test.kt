@@ -83,8 +83,11 @@ class Batch1Fix20261224Test {
 
     @Test fun assistPanelUsesForScreenAndSpeaksStripped() {
         val s = src("ui/AssistPanel.kt")
-        assertTrue(s.contains("ResultAudience.forScreen(answer)"))
-        assertTrue(s.contains("speak(shownAnswer)"))
+        // ResultAudience may be fully-qualified and line-wrapped.
+        assertTrue(s.contains("forScreen(answer)"))
+        // ToolReplySplit removes the raw tool payload before it is spoken.
+        assertTrue(s.contains("ToolReplySplit.split(shownAnswer)"))
+        assertTrue(s.contains("speak(spokenAnswer)"))
         assertFalse(s.contains("stripDirectLabels(answer)"))
     }
 
