@@ -345,34 +345,36 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 if (BrowserAutomation.isManualTakeover(this)) "交回 AP" else "手动接管"
             ) {
                 val enabled = !BrowserAutomation.isManualTakeover(this)
-                val saved = BrowserAutomation.setManualTakeover(this, enabled)
-                if (saved) {
-                    takeoverBtn?.text = if (enabled) "交回 AP" else "手动接管"
-                    if (enabled) {
+                if (enabled) {
+                    if (BrowserAutomation.setManualTakeover(this, true)) {
+                        takeoverBtn?.text = "交回 AP"
                         toast("已暂停自动操作。当前正在执行的单步可能完成，之后不会继续派发。")
-                    } else {
-                        // 先在浏览器进程读取当前 WebView，再把快照写入共享私有目录；
-                        // 主进程下一次网页工具调用会先消费快照，避免按旧页面状态操作。
-                        toast("正在读取当前网页并交回 AP…")
-                        readSnapshot { snap ->
-                            val snapshotText = if (snap != null) {
-                                BrowserAutomation.formatSnapshot(
-                                    snap, "用户手动接管后当前网页快照（请据此重新规划）：")
-                            } else {
-                                "用户已交回浏览器，但本次未能读取页面正文。" +
-                                    "当前网址：" + web?.url.orEmpty() +
-                                    "；标题：" + web?.title.orEmpty() +
-                                    "。请重新读取页面后再操作。"
-                            }
-                            val stored = BrowserAutomation.saveHandoffSnapshot(
-                                this, snapshotText)
-                            toast(if (stored)
-                                "已交回 AP，当前网页状态已同步。"
-                            else "已交回 AP，但页面快照保存失败；请先说「读当前网页」。")
+                    } else toast("接管状态保存失败，请重试")
+                } else {
+                    // 先保持接管闸门关闭状态，读取并保存快照成功后才解除闸门。
+                    // 这样新命令不会抢在快照落盘前进入 WebView。
+                    toast("正在读取当前网页并交回 AP…")
+                    readSnapshot { snap ->
+                        val snapshotText = if (snap != null) {
+                            BrowserAutomation.formatSnapshot(
+                                snap, "用户手动接管后当前网页快照（请据此重新规划）：")
+                        } else {
+                            "用户已交回浏览器，但本次未能读取页面正文。" +
+                                "当前网址：" + web?.url.orEmpty() +
+                                "；标题：" + web?.title.orEmpty() +
+                                "。请重新读取页面后再操作。"
+                        }
+                        val stored = BrowserAutomation.saveHandoffSnapshot(
+                            this, snapshotText)
+                        if (stored && BrowserAutomation.setManualTakeover(this, false)) {
+                            takeoverBtn?.text = "手动接管"
+                            toast("已交回 AP，当前网页状态已同步。")
                             startAutomationPoll()
+                        } else {
+                            toast("页面快照或交回状态保存失败，自动操作仍保持暂停，请重试。")
                         }
                     }
-                } else toast("接管状态保存失败，请重试")
+                }
             }.also { bar.addView(it) }
         }
         bar.addView(navButton("⋯") { showMenu() })
