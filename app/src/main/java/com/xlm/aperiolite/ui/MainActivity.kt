@@ -11956,11 +11956,18 @@ class MainActivity : ComponentActivity() {
         // 调用方逐个真执行（队列封顶），不许只执行第一个
         onToolCall: (List<Pair<String, String>>) -> Unit
     ) {
-        // AP1 注入：目标/计划/编程/Skill/知识条目/环境（命中才带）
+        // AP1 注入：目标/计划/编程/Skill/知识条目/环境（命中才带）。
+        // 技能/知识检索使用最近几条用户表达，短追问（「继续这个」
+        // 「按刚才的方式」）也能继承当前任务主题；限定词仍只看最新
+        // 一条，避免旧任务的限制污染新指令。
         val lastUserText = history.lastOrNull {
             it.role == "user" }?.text.orEmpty()
+        val skillContextQuery = history.asReversed()
+            .asSequence().filter { it.role == "user" && it.text.isNotBlank() }
+            .take(4).toList().asReversed()
+            .joinToString("\n") { it.text }.takeLast(2400)
         val ap1Hint = runCatching {
-            Ap1State.hintForModel(store.appContext(), lastUserText)
+            Ap1State.hintForModel(store.appContext(), skillContextQuery)
         }.getOrDefault("")
         // 限定词注入排在记忆（contextHint 里）前面：层级
         // 硬规矩 > 限定词 > 记忆，文案里已标明冲突怎么算。
