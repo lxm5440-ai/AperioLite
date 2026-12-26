@@ -946,14 +946,36 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         visibility = View.GONE
         isClickable = true
     }
-    // 顶部小横条：往下拖收起（Bixby 同款），点一下也收
+    // 显式导航：收起只折叠为胶囊，关闭才结束会话。
+    val topBar = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(2), 0, 0, dp(8))
+    }
+    topBar.addView(TextView(this).apply {
+        text = "Aperio"
+        setTextColor(Color.rgb(36, 52, 71))
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+    }, LinearLayout.LayoutParams(0, dp(38), 1f))
+    topBar.addView(smallButton(this, ::dp, "收起") {
+        showWakeSheet(expanded = false)
+    })
+    topBar.addView(smallButton(this, ::dp, "×") {
+        closeWakeSheet()
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+    box.addView(topBar)
+
+    // 保留轻量拖拽把手，作为按钮之外的快捷手势。
     var handleDownY = 0f
     val handle = View(this).apply {
         background = GradientDrawable().apply {
             cornerRadius = dp(3).toFloat()
             setColor(Color.argb(120, 130, 145, 165))
         }
-        contentDescription = "收起唤醒窗"
+        contentDescription = "向下拖动关闭唤醒窗"
         setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { handleDownY = e.rawY; true }
@@ -961,10 +983,7 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
                     if (e.rawY - handleDownY > dp(56)) closeWakeSheet()
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (e.rawY - handleDownY <= dp(8)) closeWakeSheet()
-                    true
-                }
+                MotionEvent.ACTION_UP -> false
                 else -> false
             }
         }
@@ -1214,6 +1233,11 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
     capsule.addView(btn, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.WRAP_CONTENT,
         LinearLayout.LayoutParams.WRAP_CONTENT))
+    capsule.addView(smallButton(this, ::dp, "×") {
+        closeWakeSheet()
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5) })
     box.addView(capsule, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })

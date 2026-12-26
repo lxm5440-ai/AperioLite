@@ -913,7 +913,7 @@ class FloatingDotService : Service() {
     }
 
     /** 弹出/展开底部胶囊窗。expanded=false 只有倾听胶囊。 */
-    private fun showWakeSheet(expanded: Boolean) {
+    internal fun showWakeSheet(expanded: Boolean) {
         if (root == null) return
         mode = Mode.WAKE
         wakeExpanded = expanded
