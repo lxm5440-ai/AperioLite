@@ -355,14 +355,15 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                         // 主进程下一次网页工具调用会先消费快照，避免按旧页面状态操作。
                         toast("正在读取当前网页并交回 AP…")
                         readSnapshot { snap ->
-                            val snapshotText = BrowserAutomation.formatSnapshot(
-                                snap, "用户手动接管后当前网页快照（请据此重新规划）：")
-                                .ifBlank {
-                                    "无法读取页面正文。当前网址：" +
-                                        web?.url.orEmpty() + "；标题：" +
-                                        web?.title.orEmpty() +
-                                        "。请重新读取页面后再操作。"
-                                }
+                            val snapshotText = if (snap != null) {
+                                BrowserAutomation.formatSnapshot(
+                                    snap, "用户手动接管后当前网页快照（请据此重新规划）：")
+                            } else {
+                                "用户已交回浏览器，但本次未能读取页面正文。" +
+                                    "当前网址：" + web?.url.orEmpty() +
+                                    "；标题：" + web?.title.orEmpty() +
+                                    "。请重新读取页面后再操作。"
+                            }
                             val stored = BrowserAutomation.saveHandoffSnapshot(
                                 this, snapshotText)
                             toast(if (stored)
