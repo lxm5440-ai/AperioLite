@@ -37,9 +37,11 @@ object BrowserAutomation {
 
     const val EXTRA_CMD_ID = "browser_auto_cmd_id"
     const val EXTRA_SENSITIVE_VALUE = "browser_auto_sensitive_value"
+    const val EXTRA_BACKGROUND = "browser_auto_background"
 
     private const val DIR = "browser_automation"
     private const val MANUAL_TAKEOVER_FILE = "manual_takeover"
+    private const val NEED_USER_FILE = "need_user_notice"
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
@@ -115,6 +117,22 @@ object BrowserAutomation {
     )
 
     fun previewImageFile(ctx: Context): File = File(dir(ctx), PREVIEW_IMAGE_FILE)
+
+    /** 标记当前网页任务需要用户手动处理（登录/验证码/人机校验），不强跳全屏浏览器 */
+    fun setNeedUser(ctx: Context, reason: String) {
+        val text = reason.trim().ifBlank { "需要你处理登录或验证码" }
+        writeAtomic(File(dir(ctx), NEED_USER_FILE), text)
+    }
+
+    fun clearNeedUser(ctx: Context) {
+        runCatching { File(dir(ctx), NEED_USER_FILE).delete() }
+    }
+
+    fun loadNeedUser(ctx: Context): String? {
+        val f = File(dir(ctx), NEED_USER_FILE)
+        if (!f.isFile || f.length() == 0L) return null
+        return runCatching { f.readText().trim().takeIf { it.isNotBlank() } }.getOrNull()
+    }
 
     /** 浏览器进程保存当前页面缩略图与元信息，供聊天内浏览器任务卡片实时预览。 */
     fun savePreview(ctx: Context, jpegBytes: ByteArray, url: String, title: String): Boolean {
@@ -231,10 +249,17 @@ object BrowserAutomation {
             com.xlm.aperiolite.ui.GeneralBrowserActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION)
             .putExtra(EXTRA_CMD_ID, id)
+            .putExtra(EXTRA_BACKGROUND, true)
         if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
-        val launched = runCatching { ctx.startActivity(launch) }.isSuccess
+        // 默认后台执行，不再强跳全屏打断聊天；仅当用户主动点「打开浏览器」时才拉到前台
+        val launched = if (isManualTakeover(ctx)) {
+            true
+        } else {
+            runCatching { ctx.startActivity(launch) }.isSuccess
+        }
         if (!launched) {
             File(dir, "cmd_$id.json").delete()
             return Outcome(false, "通用浏览器打不开，未执行")
