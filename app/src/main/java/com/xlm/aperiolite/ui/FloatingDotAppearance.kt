@@ -103,6 +103,26 @@ internal fun FloatingDotService.loadDotAppearance() {
         customImage = customOrbBmp
         imageShape = prefs.dotImageShape
         imageRing = prefs.dotImageRing
+        invalidate()
+    }
+    // 小窗、唤醒胶囊、通话窗里的光点跟主光点用同一套外观
+    orb?.let { main -> root?.let { mirrorOrb(main, it) } }
+}
+
+private fun mirrorOrb(main: GlassOrbView, v: android.view.View) {
+    if (v is GlassOrbView && v !== main) {
+        v.tintColor = main.tintColor
+        v.accentColor = main.accentColor
+        v.style = main.style
+        v.glowStrength = main.glowStrength
+        v.motionSpeed = main.motionSpeed
+        v.coreScale = main.coreScale
+        v.customImage = main.customImage
+        v.imageShape = main.imageShape
+        v.imageRing = main.imageRing
+        v.invalidate()
+    } else if (v is android.view.ViewGroup) {
+        for (i in 0 until v.childCount) mirrorOrb(main, v.getChildAt(i))
     }
 }
 

@@ -153,6 +153,8 @@ class FloatingDotService : Service() {
     @Volatile internal var mode = Mode.EDGE
     internal var sideRight = true
     internal var anchorY = 320
+    /** 自由停放的横坐标；-1 = 贴边（sideRight 决定哪一侧）。 */
+    internal var anchorX = -1
     internal var appForeground = false
     private var animator: ValueAnimator? = null
     private var recognizer: SpeechRecognizer? = null
@@ -478,6 +480,7 @@ class FloatingDotService : Service() {
             val prefs = getSharedPreferences("lite", MODE_PRIVATE)
             sideRight = prefs.getBoolean(KEY_SIDE_RIGHT, true)
             anchorY = prefs.getInt(KEY_ANCHOR_Y, dp(300))
+            anchorX = prefs.getInt(KEY_ANCHOR_X, -1)
             if (!createOverlay()) {
                 val cmd = intent?.getStringExtra(EXTRA_WAKE_TEXT)
                     .orEmpty().ifBlank { pendingWakePartial }
@@ -670,6 +673,8 @@ class FloatingDotService : Service() {
         panel = mini
         wakeSheet = sheet
         callSheet = call
+        // 前面那次加载时光点还没建，自定义图/光效要在这里补上
+        loadDotAppearance()
 
         val lp = WindowManager.LayoutParams(
             edgeW, edgeH,
@@ -693,6 +698,7 @@ class FloatingDotService : Service() {
             .onSuccess {
                 mode = Mode.EDGE
                 applyModeVisuals()
+                if (anchorX >= 0) showEdge(animated = false)
                 refreshStatus()
                 showCancelZone(); hideCancelZone()
                 updateCircleHint(true); hideCircleHint()
@@ -1055,15 +1061,24 @@ class FloatingDotService : Service() {
 
 
     private fun edgeX(): Int = if (sideRight) screenW - edgeW else 0
-    private fun dotX(): Int = if (sideRight) screenW - dotW - dp(4) else dp(4)
+    private fun dotX(): Int = when {
+        anchorX >= 0 -> anchorX.coerceIn(0, max(0, screenW - dotW))
+        sideRight -> screenW - dotW - dp(4)
+        else -> dp(4)
+    }
     private fun panelX(): Int = if (sideRight) screenW - panelW - dp(8) else dp(8)
     internal fun clampY(y: Int, h: Int): Int =
         y.coerceIn(dp(36), max(dp(36), screenH - h - dp(36)))
 
-    internal fun showEdge(animated: Boolean) {
+    /** 收起到待命位：自由停放时留在原处；dock=true 强制贴边（截屏前用）。 */
+    internal fun showEdge(animated: Boolean, dock: Boolean = false) {
         if (root == null) return
         wakeKeepPanelGeometry = false
         lastSettledImeBottom = -1
+        if (!dock && anchorX >= 0) {
+            showDot(rest = true)
+            return
+        }
         mode = Mode.EDGE
         val lp = params
         if (lp != null && lp.gravity != (Gravity.TOP or Gravity.START)) {
@@ -1079,7 +1094,7 @@ class FloatingDotService : Service() {
         applyModeVisuals()
     }
 
-    private fun showDot() {
+    private fun showDot(rest: Boolean = false) {
         mode = Mode.DOT
         val lp = params
         if (lp != null && lp.gravity != (Gravity.TOP or Gravity.START)) {
@@ -1090,10 +1105,10 @@ class FloatingDotService : Service() {
             lp.height = dotH
             root?.let { v -> runCatching { wm?.updateViewLayout(v, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
         } else {
-            moveTo(dotX(), clampY(anchorY, dotH), dotW, dotH, true)
+            moveTo(dotX(), clampY(anchorY, dotH), dotW, dotH, !rest)
         }
         applyModeVisuals()
-        scheduleIdle()
+        if (!rest) scheduleIdle()
     }
 
     internal fun showPanel(keepY: Int? = null) {
@@ -1172,6 +1187,7 @@ class FloatingDotService : Service() {
         getSharedPreferences("lite", MODE_PRIVATE).edit()
             .putBoolean(KEY_SIDE_RIGHT, sideRight)
             .putInt(KEY_ANCHOR_Y, anchorY)
+            .putInt(KEY_ANCHOR_X, anchorX)
             .apply()
     }
 
@@ -1184,6 +1200,13 @@ class FloatingDotService : Service() {
         var longPressed = false
         var inCancel = false
         var inCircleDrop = false
+        var holdX = 0f
+        var holdY = 0f
+        var holding = false
+        val armCircle = Runnable {
+            inCircleDrop = true
+            updateCircleHint(true)
+        }
         val longPress = Runnable {
             longPressed = true
             if (!fromPanel) {
@@ -1235,16 +1258,26 @@ class FloatingDotService : Service() {
                         root?.let { runCatching { wm?.updateViewLayout(it, lp) }.onFailure { AppLog.swallowed("FloatingDot", it) } }
                         inCancel = isInCancelZone(cancelParams, e.rawX, e.rawY)
                         updateCancelZone(inCancel)
-                        inCircleDrop = !fromPanel && !longPressed &&
+                        val inZone = !fromPanel && !longPressed &&
                             !listening && !inCancel &&
                             CircleDropLogic.isInZone(
                                 e.rawX, e.rawY, screenW, screenH)
-                        updateCircleHint(inCircleDrop)
+                        if (!inZone || !holding ||
+                            abs(e.rawX - holdX) + abs(e.rawY - holdY) > dp(12)) {
+                            handler.removeCallbacks(armCircle)
+                            inCircleDrop = false
+                            updateCircleHint(false)
+                            holding = inZone
+                            holdX = e.rawX; holdY = e.rawY
+                            if (inZone) handler.postDelayed(armCircle, 700L)
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPress)
+                    handler.removeCallbacks(armCircle)
+                    holding = false
                     hideCancelZone()
                     hideCircleHint()
                     if (e.actionMasked == MotionEvent.ACTION_UP && moved && inCancel) {
@@ -1271,6 +1304,13 @@ class FloatingDotService : Service() {
                         } else {
                             sideRight = lp.x + lp.width / 2 >= screenW / 2
                             anchorY = clampY(lp.y, edgeH)
+                            if (!fromPanel && mode != Mode.WAKE) {
+                                // 松在左右边缘附近才贴边，其余位置原地停
+                                val nearEdge = lp.x <= dp(12) ||
+                                    lp.x + lp.width >= screenW - dp(12)
+                                anchorX = if (nearEdge) -1 else lp.x
+                                anchorY = clampY(lp.y, dotH)
+                            }
                             saveAnchor()
                             if (mode == Mode.WAKE) showWakeSheet(wakeExpanded)
                             else if (fromPanel || mode == Mode.PANEL)
@@ -1416,10 +1456,8 @@ class FloatingDotService : Service() {
      *  旧版先播 240ms 贴边动画又固定等 450ms、截屏前再等
      *  180ms，松手到出圈选层光等就 630ms，是反应慢的主因。 */
     private fun startCircleFromDrop(lp: WindowManager.LayoutParams) {
-        sideRight = lp.x + lp.width / 2 >= screenW / 2
-        anchorY = clampY(lp.y, edgeH)
-        saveAnchor()
-        showEdge(animated = false)
+        // 拖到中间只是为了圈选，不改原来的停放位置
+        showEdge(animated = false, dock = true)
         val (ok, msg) = CircleTranslateService.start(this,
             fastCapture = true)
         if (!ok) { showPanel(); setBody(msg) }
@@ -3516,6 +3554,7 @@ class FloatingDotService : Service() {
         const val EXTRA_REOPEN_DOT = "reopen_floating_dot"
         private const val KEY_SIDE_RIGHT = "floating_side_right"
         private const val KEY_ANCHOR_Y = "floating_anchor_y"
+        private const val KEY_ANCHOR_X = "floating_anchor_x"
         private const val CHANNEL_ID = "ap2_floating_dot"
         private const val NOTIFICATION_ID = 4101
         private const val WAKE_SESSION_NOTIFICATION_ID = 4102

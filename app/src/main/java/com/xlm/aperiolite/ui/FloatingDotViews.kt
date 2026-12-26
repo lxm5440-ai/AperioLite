@@ -899,7 +899,7 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
         // 瞬间贴边+立刻进圈选：旧版等 450ms 动画再等截屏
         // 180ms，点了半秒多没反应；贴边一帧就落位，
         // fastCapture 只等一帧截，不把小窗截进去
-        showEdge(animated = false)
+        showEdge(animated = false, dock = true)
         val (ok, msg) = CircleTranslateService.start(this,
             fastCapture = true)
         if (!ok) { showPanel(); setBody(msg) }
