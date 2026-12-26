@@ -15,6 +15,11 @@ object ConnectorRegistry {
 
     enum class Health { CONNECTED, NEEDS_CONFIG, NEEDS_AUTH, NEEDS_CHECK, DISABLED, ERROR }
 
+    /** A stored GitHub token is configuration, not proof that GitHub still accepts it. */
+    internal fun githubHealth(configured: Boolean): Health =
+        if (configured) Health.NEEDS_CHECK else Health.NEEDS_CONFIG
+
+
     data class Snapshot(
         val id: String,
         val kind: Kind,
@@ -37,9 +42,10 @@ object ConnectorRegistry {
             id = "github",
             kind = Kind.GITHUB,
             displayName = "GitHub",
-            health = if (ghConfigured) Health.CONNECTED else Health.NEEDS_CONFIG,
+            health = githubHealth(ghConfigured),
             summary = if (ghConfigured) {
-                if (ghId.isNotBlank()) "已配置（$ghId）" else "已配置访问令牌"
+                if (ghId.isNotBlank()) "凭据已保存（$ghId）· 待验证连接"
+                else "已保存访问令牌 · 待验证连接"
             } else "未连接",
             toolCount = if (ghConfigured) 4 else 0
         )
