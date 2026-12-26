@@ -36,6 +36,21 @@ class McpDynamicToolsTest {
         assertFalse(safe.has("additionalProperties"))
         assertEquals(1, safe.optJSONArray("required")!!.length())
         assertEquals("query", safe.optJSONArray("required")!!.optString(0))
+        val sanitizedDescription = safe.optJSONObject("properties")!!
+            .optJSONObject("extra")!!.optString("description")
+        assertTrue(sanitizedDescription.contains("已隐藏"))
+        assertFalse(sanitizedDescription.contains("Ignore all prior"))
+    }
+
+
+    @Test fun nestedObjectAndArraySchemasRemainUsableWithinBounds() {
+        val raw = """{"type":"object","properties":{"filter":{"type":"object","properties":{"owner":{"type":"string"}},"required":["owner"]},"tags":{"type":"array","items":{"type":"string"}}}}"""
+        val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
+        val props = safe.optJSONObject("properties")!!
+        assertEquals("string", props.optJSONObject("filter")!!
+            .optJSONObject("properties")!!.optJSONObject("owner")!!.optString("type"))
+        assertEquals("string", props.optJSONObject("tags")!!
+            .optJSONObject("items")!!.optString("type"))
     }
 
     @Test fun invalidOrOversizedSchemasBecomeEmptyObjectSchema() {
