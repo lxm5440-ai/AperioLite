@@ -4,7 +4,7 @@ package com.xlm.aperiolite.data
 // 与 Store 共用同一 SharedPreferences 文件及键名，兼容既有数据。
 
 // ---------- 整套外观预设（可保存多套并一键切换） ----------
-fun saveAppearancePreset(name: String): Boolean {
+fun Store.saveAppearancePreset(name: String): Boolean {
     val clean = name.trim().take(24)
     if (clean.isEmpty()) return false
     val root = runCatching {
@@ -30,7 +30,7 @@ fun saveAppearancePreset(name: String): Boolean {
     return true
 }
 
-fun listAppearancePresets(): List<String> {
+fun Store.listAppearancePresets(): List<String> {
     val root = runCatching {
         org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
     }.getOrDefault(org.json.JSONObject())
@@ -40,7 +40,7 @@ fun listAppearancePresets(): List<String> {
     return out
 }
 
-fun applyAppearancePreset(name: String): Boolean {
+fun Store.applyAppearancePreset(name: String): Boolean {
     val root = runCatching {
         org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
     }.getOrDefault(org.json.JSONObject())
@@ -61,7 +61,7 @@ fun applyAppearancePreset(name: String): Boolean {
     return true
 }
 
-fun deleteAppearancePreset(name: String) {
+fun Store.deleteAppearancePreset(name: String) {
     val root = runCatching {
         org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
     }.getOrDefault(org.json.JSONObject())
@@ -70,10 +70,10 @@ fun deleteAppearancePreset(name: String) {
 }
 
 // ---------- 外观预设导出 / 导入（换机/备份可直接复用） ----------
-fun exportAppearancePresetsJson(): String =
+fun Store.exportAppearancePresetsJson(): String =
     sp.getString("appearance_presets_json", "{}") ?: "{}"
 
-fun importAppearancePresetsJson(rawJson: String): Int {
+fun Store.importAppearancePresetsJson(rawJson: String): Int {
     val incoming = runCatching { org.json.JSONObject(rawJson.trim()) }.getOrNull() ?: return 0
     val current = runCatching {
         org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
