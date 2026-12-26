@@ -998,6 +998,9 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         var dotTint by remember {
                             mutableStateOf(store.dotTint)
                         }
+                        var dotCustomColor by remember {
+                            mutableStateOf(store.dotCustomColor)
+                        }
                         var dotSize by remember {
                             mutableFloatStateOf(store.dotSize.toFloat())
                         }
@@ -1082,6 +1085,33 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                         }
                                     }
                                 }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("自定义 HEX 颜色", color = SubInk, fontSize = 12.sp)
+                                    BasicTextField(value = dotCustomColor,
+                                        onValueChange = { dotCustomColor = it.take(9) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = Ink, fontSize = 14.sp),
+                                        cursorBrush = SolidColor(Accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(Color(0xFFF2F5FA), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp))
+                                }
+                                OutlinedButton(onClick = {
+                                    if (dotCustomColor.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))) {
+                                        store.dotCustomColor = dotCustomColor
+                                        dotTint = "custom"
+                                        dotUseAppTheme = false
+                                        store.dotTint = "custom"
+                                        store.dotUseAppTheme = false
+                                        FloatingDotService.refreshAppearance(this@settingsContent)
+                                        notice = "已应用自定义光点颜色"
+                                    } else {
+                                        notice = "颜色格式应为 #RRGGBB"
+                                    }
+                                }) { Text("应用", color = Ink) }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("大小", color = Ink, fontSize = 14.sp,
