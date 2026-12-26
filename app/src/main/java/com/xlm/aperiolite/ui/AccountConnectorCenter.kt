@@ -127,8 +127,7 @@ fun AccountConnectorCenter(
                 ghOAuthUserCode = device.userCode
                 // 自动复制设备码，打开授权页后直接粘贴即可
                 copyToClipboard(ctx, device.userCode)
-                ghOAuthStatus = "设备码已自动复制：${device.userCode}
-请在打开的 GitHub 页面粘贴并确认授权"
+                ghOAuthStatus = "设备码已自动复制：${device.userCode}\n请在打开的 GitHub 页面粘贴并确认授权"
                 onNotice("设备码已复制：${device.userCode}，请在浏览器粘贴")
                 onOpenUrl(device.verificationUri)
             }

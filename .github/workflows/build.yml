@@ -29,9 +29,9 @@ jobs:
  build:
   runs-on: ubuntu-latest
   env:
-  GITHUB_OAUTH_CLIENT_ID: ${{ secrets.APERIO_GITHUB_OAUTH_CLIENT_ID }}
-  GMAIL_OAUTH_CLIENT_ID: ${{ secrets.GMAIL_OAUTH_CLIENT_ID }}
-  OUTLOOK_OAUTH_CLIENT_ID: ${{ secrets.OUTLOOK_OAUTH_CLIENT_ID }}
+   GITHUB_OAUTH_CLIENT_ID: ${{ secrets.APERIO_GITHUB_OAUTH_CLIENT_ID }}
+   GMAIL_OAUTH_CLIENT_ID: ${{ secrets.GMAIL_OAUTH_CLIENT_ID }}
+   OUTLOOK_OAUTH_CLIENT_ID: ${{ secrets.OUTLOOK_OAUTH_CLIENT_ID }}
   steps:
    - uses: actions/checkout@v4
    - uses: actions/setup-java@v4

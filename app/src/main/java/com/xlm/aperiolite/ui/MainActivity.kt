@@ -10622,7 +10622,8 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
-                                        onVariantStep = ::onVariantStep)
+                                        onVariantStep = ::onVariantStep,
+                                        onNotice = { notice = it })
                                 }
                                 if (streamingActive) {
                                     item(key = "streaming",
@@ -10638,7 +10639,8 @@ class MainActivity : ComponentActivity() {
                                             userAvatarBitmap = userAvatarBmp,
                                             live = true,
                                             onOpenLink = ::onMarkdownLink,
-                                            onCopyCode = ::onMarkdownCopyCode)
+                                            onCopyCode = ::onMarkdownCopyCode,
+                                            onNotice = { notice = it })
                                     }
                                 }
                             }
@@ -11728,7 +11730,8 @@ class MainActivity : ComponentActivity() {
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
-        onVariantStep: ((Int, Int) -> Unit)? = null) {
+        onVariantStep: ((Int, Int) -> Unit)? = null,
+        onNotice: ((String) -> Unit)? = null) {
         val isUser = m.role == "user"
         val clickMod = if (onLongPress != null || onClick != null)
             Modifier.combinedClickable(
@@ -11933,7 +11936,7 @@ class MainActivity : ComponentActivity() {
                             accent = Accent,
                             ink = Ink,
                             subInk = SubInk,
-                            onNotice = { notice = it }
+                            onNotice = { onNotice?.invoke(it) }
                         )
                     }
                     // 结构化附件记录：重启后仍显示这条带了什么
