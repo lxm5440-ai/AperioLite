@@ -33,7 +33,7 @@ class McpDynamicToolsTest {
         assertEquals("object", safe.optString("type"))
         assertTrue(safe.optJSONObject("properties")!!.has("query"))
         assertFalse(safe.optJSONObject("properties")!!.has("unsafe"))
-        assertFalse(safe.has("additionalProperties"))
+        assertFalse(safe.optBoolean("additionalProperties", true))
         assertEquals(1, safe.optJSONArray("required")!!.length())
         assertEquals("query", safe.optJSONArray("required")!!.optString(0))
         val sanitizedDescription = safe.optJSONObject("properties")!!
