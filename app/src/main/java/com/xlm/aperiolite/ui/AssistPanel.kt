@@ -120,6 +120,18 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     @Volatile private var busy = false
     private var askGen = 0
     private var cancelSignal: OneShotCancel? = null
+    /** 面板确认暂停检查点：保留完整 Run、剩余队列、已完成结果与原停止令牌。 */
+    private data class AssistPendingCheckpoint(
+        val item: ToolQueueItem.Run,
+        val remaining: List<ToolQueueItem>,
+        val results: List<com.xlm.aperiolite.tools.ToolQueueResult>,
+        val reason: String,
+        val question: String,
+        val token: Long,
+        val generation: Int
+    )
+    @Volatile private var pendingCheckpoint: AssistPendingCheckpoint? = null
+    private var confirmRow: LinearLayout? = null
     private var lastAnswer = ""
     private var lastAction: AssistAction? = null
 
@@ -445,6 +457,20 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             topMargin = dp(8)
         })
 
+        // 工具队列暂停确认区：只在有真实检查点时显示。
+        confirmRow = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        confirmRow?.addView(chip("确认并继续", accent = true) {
+            resumePendingQueue()
+        }, rowParams(1f))
+        confirmRow?.addView(chip("取消这批操作") {
+            cancelPendingQueue()
+        }, rowParams(1f, 8))
+        sheet.addView(confirmRow)
+
         // 设置行：模型（跟随聊天/单独设）、思考档、朗读开关
         val settingRow = LinearLayout(appCtx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -549,7 +575,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
 
         sheet.addView(TextView(appCtx).apply {
             text = "帮我回复只给草稿，不会替你发送；复制后自己粘贴。" +
-                "不带屏幕自由问可真调工具办；需确认的操作在此面板不会执行，须回 AP 主聊天重新发起并确认；" +
+                "不带屏幕自由问可真调工具办；需确认的操作会暂停，确认后从原步骤继续，取消则丢弃剩余步骤；" +
                 "带上当前屏幕时只根据屏幕回答、不调工具。"
             textSize = 11f
             setTextColor(0xFF8A8F98.toInt())
@@ -585,6 +611,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         askGen++
         cancelSignal?.cancel()
         cancelSignal = null
+        pendingCheckpoint = null
+        confirmRow?.visibility = View.GONE
         busy = false
         turns.clear()
         screen = null
@@ -685,6 +713,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             askGen++
             cancelSignal?.cancel()
             cancelSignal = null
+            pendingCheckpoint = null
+            confirmRow?.visibility = View.GONE
             busy = false
             stopBtn?.visibility = View.GONE
             super.onHide()
@@ -701,6 +731,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             askGen++
             cancelSignal?.cancel()
             cancelSignal = null
+            pendingCheckpoint = null
             busy = false
         }
         val sp = speaker; speaker = null
@@ -1211,26 +1242,30 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                                 results, reason ->
                             pausedText =
                                 formatToolQueueResults(results) +
-                                (if (results.isEmpty()) ""
-                                 else "\n") +
+                                (if (results.isEmpty()) "" else "\n") +
                                 "「" + item.tool.name +
-                                "」要你确认（" +
-                                (if (reason == "injection")
-                                    "看过外部内容后发送/删除"
-                                 else "付款终点") +
-                                "），面板里不直接办、未执行" +
+                                "」需要确认，当前操作尚未执行。" +
                                 (if (rest.isNotEmpty())
-                                    "，后面还有 " + rest.size +
-                                        " 件也未执行" else "") +
-                                "。此面板不会保存这次待确认操作或剩余步骤。请回 AP 主聊天重新发起操作并再次确认；原队列不会自动续跑。"
+                                    " 后面还有 " + rest.size +
+                                        " 步待执行。" else "")
+                            pendingCheckpoint = AssistPendingCheckpoint(
+                                item, rest.toList(), results.toList(),
+                                reason, question, stopToken, gen)
+                            main.post {
+                                ServiceGuard.guardUnit("AssistPanel") {
+                                    if (gen == askGen && !cancel.cancelled) {
+                                        confirmRow?.visibility = View.VISIBLE
+                                        statusView?.text =
+                                            "队列已暂停；已完成结果已保留。确认后从当前步骤继续，不会重做前面的步骤。"
+                                    }
+                                }
+                            }
                         })
                     if (outcome.paused)
                         return AssistLoopOutcome(
                             fallback = fallback,
                             terminal = pausedText.ifBlank {
-                                "这件要你确认，面板里未执行。" +
-                                    "请回 AP 主聊天重新发起操作并再次确认；" +
-                                    "原队列不会自动续跑。" },
+                                "这件要你确认，当前操作未执行。请确认或取消。" },
                             speakProfileId = speakProfileId)
                     val plan = planToolLoopNext(
                         outcome, ++round,
@@ -1434,12 +1469,15 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     copyReplyBtn?.visibility =
                         if (action == AssistAction.REPLY)
                             View.VISIBLE else View.GONE
-                    statusView?.text =
-                        if (action == AssistAction.REPLY)
+                    statusView?.text = when {
+                        pendingCheckpoint != null ->
+                            "队列已暂停，确认并继续或取消这批操作。"
+                        action == AssistAction.REPLY ->
                             "回复草稿好了，点「复制回复草稿」" +
                                 "去原应用粘贴发送，我没有替你发送。"
-                        else "好了。追问直接打字/语音，" +
+                        else -> "好了。追问直接打字/语音，" +
                             "「带上当前屏幕」开着就继续带屏幕问。"
+                    }
                     if (settings.readAloud) speak(shownAnswer)
                     }
                 }
@@ -1488,6 +1526,125 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
         }
     }
 
+    /** 从原暂停检查点续跑；已完成步骤只作为 priorResults 带回，不会重做。 */
+    private fun resumePendingQueue() {
+        val cp = pendingCheckpoint ?: return
+        if (!panelShown || cp.generation != askGen ||
+            Stop.isStopped(cp.token)) {
+            pendingCheckpoint = null
+            confirmRow?.visibility = View.GONE
+            statusView?.text = "这次确认已过期，队列没有继续执行。请重新发起任务。"
+            return
+        }
+        val gen = ++askGen
+        val cancel = OneShotCancel()
+        cancelSignal?.cancel()
+        cancelSignal = cancel
+        busy = true
+        confirmRow?.visibility = View.GONE
+        stopBtn?.visibility = View.VISIBLE
+        statusView?.text = "已确认，正在从暂停位置继续…"
+        val launched = AppExecutors.launch("assist-confirm-resume") {
+            try {
+                val outcome = ToolPipeline.runQueue(
+                    appCtx, listOf(cp.item) + cp.remaining,
+                    token = cp.token, confirmedFirst = true,
+                    userText = cp.question, priorResults = cp.results,
+                    isAborted = {
+                        cancel.cancelled || gen != askGen ||
+                            Stop.isStopped(cp.token)
+                    },
+                    entry = ToolLoopEntry.ASSIST,
+                    onNeedConfirm = { item, rest, results, reason ->
+                        pendingCheckpoint = AssistPendingCheckpoint(
+                            item, rest.toList(), results.toList(),
+                            reason, cp.question, cp.token, gen)
+                        main.post {
+                            ServiceGuard.guardUnit("AssistPanel") {
+                                if (gen == askGen && !cancel.cancelled) {
+                                    busy = false
+                                    cancelSignal = null
+                                    stopBtn?.visibility = View.GONE
+                                    confirmRow?.visibility = View.VISIBLE
+                                    statusView?.text =
+                                        "后续步骤还需要确认；此前已完成的操作已保留。"
+                                    answerView?.text =
+                                        formatToolQueueResults(results) +
+                                        "\n\n下一步「" + item.tool.name +
+                                        "」需要确认，尚未执行。"
+                                    answerScroll?.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                    })
+                if (cancel.cancelled || gen != askGen) return@launch
+                if (!outcome.paused) pendingCheckpoint = null
+                val shown = formatToolQueueResults(outcome.results)
+                main.post {
+                    ServiceGuard.guardUnit("AssistPanel") {
+                        if (gen != askGen || cancel.cancelled) return@guardUnit
+                        busy = false
+                        cancelSignal = null
+                        stopBtn?.visibility = View.GONE
+                        if (outcome.paused) return@guardUnit
+                        confirmRow?.visibility = View.GONE
+                        val resultText = shown.ifBlank {
+                            "队列已结束，没有新增执行结果。"
+                        }
+                        lastAnswer = resultText
+                        if (turns.lastOrNull()?.role == "assistant")
+                            turns[turns.lastIndex] =
+                                AssistTurn("assistant", resultText)
+                        else turns += AssistTurn("assistant", resultText)
+                        answerView?.text = "确认续跑结果：\n\n" + resultText
+                        answerScroll?.visibility = View.VISIBLE
+                        statusView?.text = if (outcome.aborted)
+                            "续跑被停止，剩余步骤未执行。"
+                        else "原队列已续跑结束。可继续追问；已完成步骤不会重做。"
+                    }
+                }
+            } catch (e: Exception) {
+                main.post {
+                    ServiceGuard.guardUnit("AssistPanel") {
+                        if (gen != askGen) return@guardUnit
+                        busy = false
+                        cancelSignal = null
+                        stopBtn?.visibility = View.GONE
+                        statusView?.text =
+                            "续跑失败：" + ErrorText.of(e, "执行未完成")
+                    }
+                }
+            }
+        }
+        if (!launched) {
+            busy = false
+            cancelSignal = null
+            stopBtn?.visibility = View.GONE
+            pendingCheckpoint = cp
+            confirmRow?.visibility = View.VISIBLE
+            statusView?.text = "后台繁忙，未开始续跑；可以稍后再确认。"
+        }
+    }
+
+    /** 取消只丢弃待确认项和后续步骤，不撤销此前已完成的操作。 */
+    private fun cancelPendingQueue() {
+        val cp = pendingCheckpoint ?: return
+        if (cp.generation != askGen) {
+            pendingCheckpoint = null
+            confirmRow?.visibility = View.GONE
+            statusView?.text = "待确认任务已过期，没有执行。"
+            return
+        }
+        pendingCheckpoint = null
+        confirmRow?.visibility = View.GONE
+        val completed = formatToolQueueResults(cp.results)
+        answerView?.text =
+            (if (completed.isBlank()) "" else completed + "\n\n") +
+            "已取消待确认操作及剩余步骤；此前已完成的操作不会撤销。"
+        answerScroll?.visibility = View.VISIBLE
+        statusView?.text = "已取消，待确认操作和剩余步骤均未执行。"
+    }
+
     private fun speak(text: String) {
         ServiceGuard.guardUnit("AssistPanel") { speakInner(text) }
     }
@@ -1507,6 +1664,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     private fun stopAsk() {
         askGen++
         cancelSignal?.cancel()
+        pendingCheckpoint = null
+        confirmRow?.visibility = View.GONE
         busy = false
         stopBtn?.visibility = View.GONE
         speaker?.stop()
