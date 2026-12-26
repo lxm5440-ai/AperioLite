@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SafeWebView
 
@@ -9,7 +10,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import java.io.ByteArrayOutputStream
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.http.SslError
@@ -150,6 +154,44 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     // 自动化状态：页面加载标记（等加载完再读）、忙标记（一条一条做）、
     // 敏感值只存内存（命令文件里没有），用完/超时即删，不落盘不回显
     private var pageLoading = false
+    private var lastPreviewCaptureMs = 0L
+
+    private fun captureAndSavePreview(target: WebView?, force: Boolean = false) {
+        if (!automationEnabled || target == null) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPreviewCaptureMs < 800L) return
+        val w = target.width
+        val h = target.height
+        if (w <= 0 || h <= 0) return
+        lastPreviewCaptureMs = now
+        val url = target.url.orEmpty()
+        val title = target.title.orEmpty()
+        val maxW = 540
+        val scale = if (w > maxW) maxW.toFloat() / w.toFloat() else 1f
+        val tw = (w * scale).toInt().coerceAtLeast(1)
+        val th = (h * scale).toInt().coerceIn(1, 900)
+        val bmp = runCatching {
+            val b = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            c.drawColor(Color.WHITE)
+            c.scale(scale, scale)
+            target.draw(c)
+            b
+        }.getOrNull() ?: return
+        val appCtx = applicationContext
+        AppExecutors.launch {
+            try {
+                val out = ByteArrayOutputStream()
+                if (bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)) {
+                    BrowserAutomation.savePreview(appCtx, out.toByteArray(), url, title)
+                }
+            } catch (e: Throwable) {
+                AppLog.swallowed("Browsers.preview", e)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
     private var pageLoadError: String? = null
     private var automationBusy = false
     private var automationDestroyed = false
@@ -524,6 +566,9 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (automationEnabled) {
                 view?.evaluateJavascript(
                     BrowserAutomation.consoleHookJs(), null)
+                automationHandler.postDelayed({
+                    if (!automationDestroyed) captureAndSavePreview(view)
+                }, 350L)
             }
             refreshNav()
         }
@@ -723,6 +768,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         // onResume/onNewIntent 立刻查，不在后台空扫目录；
         // 正在执行的命令不受影响，做完照常写结果
         automationHandler.removeCallbacks(automationPoll)
+        captureAndSavePreview(web, force = true)
         web?.onPause()
         web?.url?.let {
             prefs.edit().putString(KEY_LAST_URL, it).apply()

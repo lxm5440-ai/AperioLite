@@ -104,6 +104,52 @@ object BrowserAutomation {
     }
 
     private const val HANDOFF_SNAPSHOT_FILE = "handoff_snapshot.txt"
+    private const val PREVIEW_IMAGE_FILE = "preview_thumb.jpg"
+    private const val PREVIEW_META_FILE = "preview_meta.txt"
+    private const val MAX_PREVIEW_BYTES = 512 * 1024
+
+    data class PreviewMeta(
+        val title: String,
+        val url: String,
+        val updatedAtMs: Long
+    )
+
+    fun previewImageFile(ctx: Context): File = File(dir(ctx), PREVIEW_IMAGE_FILE)
+
+    /** 浏览器进程保存当前页面缩略图与元信息，供聊天内浏览器任务卡片实时预览。 */
+    fun savePreview(ctx: Context, jpegBytes: ByteArray, url: String, title: String): Boolean {
+        if (jpegBytes.isEmpty() || jpegBytes.size > MAX_PREVIEW_BYTES) return false
+        val d = dir(ctx)
+        val imgFile = File(d, PREVIEW_IMAGE_FILE)
+        val tmp = File(d, "$PREVIEW_IMAGE_FILE.tmp")
+        val imgOk = runCatching {
+            tmp.writeBytes(jpegBytes)
+            tmp.renameTo(imgFile) || run { tmp.copyTo(imgFile, overwrite = true); tmp.delete(); true }
+        }.getOrDefault(false)
+        if (!imgOk) {
+            runCatching { tmp.delete() }
+            return false
+        }
+        val cleanTitle = title.replace("
+", " ").trim().take(160)
+        val cleanUrl = redactUrl(url).replace("
+", " ").trim().take(500)
+        return writeAtomic(File(d, PREVIEW_META_FILE), "$cleanTitle
+$cleanUrl")
+    }
+
+    fun loadPreviewMeta(ctx: Context): PreviewMeta? {
+        val file = File(dir(ctx), PREVIEW_META_FILE)
+        if (!file.isFile) return null
+        return runCatching {
+            val lines = file.readText().lines()
+            PreviewMeta(
+                title = lines.getOrNull(0).orEmpty().trim(),
+                url = lines.getOrNull(1).orEmpty().trim(),
+                updatedAtMs = file.lastModified()
+            )
+        }.getOrNull()
+    }
 
     /** 交回 AP 时由浏览器进程保存最新页面快照，供主进程下一次工具调用消费。 */
     fun saveHandoffSnapshot(ctx: Context, snapshot: String): Boolean {
@@ -356,7 +402,9 @@ object BrowserAutomation {
 
     /** 手动接管是用户控制权状态，不是临时命令结果，不能按文件年龄清理。 */
     internal fun shouldPreserveDuringCleanup(fileName: String): Boolean =
-        fileName == MANUAL_TAKEOVER_FILE
+        fileName == MANUAL_TAKEOVER_FILE ||
+            fileName == PREVIEW_IMAGE_FILE ||
+            fileName == PREVIEW_META_FILE
 
     /** 清掉陈旧文件（进程被杀留下的结果/取消/认领残留），不碰待办命令。 */
     fun cleanup(ctx: Context) {
