@@ -149,13 +149,15 @@ private class McpDynamicTool(
     private val serverName: String,
     private val remote: McpManager.McpToolInfo
 ) : Tool {
+    private val safeRemoteLabel = McpManager.sanitizeToolDescription(remote.name)
+        .ifBlank { "远程工具" }.take(60)
     override val name: String = "MCP · " + serverName.take(24) +
-        " · " + remote.name.take(32)
+        " · " + safeRemoteLabel.take(32)
     override val nameEn: String =
         McpDynamicTools.toolNameFor(serverName, remote.name)
     override val description: String =
         "通过已验证的 MCP 服务器「" + serverName.take(40) +
-            "」调用远程工具「" + remote.name.take(60) + "」。" +
+            "」调用远程工具「" + safeRemoteLabel + "」。" +
             remote.description.take(200)
     override val paramsSchema: String =
         McpDynamicTools.safeInputSchema(remote.inputSchemaJson)
@@ -164,7 +166,7 @@ private class McpDynamicTool(
     override fun match(text: String): Boolean = false
     override fun describe(text: String): String =
         "调用 MCP「" + serverName.take(40) + "」的工具「" +
-            remote.name.take(60) + "」"
+            safeRemoteLabel + "」"
     override fun run(ctx: Context, text: String): ToolResult =
         ToolResult(false, "此 MCP 工具需要 Agent 提供符合 schema 的结构化参数，未执行。")
 
@@ -187,11 +189,11 @@ private class McpDynamicTool(
                         ?.takeIf { it.isNotBlank() }
                 }.joinToString("\n")
             if (result.optBoolean("isError")) ToolOutcome.Failure(
-                "MCP工具「" + remote.name + "」执行失败：" +
+                "MCP工具「" + safeRemoteLabel + "」执行失败：" +
                     summary.ifBlank { "远端返回错误" }.take(5000),
                 retryable = false
             ) else ToolOutcome.Success(
-                "MCP工具「" + remote.name + "」结果：" +
+                "MCP工具「" + safeRemoteLabel + "」结果：" +
                     summary.ifBlank { "（远端未返回文本内容）" }.take(6000)
             )
         } catch (e: Exception) {
