@@ -100,6 +100,19 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
             }
         } catch (_: Exception) {
             ToolResult(false, "搜索失败，检查网络")
+        } }, SimpleTool("GitHub 今日热门", "github_trending",
+            "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
+            listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
+            Risk.SAFE) { _, arg ->
+            val value = arg.trim().lowercase(Locale.ROOT)
+            val range = when {
+                "weekly" in value || "本周" in value -> "weekly"
+                "monthly" in value || "本月" in value -> "monthly"
+                else -> "daily"
+            }
+            val lang = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
+                RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1).orEmpty()
+            GitHubTrending.fetch(range, lang)
         } }))
 
 internal fun builtinPackSystem(): Pair<PluginManifest, Plugin> =
@@ -299,7 +312,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
                 t.trim().removeSurrounding("\\\""))
         },
         SimpleTool("发送Gmail邮件", "gmail_send_message",
-            "发送 Gmail 邮件。参数 JSON：{\\"to\\":\\"收件人邮箱\\",\\"subject\\":\\"主题\\",\\"body\\":\\"正文\\"}。必须先向用户展示收件人、主题并经过确认；账号需主动授予 gmail.send 权限。",
+            "发送 Gmail 邮件。参数包含收件人邮箱、主题和正文；必须先向用户展示最终内容并经过确认；账号需主动授予 gmail.send 权限。",
             listOf("发送Gmail邮件", "用Gmail发邮件", "Gmail发送邮件"),
             Risk.CONFIRM) { ctx, t ->
             val obj = runCatching { org.json.JSONObject(t) }.getOrNull()
@@ -311,7 +324,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             )
         },
         SimpleTool("发送Outlook邮件", "outlook_send_message",
-            "发送 Outlook 邮件。参数 JSON：{\\"to\\":\\"收件人邮箱\\",\\"subject\\":\\"主题\\",\\"body\\":\\"正文\\"}。必须先向用户展示收件人、主题并经过确认；账号需主动授予 Mail.Send 权限。",
+            "发送 Outlook 邮件。参数包含收件人邮箱、主题和正文；必须先向用户展示最终内容并经过确认；账号需主动授予 Mail.Send 权限。",
             listOf("发送Outlook邮件", "用Outlook发邮件", "Outlook发送邮件"),
             Risk.CONFIRM) { ctx, t ->
             val obj = runCatching { org.json.JSONObject(t) }.getOrNull()

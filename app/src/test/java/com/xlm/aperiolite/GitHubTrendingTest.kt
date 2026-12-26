@@ -1,0 +1,35 @@
+package com.xlm.aperiolite
+
+import com.xlm.aperiolite.tools.GitHubTrending
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GitHubTrendingTest {
+    @Test fun parsesTrendingCardsIntoConciseRepoRecords() {
+        val html = """
+            <article class="Box-row">
+              <h2><a href="/owner/project"><span>owner</span> / project</a></h2>
+              <p class="col-9 color-fg-muted my-1 pr-4">An AI assistant for research.</p>
+              <span itemprop="programmingLanguage">Kotlin</span>
+              <a href="/owner/project/stargazers" class="Link--muted">12,345</a>
+              <span>Built by contributors</span><span>678 stars today</span>
+            </article>
+        """.trimIndent()
+        val parsed = GitHubTrending.parse(html)
+        assertEquals(1, parsed.size)
+        assertEquals("owner / project", parsed[0].name)
+        assertEquals("An AI assistant for research.", parsed[0].description)
+        assertEquals("Kotlin", parsed[0].language)
+        assertEquals("12,345", parsed[0].totalStars)
+        assertEquals("678", parsed[0].todayStars)
+        assertEquals("https://github.com/owner/project", parsed[0].url)
+        assertTrue(GitHubTrending.render(parsed, "今日").contains("owner / project"))
+    }
+
+    @Test fun rejectsMalformedCardsAndInvalidLimits() {
+        assertTrue(GitHubTrending.parse("<html>no cards</html>").isEmpty())
+        assertTrue(GitHubTrending.parse("<article class=\"Box-row\">bad</article>").isEmpty())
+        assertTrue(GitHubTrending.parse("<article class=\"Box-row\">bad</article>", 0).isEmpty())
+    }
+}
