@@ -39,6 +39,7 @@ object BrowserAutomation {
     const val EXTRA_SENSITIVE_VALUE = "browser_auto_sensitive_value"
 
     private const val DIR = "browser_automation"
+    private const val MANUAL_TAKEOVER_FILE = "manual_takeover"
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
@@ -67,6 +68,22 @@ object BrowserAutomation {
         val direction: String, val amount: Int,
         val timeoutMs: Long, val createdAt: Long
     )
+
+    // ---------- 用户接管控制（跨进程文件闸门） ----------
+
+    /**
+     * 用户手动接管时暂停后续自动命令派发。使用应用私有文件而非
+     * SharedPreferences，避免 :browser_general 与主进程多进程缓存不一致。
+     * 已经开始的单条动作不强杀；完成后不会继续派发下一条。
+     */
+    fun isManualTakeover(ctx: Context): Boolean =
+        File(dir(ctx), MANUAL_TAKEOVER_FILE).isFile
+
+    fun setManualTakeover(ctx: Context, enabled: Boolean): Boolean {
+        val marker = File(dir(ctx), MANUAL_TAKEOVER_FILE)
+        return if (enabled) writeAtomic(marker, "1")
+        else !marker.exists() || marker.delete()
+    }
 
     // ---------- 工具侧（主进程） ----------
 
