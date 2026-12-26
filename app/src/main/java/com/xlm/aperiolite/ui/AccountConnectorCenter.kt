@@ -69,6 +69,7 @@ fun AccountConnectorCenter(
     }
     var ghOAuthBusy by remember { mutableStateOf(false) }
     var ghOAuthStatus by remember { mutableStateOf("") }
+    var ghOAuthUserCode by remember { mutableStateOf("") }
     val ghOAuthCancelled = remember { AtomicBoolean(false) }
 
     // MCP 状态
@@ -183,6 +184,7 @@ fun AccountConnectorCenter(
                         }
                         val device = deviceResult.getOrThrow()
                         runUi {
+                            ghOAuthUserCode = device.userCode
                             ghOAuthStatus = "请在 GitHub 页面输入验证码：${device.userCode}\n授权地址：${device.verificationUri}"
                             onOpenUrl(device.verificationUri)
                         }
@@ -191,7 +193,15 @@ fun AccountConnectorCenter(
                             device.expiresInSeconds * 1000L
                         while (!ghOAuthCancelled.get() &&
                             System.currentTimeMillis() < expiresAt) {
-                            Thread.sleep(interval * 1000L)
+                            try {
+                                Thread.sleep(interval * 1000L)
+                            } catch (e: InterruptedException) {
+                                runUi {
+                                    ghOAuthBusy = false
+                                    ghOAuthStatus = "授权等待已中断"
+                                }
+                                return@launch
+                            }
                             if (ghOAuthCancelled.get()) break
                             when (val poll = GithubOAuthDeviceFlow.poll(
                                 clientId, device.deviceCode)) {
@@ -271,6 +281,12 @@ fun AccountConnectorCenter(
         if (ghOAuthStatus.isNotBlank()) {
             Text(ghOAuthStatus, color = subInkColor, fontSize = 11.sp,
                 lineHeight = 15.sp)
+            if (ghOAuthUserCode.isNotBlank() && ghOAuthBusy) {
+                TextButton(onClick = {
+                    copyToClipboard(ctx, ghOAuthUserCode)
+                    onNotice("已复制 GitHub 设备验证码")
+                }) { Text("复制验证码", fontSize = 11.sp) }
+            }
         }
         OutlinedTextField(
             value = ghUser,
