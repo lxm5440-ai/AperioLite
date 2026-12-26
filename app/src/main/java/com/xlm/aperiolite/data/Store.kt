@@ -3760,7 +3760,7 @@ class Store(ctx: Context) {
         val clean = name.trim().take(24)
         if (clean.isEmpty()) return false
         val root = runCatching {
-            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+            org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
         }.getOrDefault(org.json.JSONObject())
         val item = org.json.JSONObject().apply {
             put("theme", theme)
@@ -3778,13 +3778,13 @@ class Store(ctx: Context) {
             put("dotAccentColor", dotAccentColor)
         }
         root.put(clean, item)
-        prefs.edit().putString("appearance_presets_json", root.toString()).apply()
+        sp.edit().putString("appearance_presets_json", root.toString()).apply()
         return true
     }
 
     fun listAppearancePresets(): List<String> {
         val root = runCatching {
-            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+            org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
         }.getOrDefault(org.json.JSONObject())
         val out = mutableListOf<String>()
         val it = root.keys()
@@ -3794,7 +3794,7 @@ class Store(ctx: Context) {
 
     fun applyAppearancePreset(name: String): Boolean {
         val root = runCatching {
-            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+            org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
         }.getOrDefault(org.json.JSONObject())
         val item = root.optJSONObject(name) ?: return false
         theme = item.optString("theme", theme)
@@ -3815,20 +3815,20 @@ class Store(ctx: Context) {
 
     fun deleteAppearancePreset(name: String) {
         val root = runCatching {
-            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+            org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
         }.getOrDefault(org.json.JSONObject())
         root.remove(name)
-        prefs.edit().putString("appearance_presets_json", root.toString()).apply()
+        sp.edit().putString("appearance_presets_json", root.toString()).apply()
     }
 
     // ---------- 外观预设导出 / 导入（换机/备份可直接复用） ----------
     fun exportAppearancePresetsJson(): String =
-        prefs.getString("appearance_presets_json", "{}") ?: "{}"
+        sp.getString("appearance_presets_json", "{}") ?: "{}"
 
     fun importAppearancePresetsJson(rawJson: String): Int {
         val incoming = runCatching { org.json.JSONObject(rawJson.trim()) }.getOrNull() ?: return 0
         val current = runCatching {
-            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+            org.json.JSONObject(sp.getString("appearance_presets_json", "{}") ?: "{}")
         }.getOrDefault(org.json.JSONObject())
         var count = 0
         val keys = incoming.keys()
@@ -3841,7 +3841,7 @@ class Store(ctx: Context) {
             }
         }
         if (count > 0) {
-            prefs.edit().putString("appearance_presets_json", current.toString()).apply()
+            sp.edit().putString("appearance_presets_json", current.toString()).apply()
         }
         return count
     }

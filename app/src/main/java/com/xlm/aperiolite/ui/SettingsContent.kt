@@ -969,6 +969,18 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             listOf(Color.White.copy(alpha = 0.92f), Color(0xFFFFF0C9))) {
 
                         // ---------- 整套外观预设（保存 / 一键切换 / 删除） ----------
+                        var bubbleStyle by remember {
+                            mutableStateOf(store.bubbleStyle)
+                        }
+                        var bubbleOpacity by remember {
+                            mutableStateOf(store.bubbleOpacity)
+                        }
+                        var userBubbleColor by remember {
+                            mutableStateOf(store.userBubbleColor)
+                        }
+                        var aiBubbleColor by remember {
+                            mutableStateOf(store.aiBubbleColor)
+                        }
                         var presetNameInput by remember { mutableStateOf("") }
                         var savedPresets by remember(appearanceTick) {
                             mutableStateOf(store.listAppearancePresets())
@@ -1134,18 +1146,6 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         }
                         var dotImageRing by remember {
                             mutableStateOf(store.dotImageRing)
-                        }
-                        var bubbleStyle by remember {
-                            mutableStateOf(store.bubbleStyle)
-                        }
-                        var bubbleOpacity by remember {
-                            mutableStateOf(store.bubbleOpacity)
-                        }
-                        var userBubbleColor by remember {
-                            mutableStateOf(store.userBubbleColor)
-                        }
-                        var aiBubbleColor by remember {
-                            mutableStateOf(store.aiBubbleColor)
                         }
                         var blurTarget by remember { mutableStateOf("chat") }
                         val customOrbBmp = remember(appearanceTick) {
