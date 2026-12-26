@@ -1173,8 +1173,6 @@ class FloatingDotService : Service() {
         acquireBarge()
         startListening(wake = true, retry = 1, confirm = true)
     }
-
-
     // ---------- 三段状态 ----------
     private fun edgeX(): Int = if (sideRight) screenW - edgeW else 0
     private fun dotX(): Int = if (sideRight) screenW - dotW - dp(4) else dp(4)
@@ -1299,7 +1297,6 @@ class FloatingDotService : Service() {
             .putInt(KEY_ANCHOR_Y, anchorY)
             .apply()
     }
-
     // ---------- 拖动 / 点击 / 长按 ----------
     internal fun attachDrag(view: View, fromPanel: Boolean) {
         var downRawX = 0f
@@ -1403,7 +1400,6 @@ class FloatingDotService : Service() {
             }
         }
     }
-
     // ---------- 底部取消区 ----------
     /** 取消区/圈选提示窗建一次常驻复用、只切可见性：
      *  拖动中 addView/removeView 建窗拆窗正是拖动发涩的一截。 */
@@ -1473,7 +1469,6 @@ class FloatingDotService : Service() {
         // 只藏不拆，下次拖动直接显示；服务销毁时才真 remove
         cancelZone?.visibility = View.INVISIBLE
     }
-
     // ---------- 拖到屏幕中：松手自动圈选 ----------
     /** 拖进中间区域时顶部出提示，拖出/松手就消失，不挡手指。 */
     private fun updateCircleHint(show: Boolean) {
@@ -1490,7 +1485,6 @@ class FloatingDotService : Service() {
         if (circleHint?.visibility == View.VISIBLE)
             circleHint?.visibility = View.INVISIBLE
     }
-
     // ---------- 任务停止常驻钮 + 后台任务通知同步 ----------
 
     /**
@@ -1557,7 +1551,6 @@ class FloatingDotService : Service() {
             EXTRA_REOPEN_DOT)
         stopSelf()
     }
-
     // ---------- 长按说话 / 唤醒听一句 ----------
     /** 唤醒命中立刻弹底部胶囊（正在倾听...），同一轮识别接着听，
      *  实时文字刷进胶囊；不拉 AP、不等主界面。 */
@@ -3698,7 +3691,6 @@ class FloatingDotService : Service() {
             WakeService.releaseStandbyForSession(micHoldToken, this)
         }
     }
-
     // ---------- 小窗发送 / 任务状态 ----------
     internal fun sendFromPanel() {
         val text = inputView?.text?.toString()?.trim().orEmpty()
