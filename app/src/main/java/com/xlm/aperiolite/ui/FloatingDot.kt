@@ -1234,9 +1234,18 @@ class FloatingDotService : Service() {
 
     /** 光点外部点击可收回；PANEL/WAKE 不监听窗外点击，保持小窗。 */
     private fun onOutsideTouch(e: MotionEvent) {
-        if (e.actionMasked == MotionEvent.ACTION_OUTSIDE &&
-            mode == Mode.DOT && !appForeground)
-            showEdge(animated = true)
+        if (e.actionMasked != MotionEvent.ACTION_OUTSIDE) return
+        // 点到悬浮窗外应能继续操作底层应用，同时收起 AP 窗口。
+        // 输入法打开/输入框仍聚焦时不因误触键盘区域丢失草稿。
+        val editorFocused = inputView?.hasFocus() == true ||
+            wakeInput?.hasFocus() == true
+        if (imeBottomInset > 0 || editorFocused) return
+        when (mode) {
+            Mode.DOT -> if (!appForeground) showEdge(animated = true)
+            Mode.PANEL -> showEdge(animated = true)
+            Mode.WAKE -> closeWakeSheet()
+            else -> Unit
+        }
     }
 
     internal fun scheduleIdle() {
