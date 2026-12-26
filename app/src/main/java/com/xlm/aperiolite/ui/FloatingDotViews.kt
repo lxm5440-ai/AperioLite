@@ -1466,6 +1466,7 @@ internal fun FloatingDotService.refreshStatus() {
 
 internal fun FloatingDotService.setStatus(text: String) {
     if (statusView?.text?.toString() != text) statusView?.text = text
+    orb?.activityState = OrbActivityStateLogic.fromStatus(text)
 }
 
 internal fun FloatingDotService.setBody(text: String) {

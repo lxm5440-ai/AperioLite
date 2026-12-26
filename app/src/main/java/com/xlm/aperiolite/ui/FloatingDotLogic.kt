@@ -353,3 +353,27 @@ object FloatingImeLayoutLogic {
         return originY.coerceIn(minY, maxY)
     }
 }
+
+
+/** 悬浮光点任务状态映射：让用户一眼分辨 AP 正在听、思考、执行还是等确认。 */
+enum class OrbActivityState(val orbitSpeed: Float, val active: Boolean) {
+    IDLE(0.42f, false), LISTENING(0.78f, true), THINKING(1.85f, true),
+    EXECUTING(2.45f, true), WAITING_CONFIRMATION(0.22f, true),
+    SPEAKING(1.12f, true), ERROR(0.18f, true)
+}
+
+object OrbActivityStateLogic {
+    fun fromStatus(status: String): OrbActivityState {
+        val s = status.trim().lowercase()
+        return when {
+            s.isEmpty() -> OrbActivityState.IDLE
+            listOf("等你确认", "等待确认", "请确认", "待授权").any { it in s } -> OrbActivityState.WAITING_CONFIRMATION
+            listOf("倾听", "聆听", "正在听", "在听", "识别语音").any { it in s } -> OrbActivityState.LISTENING
+            listOf("朗读", "正在说", "语音回复", "播报中").any { it in s } -> OrbActivityState.SPEAKING
+            listOf("失败", "出错", "错误", "异常").any { it in s } -> OrbActivityState.ERROR
+            listOf("执行", "操作中", "正在打开", "正在点击", "任务运行").any { it in s } -> OrbActivityState.EXECUTING
+            listOf("处理中", "思考", "生成中", "正在生成").any { it in s } -> OrbActivityState.THINKING
+            else -> OrbActivityState.IDLE
+        }
+    }
+}

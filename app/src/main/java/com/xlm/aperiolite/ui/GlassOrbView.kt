@@ -43,6 +43,14 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
             field = value
             invalidate()
         }
+    var activityState: OrbActivityState = OrbActivityState.IDLE
+        set(value) {
+            if (field == value) return
+            field = value
+            busy = value.active
+            invalidate()
+        }
+
 
     private var phase = 0f
     private var phaseStartAt = 0L
@@ -115,9 +123,9 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         val cy = h * 0.5f
         val motion = phase * (Math.PI * 2.0).toFloat()
         val breathe = if (edgeMode) 0f else
-            (sin(motion.toDouble()) * 0.025).toFloat()
+            (sin(motion.toDouble()) * if (activityState == OrbActivityState.LISTENING) 0.055 else 0.025).toFloat()
         val coreRadius = radius * (0.49f + breathe)
-        val orbitAngle = motion * if (busy) 2.1f else 0.42f
+        val orbitAngle = motion * activityState.orbitSpeed
 
         // 两种可选形态：星环能量与星芒粒子；默认使用星环，不再只是单颗球。
         if (style == "halo") {
