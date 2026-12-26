@@ -13,7 +13,7 @@ object ConnectorRegistry {
 
     enum class Kind { GITHUB, MCP, GMAIL, OUTLOOK }
 
-    enum class Health { CONNECTED, NEEDS_CONFIG, NEEDS_AUTH, DISABLED, ERROR }
+    enum class Health { CONNECTED, NEEDS_CONFIG, NEEDS_AUTH, NEEDS_CHECK, DISABLED, ERROR }
 
     data class Snapshot(
         val id: String,
@@ -50,14 +50,16 @@ object ConnectorRegistry {
                 !server.enabled -> Health.DISABLED
                 !server.tokenReadable -> Health.ERROR
                 server.lastError.isNotBlank() -> Health.ERROR
+                server.lastCheckedAtMs <= 0L -> Health.NEEDS_CHECK
                 else -> Health.CONNECTED
             }
             val summary = when {
                 !server.enabled -> "已停用"
                 !server.tokenReadable -> "令牌无法解密"
                 server.lastError.isNotBlank() -> "连接异常"
+                server.lastCheckedAtMs <= 0L -> "已启用 · 待验证连接"
                 server.lastToolCount > 0 -> "${server.lastToolCount} 个工具"
-                else -> "已启用（待发现工具）"
+                else -> "已验证 · 暂无可用工具"
             }
             out += Snapshot(
                 id = "mcp:${server.name}",
@@ -103,6 +105,7 @@ object ConnectorRegistry {
         Health.CONNECTED -> "已连接"
         Health.NEEDS_CONFIG -> "待配置"
         Health.NEEDS_AUTH -> "待授权"
+        Health.NEEDS_CHECK -> "待验证"
         Health.DISABLED -> "已停用"
         Health.ERROR -> "异常"
     }
