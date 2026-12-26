@@ -1139,17 +1139,9 @@ class Store(ctx: Context) {
         } ?: "halo"
         set(v) { sp.edit().putString("dot_style",
             if (v in setOf("core", "halo", "spark")) v else "halo").apply() }
-    /** Secondary highlight color used by the orb's two-tone glow. */
     var dotAccentColor: String
-        get() = str("dot_accent_color", "#B8E6FF").takeIf {
-            it.matches(Regex("#[0-9A-Fa-f]{6}"))
-        } ?: "#B8E6FF"
-        set(v) {
-            val safe = v.trim().uppercase().takeIf {
-                it.matches(Regex("#[0-9A-F]{6}"))
-            } ?: "#B8E6FF"
-            sp.edit().putString("dot_accent_color", safe).apply()
-        }
+        get() = str("dot_accent_color", "#B8E6FF").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#B8E6FF"
+        set(v) { sp.edit().putString("dot_accent_color", v.trim().uppercase().takeIf { it.matches(Regex("#[0-9A-F]{6}")) } ?: "#B8E6FF").apply() }
     var dotSize: Int
         get() = int("dot_size", 68).coerceIn(40, 112)
         set(v) { sp.edit().putInt("dot_size", v.coerceIn(40, 112)).apply() }
