@@ -98,6 +98,11 @@ object BrowserAutomation {
         sensitive: Boolean = false, submit: Boolean = false,
         direction: String = "", amount: Int = 0, timeoutMs: Long = 0
     ): Outcome {
+        if (isManualTakeover(ctx))
+            return Outcome(false,
+                "用户正在手动接管浏览器，自动操作已暂停，未派发新命令。" +
+                    "交回 AP 后必须先读取当前网页状态，再根据新状态规划；" +
+                    "不能重放接管前的旧步骤。")
         if (action !in ACTIONS)
             return Outcome(false, "不认识的网页动作「$action」，未执行")
         val cleanUrl = if (action == "open") {
