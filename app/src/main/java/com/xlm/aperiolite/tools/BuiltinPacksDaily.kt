@@ -306,6 +306,20 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             if (pair == null) ToolResult(false, "没识别出仓库，请提供 owner/repo。")
             else GithubConnector.listWorkflowRuns(ctx, pair.first, pair.second)
         },
+        SimpleTool("GitHub Actions报错日志", "github_action_logs",
+            "拉取并解压 GitHub Actions 构建失败日志，提取报错行（不传 run_id 时自动查最近一次失败构建）；参数提供 owner/repo、Actions run 链接或 JSON {repository, run_id}",
+            listOf("看报错日志", "构建报错", "Actions失败日志", "编译为什么失败"),
+            Risk.SAFE) { ctx, t ->
+            val pair = GithubConnector.parseRepository(t)
+            if (pair == null) ToolResult(false, "没识别出仓库，请提供 owner/repo。")
+            else {
+                val obj = runCatching { org.json.JSONObject(t.trim()) }.getOrNull()
+                val runId = obj?.optLong("run_id", 0L)?.takeIf { it > 0L }
+                    ?: Regex("/runs/(\d+)").find(t)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    ?: 0L
+                GithubConnector.getWorkflowRunFailureLog(ctx, pair.first, pair.second, runId)
+            }
+        },
         SimpleTool("Gmail收件箱", "gmail_list_messages",
             "列出最近 Gmail 邮件（只读）；需要先在账号与连接器完成 Gmail OAuth 授权",
             listOf("查看Gmail收件箱", "列出Gmail邮件", "查Gmail邮件"),

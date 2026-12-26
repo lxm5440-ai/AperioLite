@@ -20,8 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,12 +97,12 @@ fun WebTaskCard(
         mutableStateOf(BrowserAutomation.isManualTakeover(ctx))
     }
     var cancelled by remember { mutableStateOf(false) }
-    val needUserReason = remember(refreshTick) { BrowserAutomation.loadNeedUser(ctx) }
 
-    // 后台执行时每 1.5 秒自动刷新网页截图、状态与「需要我处理」提示，不用切回聊天页才更新
-    LaunchedEffect(Unit) {
+    // 实时轮询刷新：停留在聊天页也能每 1.8s 刷新一次缩略图与接管状态，无需反复切页
+    androidx.compose.runtime.LaunchedEffect(cancelled) {
+        if (cancelled) return@LaunchedEffect
         while (true) {
-            delay(1500L)
+            kotlinx.coroutines.delay(1800L)
             refreshTick++
         }
     }
@@ -133,11 +131,9 @@ fun WebTaskCard(
     }
 
     fun openBrowser() {
-        BrowserAutomation.clearNeedUser(ctx)
         val opened = runCatching {
             ctx.startActivity(Intent(ctx, GeneralBrowserActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(BrowserAutomation.EXTRA_BACKGROUND, false)
             })
         }.isSuccess
         if (!opened) onNotice("打不开通用浏览器")
@@ -145,7 +141,6 @@ fun WebTaskCard(
 
     val subtitle = when {
         cancelled -> WebTaskCardLogic.statusText(manualTakeover, true)
-        !needUserReason.isNullOrBlank() -> "需要我处理 · $needUserReason"
         manualTakeover -> WebTaskCardLogic.statusText(true, false)
         !previewMeta?.title.isNullOrBlank() -> previewMeta!!.title
         else -> WebTaskCardLogic.statusText(false, false)

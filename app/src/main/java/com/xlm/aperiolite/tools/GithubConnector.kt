@@ -232,8 +232,8 @@ internal object GithubConnector {
                         JSONObject(raw).optString("message")
                     }.getOrDefault("").take(180)
                     val reason = when (response.code) {
-                        401 -> "令牌无效或已过期"
-                        403 -> "GitHub 拒绝访问或触发额度限制"
+                        401 -> "GitHub 令牌无效或已过期（请到设置→账号重新连接 GitHub，不要去扫手机本地目录）"
+                        403 -> "GitHub 拒绝访问或触发额度限制（请检查令牌是否含 repo / actions:read 权限）"
                         404 -> "仓库或资源不存在，或令牌没有相应权限"
                         422 -> "GitHub 不接受这些参数，可能是标题重复或内容格式不正确"
                         in 500..599 -> "GitHub 服务暂时异常"
@@ -382,6 +382,85 @@ internal object GithubConnector {
         } catch (e: Exception) {
             AppLog.swallowed("GithubConnector", e)
             ToolResult(false, "GitHub Actions 响应格式无法识别。")
+        }
+    }
+
+    /** 下载并解压指定 GitHub Actions 运行的失败日志尾部（runId<=0 时自动找最近一次失败构建）。 */
+    fun getWorkflowRunFailureLog(ctx: Context, owner: String, repo: String, runId: Long = 0L): ToolResult {
+        val tk = token(ctx)
+        if (tk.isBlank()) return ToolResult(false, "GitHub 账号尚未连接：先到设置→账号填写并验证访问令牌。")
+        val targetRunId = if (runId > 0L) runId else {
+            val runsRes = request(ctx, "GET", "repos/$owner/$repo/actions/runs?status=failure&per_page=1")
+            if (!runsRes.ok) return runsRes
+            val arr = runCatching { JSONObject(runsRes.text).optJSONArray("workflow_runs") }.getOrNull()
+            val first = arr?.optJSONObject(0)
+                ?: return ToolResult(true, "$owner/$repo 近期没有失败的 Actions 构建记录。")
+            first.optLong("id", 0L)
+        }
+        if (targetRunId <= 0L) return ToolResult(false, "未找到有效的 Actions run_id。")
+        val url = "${API}repos/$owner/$repo/actions/runs/$targetRunId/logs"
+        if (!HostGuard.requireHttpsForKey(url, tk) || !HostGuard.hostMatches(url, "api.github.com")) {
+            return ToolResult(false, "GitHub 日志地址安全校验失败。")
+        }
+        return try {
+            val req = Request.Builder().url(url)
+                .header("User-Agent", "AperioLite")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("Authorization", "Bearer $tk")
+                .get().build()
+            SharedHttp.client(connectSec = 15, readSec = 35, writeSec = 15, callSec = 50)
+                .newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val hint = when (resp.code) {
+                            401 -> "令牌无效或已过期，请重新连接 GitHub"
+                            403 -> "缺少 actions:read 权限或触发限流"
+                            404 -> "该运行日志不存在或已过期（可能被清理）"
+                            else -> "HTTP ${resp.code}"
+                        }
+                        return ToolResult(false, "拉取 Actions 日志失败：$hint")
+                    }
+                    val bodyStream = resp.body?.byteStream()
+                        ?: return ToolResult(false, "Actions 日志响应为空。")
+                    val errorLines = mutableListOf<String>()
+                    val tailLines = ArrayDeque<String>()
+                    var filesRead = 0
+                    java.util.zip.ZipInputStream(bodyStream).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null && filesRead < 12) {
+                            if (!entry.isDirectory && entry.name.endsWith(".txt")) {
+                                filesRead++
+                                val text = zis.bufferedReader(Charsets.UTF_8).readText()
+                                text.lineSequence().forEach { line ->
+                                    val clean = line.trim()
+                                    if (clean.isEmpty()) return@forEach
+                                    val lower = clean.lowercase()
+                                    if (lower.startsWith("e: ") || lower.contains("error:") ||
+                                        lower.contains("exception") || lower.contains("failed:") ||
+                                        lower.contains("##[error]")) {
+                                        if (errorLines.size < 60) errorLines.add("[${entry.name.substringAfterLast('/')}] $clean")
+                                    }
+                                    tailLines.addLast("[${entry.name.substringAfterLast('/')}] $clean")
+                                    if (tailLines.size > 40) tailLines.removeFirst()
+                                }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                    val outLines = if (errorLines.isNotEmpty()) errorLines else tailLines.toList()
+                    if (outLines.isEmpty()) ToolResult(true, "已拉取 run #$targetRunId 日志，但未提取到可读文本。")
+                    else ToolResult(
+                        true,
+                        "$owner/$repo Actions run #$targetRunId 报错摘要：
+" +
+                            outLines.joinToString("
+").take(4000)
+                    )
+                }
+        } catch (e: Exception) {
+            AppLog.swallowed("GithubConnector", e)
+            ToolResult(false, "拉取或解压 Actions 日志失败：${com.xlm.aperiolite.core.ErrorText.of(e, "网络或解析异常")}")
         }
     }
 

@@ -141,7 +141,9 @@ object ModelShortlist {
             "ci", "CI", "工作流", "workflow", "打包成功", "打包失败"),
         "github_repositories" to listOf("我的仓库", "仓库列表", "有哪些仓库"),
         "github_list_issues" to listOf("issue", "Issue", "仓库问题"),
-        "github_list_pull_requests" to listOf("PR", "pr", "拉取请求", "合并请求"))
+        "github_list_pull_requests" to listOf("PR", "pr", "拉取请求", "合并请求"),
+        "github_action_logs" to listOf("报错日志", "失败日志", "编译报错",
+            "为什么失败", "看报错", "CI报错", "构建报错"))
 
     /** 一个工具的口语说法：内置表优先；外装插件用中文名
      *  抽简称（去掉「工具/插件/应用」后缀，登记/记录这类
