@@ -443,6 +443,13 @@ object MailConnectorFacade {
         return Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$").matches(clean)
     }
 
+    /** Count only mail actions currently authorized by the saved OAuth configuration. */
+    fun availableToolCount(ctx: Context, provider: Provider): Int {
+        if (status(ctx, provider).state != HealthState.CONNECTED) return 0
+        val config = getConfig(ctx, provider) ?: return 0
+        return if (hasSendPermission(config)) 3 else 2
+    }
+
     /** 判断当前 OAuth 配置是否包含显式授予的邮件发送权限。 */
     internal fun hasSendPermission(config: OAuthConfig): Boolean {
         val required = if (config.provider == Provider.GMAIL)
