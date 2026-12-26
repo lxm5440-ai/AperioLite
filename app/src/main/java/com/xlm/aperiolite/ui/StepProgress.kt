@@ -402,3 +402,24 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
         }
     }
 }
+
+/** Chat message readability and retry-hint rules (pure, unit-testable). */
+object ChatReadabilityLogic {
+    const val LONG_MESSAGE_CHARS = 900
+
+    fun isFailureStep(what: String): Boolean =
+        listOf("执行失败", "调用失败", "未正常回答", "没返回内容", "超时", "网络异常")
+            .any { it in what }
+
+    fun shouldOfferRetry(steps: List<Pair<Long, String>>): Boolean =
+        steps.any { isFailureStep(it.second) }
+
+    fun isLongMessage(text: String): Boolean =
+        text.trim().length > LONG_MESSAGE_CHARS
+
+    fun collapsedPreview(text: String, maxChars: Int = 360): String {
+        val clean = text.trim()
+        if (clean.length <= maxChars) return clean
+        return clean.take(maxChars).trimEnd() + "…"
+    }
+}

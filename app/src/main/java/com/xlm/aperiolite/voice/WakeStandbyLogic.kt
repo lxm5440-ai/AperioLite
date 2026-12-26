@@ -132,3 +132,23 @@ object WakeStandbyLogic {
             c.get(java.util.Calendar.MINUTE))
     }
 }
+
+/** Post-voice restoration and wake-suppression guards (pure, unit-testable). */
+object VoiceExitGuard {
+    enum class ReturnTarget {
+        FLOATING_PANEL,
+        PREVIOUS_APP
+    }
+
+    /** Prevent background wake detection from silently restarting when the user disabled it. */
+    fun shouldAutoStartStandby(
+        wakeDesired: Boolean,
+        userDisabledWake: Boolean,
+        isVoiceSessionActive: Boolean,
+        hasMicPermission: Boolean
+    ): Boolean = wakeDesired && !userDisabledWake && !isVoiceSessionActive && hasMicPermission
+
+    /** Always return to the floating panel if it was open before voice; otherwise restore previous app. */
+    fun returnTargetAfterVoice(wasFloatingPanelOpen: Boolean): ReturnTarget =
+        if (wasFloatingPanelOpen) ReturnTarget.FLOATING_PANEL else ReturnTarget.PREVIOUS_APP
+}

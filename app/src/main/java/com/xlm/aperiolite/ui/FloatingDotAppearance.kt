@@ -95,3 +95,32 @@ internal fun FloatingDotService.refreshDotAppearance() {
     runCatching { wm?.updateViewLayout(overlay, lp) }
         .onFailure { AppLog.swallowed("FloatingDot", it) }
 }
+
+/** Curated, high-contrast floating orb presets for user customization. */
+data class OrbAppearancePreset(
+    val id: String,
+    val label: String,
+    val tintHex: String,
+    val accentHex: String,
+    val glow: Float,
+    val motion: Float,
+    val coreScale: Float
+)
+
+object OrbAppearancePresets {
+    val ALL: List<OrbAppearancePreset> = listOf(
+        OrbAppearancePreset("aurora", "极光青蓝", "#40A0FF", "#B8E6FF", glow = 0.78f, motion = 1.0f, coreScale = 1.0f),
+        OrbAppearancePreset("obsidian", "曜石紫光", "#7C5CFF", "#D9CCFF", glow = 0.85f, motion = 1.15f, coreScale = 0.96f),
+        OrbAppearancePreset("minimal", "极简雾白", "#E8EFFB", "#FFFFFF", glow = 0.45f, motion = 0.65f, coreScale = 0.92f),
+        OrbAppearancePreset("ember", "暖阳珊瑚", "#FF7D69", "#FFD4C4", glow = 0.72f, motion = 0.95f, coreScale = 1.04f)
+    )
+
+    fun byId(id: String): OrbAppearancePreset =
+        ALL.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: ALL.first()
+
+    /** Clamp custom appearance parameters so the orb never vanishes or crowds other apps. */
+    fun clampSizeDp(sizeDp: Int): Int = sizeDp.coerceIn(38, 72)
+    fun clampOpacity(opacity: Float): Float = opacity.coerceIn(0.45f, 1.0f)
+    fun clampGlow(glow: Float): Float = glow.coerceIn(0.0f, 1.0f)
+    fun clampMotion(motion: Float): Float = motion.coerceIn(0.3f, 1.8f)
+}
