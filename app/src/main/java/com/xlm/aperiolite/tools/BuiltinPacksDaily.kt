@@ -297,6 +297,30 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             Risk.SAFE) { ctx, t ->
             MailConnectorFacade.readMessage(ctx, MailConnectorFacade.Provider.OUTLOOK,
                 t.trim().removeSurrounding("\\\""))
+        },
+        SimpleTool("发送Gmail邮件", "gmail_send_message",
+            "发送 Gmail 邮件。参数 JSON：{\\"to\\":\\"收件人邮箱\\",\\"subject\\":\\"主题\\",\\"body\\":\\"正文\\"}。必须先向用户展示收件人、主题并经过确认；账号需主动授予 gmail.send 权限。",
+            listOf("发送Gmail邮件", "用Gmail发邮件", "Gmail发送邮件"),
+            Risk.CONFIRM) { ctx, t ->
+            val obj = runCatching { org.json.JSONObject(t) }.getOrNull()
+            if (obj == null) ToolResult(false, "邮件参数格式不正确，未发送。请提供 to、subject、body。")
+            else MailConnectorFacade.sendMessage(
+                ctx, MailConnectorFacade.Provider.GMAIL,
+                obj.optString("to"), obj.optString("subject"), obj.optString("body"),
+                confirmed = true
+            )
+        },
+        SimpleTool("发送Outlook邮件", "outlook_send_message",
+            "发送 Outlook 邮件。参数 JSON：{\\"to\\":\\"收件人邮箱\\",\\"subject\\":\\"主题\\",\\"body\\":\\"正文\\"}。必须先向用户展示收件人、主题并经过确认；账号需主动授予 Mail.Send 权限。",
+            listOf("发送Outlook邮件", "用Outlook发邮件", "Outlook发送邮件"),
+            Risk.CONFIRM) { ctx, t ->
+            val obj = runCatching { org.json.JSONObject(t) }.getOrNull()
+            if (obj == null) ToolResult(false, "邮件参数格式不正确，未发送。请提供 to、subject、body。")
+            else MailConnectorFacade.sendMessage(
+                ctx, MailConnectorFacade.Provider.OUTLOOK,
+                obj.optString("to"), obj.optString("subject"), obj.optString("body"),
+                confirmed = true
+            )
         }
     ))
 
