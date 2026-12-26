@@ -702,11 +702,11 @@ class FloatingDotService : Service() {
 
 
 
-    private fun refreshCallSheet() = refreshCallSheetViews(
+    internal fun refreshCallSheet() = refreshCallSheetViews(
         callStatusView, callScreenBtn, callOverlayStatus,
         callOverlayScreenOn, ::dp)
 
-    private fun showCallSheet() {
+    internal fun showCallSheet() {
         if (root == null) return
         mode = Mode.CALL
         handler.removeCallbacks(idleRunnable)
@@ -718,7 +718,7 @@ class FloatingDotService : Service() {
     }
 
     /** 通话结束收胶囊：原本开着光点就贴边，没开就整服务停掉。 */
-    private fun hideCallSheetInternal() {
+    internal fun hideCallSheetInternal() {
         if (mode != Mode.CALL) return
         stopWakeForeground()
         handler.removeCallbacks(idleRunnable)
@@ -3477,7 +3477,7 @@ class FloatingDotService : Service() {
         internal const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
         internal const val ACTION_WAKE_LISTEN = "com.xlm.aperiolite.DOT_WAKE_LISTEN"
         internal const val ACTION_WAKE_FINAL = "com.xlm.aperiolite.DOT_WAKE_FINAL"
-        private const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
+        internal const val ACTION_CALL_OVERLAY = "com.xlm.aperiolite.DOT_CALL"
         private const val ACTION_STOP_TASK =
             FloatingTaskNotification.ACTION_STOP_TASK
 
