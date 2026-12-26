@@ -1181,6 +1181,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             runCatching { android.graphics.Color.parseColor(dotAccentColor) }
                                 .getOrDefault(android.graphics.Color.rgb(184, 230, 255))
                         }
+                        if (appearanceTab == "dot") {
                         SectionCard("悬浮光点", "实时预览，所有形态、颜色、光效与尺寸均可自由定制") {
                             Box(
                                 Modifier.fillMaxWidth()
@@ -1518,6 +1519,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                             }, modifier = Modifier.fillMaxWidth()) {
                                 Text("恢复光点默认", color = Ink)
                             }
+                        }
                         }
                         Text("背景图片", color = SubInk, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

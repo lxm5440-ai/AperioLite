@@ -3820,4 +3820,29 @@ class Store(ctx: Context) {
         root.remove(name)
         prefs.edit().putString("appearance_presets_json", root.toString()).apply()
     }
+
+    // ---------- 外观预设导出 / 导入（换机/备份可直接复用） ----------
+    fun exportAppearancePresetsJson(): String =
+        prefs.getString("appearance_presets_json", "{}") ?: "{}"
+
+    fun importAppearancePresetsJson(rawJson: String): Int {
+        val incoming = runCatching { org.json.JSONObject(rawJson.trim()) }.getOrNull() ?: return 0
+        val current = runCatching {
+            org.json.JSONObject(prefs.getString("appearance_presets_json", "{}") ?: "{}")
+        }.getOrDefault(org.json.JSONObject())
+        var count = 0
+        val keys = incoming.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = incoming.optJSONObject(k)
+            if (k.isNotBlank() && v != null) {
+                current.put(k, v)
+                count++
+            }
+        }
+        if (count > 0) {
+            prefs.edit().putString("appearance_presets_json", current.toString()).apply()
+        }
+        return count
+    }
 }

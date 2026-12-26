@@ -628,6 +628,22 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     titleBox.addView(status)
     header.addView(titleBox, LinearLayout.LayoutParams(
         0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(TextView(this).apply {
+        text = "停止"
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        minWidth = dp(52); minHeight = dp(42)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.rgb(225, 83, 79))
+        }
+        setOnClickListener { stopTaskFromOverlay() }
+    }, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)).apply {
+        rightMargin = dp(8)
+    })
     header.addView(TextView(this).apply {
         text = "收起"
         gravity = Gravity.CENTER
