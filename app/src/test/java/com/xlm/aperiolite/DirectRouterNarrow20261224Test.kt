@@ -103,7 +103,8 @@ class DirectRouterNarrow20261224Test {
         assertEquals("datetime", routed("现在几点"))
         assertEquals("datetime", routed("现在几点？"))
         assertEquals("capability_list", routed("你能做什么"))
-        assertEquals("web_search", routed("今天北京天气怎么样"))
+        // 搜索必须走 Agent 回传聊天模型总结，不能直贴 RSS 原文
+        assertNull(routed("今天北京天气怎么样"))
         // 句首明确命令：改图/生成/清理/删除/内容型优先
         assertEquals("remove_watermark", routed("去水印"))
         assertEquals("remove_watermark", routed("去掉照片里的水印"))
@@ -118,12 +119,22 @@ class DirectRouterNarrow20261224Test {
         assertEquals("delete_files", routed("删除文件报告"))
         assertEquals("chat_manage", routed("删除对话旧名"))
         assertEquals("translate_text", routed("翻译电量"))
-        assertEquals("web_search", routed("搜索现在几点"))
+        assertNull(routed("搜索现在几点"))
         // 填入插件不被能力清单吞
         assertEquals("script_0123456789abcdef",
             routed("张三 男 44岁 左下6根管治疗 300元 填入口腔就诊登记工具"))
         assertEquals("script_0123456789abcdef",
             routed("能不能帮我填入口腔就诊登记：张三 44岁 根管300"))
+    }
+
+    @Test fun webSearchAlwaysReturnsThroughModelForSynthesis() {
+        for (q in listOf(
+                "搜索今天的AI新闻",
+                "帮我搜GitHub今天热门项目",
+                "今天北京天气怎么样",
+                "查一下最新股价")) {
+            assertNull(q, routed(q))
+        }
     }
 
     @Test fun contextEmotionRhetoricalMultiStepGoToModel() {

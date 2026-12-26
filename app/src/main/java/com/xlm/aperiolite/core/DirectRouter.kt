@@ -958,6 +958,10 @@ object DirectRouter {
         // 不行/拍照吗/删除对话旧名吗）放行模型。
         val question = isDirectQuestionShape(t)
         for (nameEn in candidates) {
+            // 搜索结果必须回到聊天模型做归纳，而不是把搜索引擎
+            // RSS/网页片段原样贴给用户。web_search 只经 Agent
+            // 工具循环调用；模型拿到真结果后负责提炼并给来源链接。
+            if (nameEn == "web_search") continue
             val tool = prepared.firstOrNull { it.nameEn == nameEn }
                 ?: continue
             if (tool.risk == Risk.BLOCK) continue
