@@ -17,6 +17,12 @@ internal object McpDynamicTools {
     private const val PREFIX = "mcp_server_"
     private const val MAX_TOOLS_PER_SERVER = 40
 
+    fun clear() {
+        PluginRegistry.manifests()
+            .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
+            .forEach { PluginRegistry.unregister(it.id) }
+    }
+
     fun sync(ctx: Context, hostVersionCode: Int) {
         // 动态目录由 MCP 服务器开关与验证状态决定；先移除旧快照，
         // 再从本地验证缓存重建，不在注册阶段发起网络请求。
