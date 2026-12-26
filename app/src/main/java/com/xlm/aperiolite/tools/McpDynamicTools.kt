@@ -15,7 +15,7 @@ import org.json.JSONObject
  */
 internal object McpDynamicTools {
     private const val PREFIX = "mcp_server_"
-    private const val MAX_TOOLS_PER_SERVER = 80
+    private const val MAX_TOOLS_PER_SERVER = 40
 
     fun sync(ctx: Context, hostVersionCode: Int) {
         // 动态目录由 MCP 服务器开关与验证状态决定；先移除旧快照，
@@ -65,7 +65,7 @@ internal object McpDynamicTools {
     }
 
     internal fun safeInputSchema(raw: String): String {
-        if (raw.length > 12000) return EMPTY_SCHEMA
+        if (raw.length > 4000) return EMPTY_SCHEMA
         return runCatching {
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
                 if (depth > 3) return null
@@ -124,7 +124,7 @@ internal object McpDynamicTools {
             val root = sanitizeNode(JSONObject(raw), 0)
                 ?.takeIf { it.optString("type") == "object" }
                 ?: return EMPTY_SCHEMA
-            root.toString().take(12000)
+            root.toString().take(4000)
         }.getOrDefault(EMPTY_SCHEMA)
     }
 
