@@ -298,12 +298,22 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
     if (userText.isNotBlank() && ExternalTaint.isDeclined(
             t.nameEn, arg, userText))
         return GateDecision.REFUSED to "declined"
+    // 邮件外发即使来自用户本人明确指令，也必须经过独立确认；
+    // 不把「用户说了发送」等同于「用户已确认最终收件人/主题/正文」。
+    // 确认通过后 confirmedArgAfterUserConfirm 会记住同范围批准，
+    // 第二次进入闸门才放行。
+    val sensitiveMailWrite = t.nameEn in setOf(
+        "gmail_send_message", "outlook_send_message")
+    val mailNeedsConfirm = sensitiveMailWrite &&
+        ExternalTaint.needsConfirm(
+            t.nameEn, arg, "", tainted = true)
     val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
         isPaymentFinalStep = paymentConfirmNeeded(t, arg),
         destroysSystem = t.risk == Risk.BLOCK,
-        fromExternalContent = effectiveTainted,
-        isSendOrDelete = ExternalTaint.needsConfirm(
-            t.nameEn, arg, userText, effectiveTainted))
+        fromExternalContent = effectiveTainted || mailNeedsConfirm,
+        isSendOrDelete = mailNeedsConfirm ||
+            ExternalTaint.needsConfirm(
+                t.nameEn, arg, userText, effectiveTainted))
     return when (gate) {
         com.xlm.aperiolite.core.FinalGate.DESTROY_SYSTEM ->
             GateDecision.REFUSED to ""
