@@ -31,6 +31,8 @@ class ScreenShareService : Service() {
     private var lastFrameAt = 0L
     private var paused = false
     private var screenOffReceiver: BroadcastReceiver? = null
+    private var topGlowView: android.view.View? = null
+    private var topGlowAnimator: android.animation.ValueAnimator? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,7 +49,12 @@ class ScreenShareService : Service() {
             paused = !paused
             ScreenShareSession.latestImageDataUri = ""
             ScreenShareSession.active = !paused
-            if (!paused) lastFrameAt = 0L
+            if (!paused) {
+                lastFrameAt = 0L
+                showTopGlow()
+            } else {
+                hideTopGlow()
+            }
             updateNotification()
             android.widget.Toast.makeText(
                 this,
@@ -125,6 +132,7 @@ class ScreenShareService : Service() {
                 }
             }, android.os.Handler(mainLooper))
             ScreenShareSession.active = true
+            showTopGlow()
             android.widget.Toast.makeText(
                 this,
                 "● 已开启屏幕共享（可点「说话」边看边问，通知栏可停止）",
@@ -211,7 +219,71 @@ class ScreenShareService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n)
     }
 
+    private fun showTopGlow() {
+        if (topGlowView != null) return
+        if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) return
+        runCatching {
+            val wm = getSystemService(android.view.WindowManager::class.java) ?: return
+            val barHeight = (4 * resources.displayMetrics.density).toInt().coerceAtLeast(3)
+            val drawable = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    android.graphics.Color.parseColor("#0038BDF8"),
+                    android.graphics.Color.parseColor("#FF38BDF8"),
+                    android.graphics.Color.parseColor("#FF818CF8"),
+                    android.graphics.Color.parseColor("#FFF472B6"),
+                    android.graphics.Color.parseColor("#00F472B6")
+                )
+            )
+            val view = android.view.View(this).apply {
+                background = drawable
+                alpha = 0.85f
+            }
+            val type = if (Build.VERSION.SDK_INT >= 26)
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION")
+                android.view.WindowManager.LayoutParams.TYPE_PHONE
+            val lp = android.view.WindowManager.LayoutParams(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                barHeight,
+                type,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = 0
+            }
+            wm.addView(view, lp)
+            topGlowView = view
+            topGlowAnimator = android.animation.ValueAnimator.ofFloat(0.55f, 1f).apply {
+                duration = 1600L
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                addUpdateListener { anim ->
+                    topGlowView?.alpha = anim.animatedValue as Float
+                }
+                start()
+            }
+        }.onFailure { AppLog.swallowed("ScreenShareService", it) }
+    }
+
+    private fun hideTopGlow() {
+        runCatching { topGlowAnimator?.cancel() }.onFailure { AppLog.swallowed("ScreenShareService", it) }
+        topGlowAnimator = null
+        topGlowView?.let { v ->
+            runCatching {
+                getSystemService(android.view.WindowManager::class.java)?.removeView(v)
+            }.onFailure { AppLog.swallowed("ScreenShareService", it) }
+        }
+        topGlowView = null
+    }
+
     private fun stopCapture() {
+        hideTopGlow()
         ScreenShareSession.clear()
         screenOffReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
