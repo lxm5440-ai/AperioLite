@@ -137,6 +137,7 @@ class FloatingDotService : Service() {
     internal var bodyView: TextView? = null
     internal var userBubble: TextView? = null
     internal var chatScroll: ScrollView? = null
+    @Volatile internal var chatFollowBottom: Boolean = true
     internal var panelChatColumn: LinearLayout? = null
     internal var panelHistoryColumn: LinearLayout? = null
     internal var wakeHistoryColumn: LinearLayout? = null
@@ -769,11 +770,12 @@ class FloatingDotService : Service() {
         val lp = WindowManager.LayoutParams(
             edgeW, edgeH,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
             x = edgeX(); DisplayRefresh.applyTo(this, this@FloatingDotService)
             y = clampY(anchorY, edgeH)
         }
@@ -1201,6 +1203,25 @@ class FloatingDotService : Service() {
         applyModeVisuals()
         refreshStatus()
         scheduleIdle()
+    }
+
+    /**
+     * Overlay windows are not focusable by default so the floating dot does
+     * not steal keyboard focus. Enable IME focus only while an in-window
+     * editor is active; ADJUST_RESIZE then keeps the editor above the keyboard.
+     */
+    internal fun setOverlayImeFocus(enabled: Boolean) {
+        val lp = params ?: return
+        val view = root ?: return
+        val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val nextFlags = if (enabled) lp.flags and notFocusable.inv()
+            else lp.flags or notFocusable
+        if (lp.flags == nextFlags) return
+        lp.flags = nextFlags
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+        runCatching { wm?.updateViewLayout(view, lp) }
+            .onFailure { AppLog.swallowed("FloatingDotIme", it) }
     }
 
     private fun moveTo(x: Int, y: Int, w: Int, h: Int, animated: Boolean) {

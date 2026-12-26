@@ -711,9 +711,22 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
     })
     val scroll = ScrollView(this).apply {
         isVerticalScrollBarEnabled = false
+        isFillViewport = true
+        overScrollMode = View.OVER_SCROLL_NEVER
         addView(chatCol)
+        setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            val child = getChildAt(0)
+            val distance = (child?.height ?: 0) - height - scrollY
+            chatFollowBottom = distance <= dp(40)
+        }
     }
     chatScroll = scroll
+    chatCol.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        if (chatFollowBottom) scroll.post {
+            if (chatFollowBottom) scroll.fullScroll(View.FOCUS_DOWN)
+        }
+    }
+    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     box.addView(scroll, LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -760,7 +773,16 @@ internal fun FloatingDotService.buildPanel(): LinearLayout {
             }
             override fun afterTextChanged(s: Editable?) {}
         })
-        setOnFocusChangeListener { _, has -> if (has) scheduleIdle() }
+        setOnFocusChangeListener { _, has ->
+            setOverlayImeFocus(has)
+            if (has) {
+                scheduleIdle()
+                chatScroll?.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
+            } else handler.postDelayed({
+                if (inputView?.hasFocus() != true &&
+                    wakeInput?.hasFocus() != true) setOverlayImeFocus(false)
+            }, 250L)
+        }
     }
     inputView = input
     box.addView(input, LinearLayout.LayoutParams(
@@ -1126,6 +1148,11 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
             override fun afterTextChanged(s: Editable?) {}
         })
         setOnFocusChangeListener { _, has ->
+            setOverlayImeFocus(has)
+            if (!has) handler.postDelayed({
+                if (inputView?.hasFocus() != true &&
+                    wakeInput?.hasFocus() != true) setOverlayImeFocus(false)
+            }, 250L)
             // 点输入框打字 = 不听了：停听、取消连续对话自动续听，
             // 不让两边抢麦，答完也不再自动开麦
             if (has) {
