@@ -135,8 +135,10 @@ class ToolOrchestratorTest {
             }
         }
         assertFalse(sensitiveExecuted)
-        assertEquals("confirmation_required",
-            report.outcomes.single().blockedReason)
+        assertEquals("primary_read",
+            report.outcomes.single().executedTool)
+        assertEquals(ToolOrchestrator.VerifyStatus.FAILURE,
+            report.outcomes.single().verifyStatus)
     }
 
     @Test fun longPartialSuccessCannotBeMarkedVerified() {
@@ -182,8 +184,7 @@ class ToolOrchestratorTest {
     }
 
     @Test fun loopGuardBlocksRepeatedCalls() {
-        val guard = ToolOrchestrator.LoopGuard(maxSameCall = 2, maxTotalCalls = 10)
-        assertTrue(guard.allow("list_repos", "owner/repo").first)
+        val guard = ToolOrchestrator.LoopGuard(maxTotalCalls = 10)
         assertTrue(guard.allow("list_repos", "owner/repo").first)
         assertFalse(guard.allow("list_repos", "owner/repo").first)
     }
@@ -208,10 +209,25 @@ class ToolOrchestratorTest {
             if (tool == "primary_tool") ToolResult(false, "HTTP 503")
             else ToolResult(true, "#12 Fix bug")
         }
-        assertTrue(report.allVerified)
-        assertEquals("backup_tool", report.outcomes.single().executedTool)
-        assertTrue(report.outcomes.single().usedFallback)
-        assertEquals(2, SelfEvolutionEngine.snapshot().size)
+        assertFalse(report.allVerified)
+        assertEquals("primary_tool", report.outcomes.single().executedTool)
+        assertFalse(report.outcomes.single().usedFallback)
+        assertEquals(ToolOrchestrator.VerifyStatus.FAILURE,
+            report.outcomes.single().verifyStatus)
+        assertEquals(1, SelfEvolutionEngine.snapshot().size)
+    }
+
+
+    @Test fun buildPlanNeverAddsFallbackTools() {
+        val intent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库")
+        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+            ToolOrchestrator.ToolCandidate("primary", "github", setOf("仓库")),
+            ToolOrchestrator.ToolCandidate("secondary", "github", setOf("仓库"))
+        ))
+        val step = ToolOrchestrator.buildPlan(intent, ranked).steps.single()
+        assertEquals("primary", step.toolName)
+        assertTrue(step.fallbackTools.isEmpty())
+        assertTrue(step.fallbackRiskByTool.isEmpty())
     }
 
     @Test fun buildPlanSplitsSimultaneousActionsIntoDependentSteps() {
