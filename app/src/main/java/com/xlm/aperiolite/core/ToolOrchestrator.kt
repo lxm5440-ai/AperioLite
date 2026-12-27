@@ -160,7 +160,7 @@ object ToolOrchestrator {
             .sortedWith(compareByDescending<RankedCandidate> { it.totalScore }.thenBy { it.candidate.toolName })
     }
 
-    /** 3. 任务规划：支持单步与多步拆分，并自动附带备选回退工具。 */
+    /** 3. 任务规划：支持单步与多步拆分；每步固定使用选定工具，不自动换工具。 */
     fun buildPlan(
         intent: ClassifiedIntent,
         rankedCandidates: List<RankedCandidate>,
@@ -183,8 +183,6 @@ object ToolOrchestrator {
                 it.candidate.domain == segIntent.domain || segIntent.domain == "general"
             }.ifEmpty { rankedCandidates }
             val primary = segCandidates.first().candidate
-            val fallbackCandidates = segCandidates.drop(1).take(2)
-            val fallbacks = fallbackCandidates.map { it.candidate.toolName }
             PlanStep(
                 id = "step_${idx + 1}",
                 toolName = primary.toolName,
@@ -192,10 +190,9 @@ object ToolOrchestrator {
                 domain = primary.domain,
                 risk = primary.risk,
                 dependsOn = if (idx > 0) listOf("step_$idx") else emptyList(),
-                fallbackTools = fallbacks,
-                fallbackRiskByTool = fallbackCandidates.associate {
-                    it.candidate.toolName to it.candidate.risk
-                },
+                // 失败只记录当前工具结果，不自动换另一种工具重做。
+                fallbackTools = emptyList(),
+                fallbackRiskByTool = emptyMap(),
                 requiresConfirmation = primary.risk != Risk.SAFE ||
                     segIntent.actionType == ActionType.EXTERNAL_MUTATION
             )
@@ -204,7 +201,7 @@ object ToolOrchestrator {
     }
 
     /** 4. 防止工具调用死循环的滑动窗口检测器。 */
-    class LoopGuard(private val maxSameCall: Int = 2, private val maxTotalCalls: Int = 12) {
+    class LoopGuard(private val maxSameCall: Int = 1, private val maxTotalCalls: Int = 12) {
         private val counts = HashMap<String, Int>()
         private var total = 0
 
@@ -258,7 +255,7 @@ object ToolOrchestrator {
         return VerifyStatus.VERIFIED_SUCCESS
     }
 
-    /** 6. 执行完整计划：权限确认、防循环、超时、有限重试、失败回退与学习反馈。 */
+    /** 6. 执行完整计划：权限确认、防循环、超时、单次执行与学习反馈；失败不换工具、不自动重试。 */
     fun executePlan(
         plan: ExecutionPlan,
         permissionApprover: (PlanStep) -> Boolean = {
@@ -362,7 +359,7 @@ object ToolOrchestrator {
                 continue
             }
 
-            val candidates = listOf(step.toolName) + step.fallbackTools
+            // 执行计划严格固定所选工具：失败、超时或结果未知都不切换方法。\n            val candidates = listOf(step.toolName)
             var finalOutcome: StepOutcome? = null
 
             for ((idx, toolName) in candidates.withIndex()) {
