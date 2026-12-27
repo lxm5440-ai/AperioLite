@@ -1,6 +1,9 @@
 package com.xlm.aperiolite
 
 import android.content.Context
+import com.xlm.aperiolite.core.ArgKind
+import com.xlm.aperiolite.core.ArgNormalize
+import com.xlm.aperiolite.core.ArgSpec
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.TaskFlow
@@ -112,6 +115,39 @@ class TypedProtocolFlowTest {
             cur = cur.obj("a"); depth++
         }
         assertTrue(depth in 1..17)
+    }
+
+    @Test fun allToolsNormalizeParameterKeyVariants() {
+        val specs = listOf(
+            ArgSpec("filePath", required = true),
+            ArgSpec("count", kind = ArgKind.INTEGER))
+        val normalized = ArgNormalize.normalize(
+            JSONObject().put("FILE-PATH", "/tmp/a.txt")
+                .put("COUNT", "3"),
+            specs)
+        assertTrue(normalized.issues.isEmpty())
+        assertEquals("/tmp/a.txt",
+            normalized.args.optString("filePath"))
+        assertEquals(3, normalized.args.optInt("count"))
+        assertFalse(normalized.args.has("FILE-PATH"))
+        assertFalse(normalized.args.has("COUNT"))
+        assertEquals(2, normalized.coercedNotes.size)
+
+        // 规范字段优先，别名不覆盖；冲突别名不猜、不丢。
+        val canonicalWins = ArgNormalize.normalize(
+            JSONObject().put("filePath", "/safe/a")
+                .put("FILE_PATH", "/other/b"),
+            specs)
+        assertEquals("/safe/a",
+            canonicalWins.args.optString("filePath"))
+        val conflict = ArgNormalize.normalize(
+            JSONObject().put("FILE_PATH", "/a")
+                .put("file-path", "/b"),
+            specs)
+        assertTrue(conflict.issues.any {
+            it.field == "filePath" && it.code == "missing" })
+        assertTrue(conflict.args.has("FILE_PATH"))
+        assertTrue(conflict.args.has("file-path"))
     }
 
     @Test fun typedArgsValidateUsesToolSpecs() {
