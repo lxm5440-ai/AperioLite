@@ -144,6 +144,9 @@ object AutoMemory {
      */
     fun extract(userText: String): List<String> {
         val out = mutableListOf<String>()
+        // 自主学习：用户纠错句优先记（不对/错了/应该是…），
+        // 记纠正后的事实，不记纠错壳子
+        SelfLearning.extractCorrection(userText)?.let { out += it }
         userText.split(cachedRegexMemory26).forEach { rawClause ->
             var clause = rawClause.trim()
             if (clause.isEmpty()) return@forEach
