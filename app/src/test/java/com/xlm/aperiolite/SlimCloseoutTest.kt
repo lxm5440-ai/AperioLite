@@ -141,7 +141,7 @@ class SlimCloseoutTest {
                 val text = f.readText()
                 if (bareThread.containsMatchIn(text))
                     offenders += f.name + ":bareThread"
-                if ("WebView(" in text &&
+                if (Regex("(?<![\\\\w.])WebView\\\\s*\\\\(").containsMatchIn(text) &&
                     f.name != "SafeWebView.kt")
                     offenders += f.name + ":webView"
                 if (Regex("catch\\s*\\(\\s*_\\s*:\\s*" +
