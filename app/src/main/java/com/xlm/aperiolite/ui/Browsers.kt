@@ -772,7 +772,10 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             if (automationDestroyed) return
             val hasWork = automationBusy ||
                 BrowserAutomation.peekPending(this@BaseBrowserActivity) != null
-            if (!hasWork) return
+            if (!hasWork) {
+                BrowserAutomationKeepAliveService.stop(this@BaseBrowserActivity)
+                return
+            }
             captureAndSavePreview(web, force = true)
             automationHandler.postDelayed(this, 1_200L)
         }
@@ -784,6 +787,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             (automationBusy ||
                 BrowserAutomation.peekPending(this) != null)
         if (keepAutomationRunning) {
+            // 同进程前台服务提高浏览器进程优先级，避免后台执行中被轻易回收。
+            BrowserAutomationKeepAliveService.start(this)
             // 已在执行/排队的网页任务继续跑；不主动抢回前台。
             automationHandler.removeCallbacks(backgroundAutomationPreview)
             automationHandler.post(backgroundAutomationPreview)
@@ -803,6 +808,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         automationHandler.removeCallbacks(backgroundAutomationPreview)
+        BrowserAutomationKeepAliveService.stop(this)
         web?.onResume()
         startAutomationPoll()
     }
@@ -811,6 +817,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         automationDestroyed = true
         automationHandler.removeCallbacks(backgroundAutomationPreview)
         automationHandler.removeCallbacks(automationPoll)
+        BrowserAutomationKeepAliveService.stop(this)
         sensitiveValues.clear()
         fileCallback?.onReceiveValue(null)
         fileCallback = null
