@@ -970,7 +970,7 @@ private fun selfAppearanceTool() = Ap1Tool(
  */
 private fun selfManifestTool() = Ap1Tool(
     "自身能力清单", "self_manifest",
-    "读取 AP 当前真实注册的内置工具、插件工具、权限状态和已接入自然语言控制的设置目录。只读，不修改配置。例：列出你的全部能力；你能控制哪些自身设置。",
+    "读取 AP 当前核心默认工具、已注册插件工具、权限状态和已接入自然语言控制的设置目录。只读，不修改配置。例：列出你的全部能力；你能控制哪些自身设置。",
     listOf("自身能力清单", "列出你的能力", "你有哪些能力", "你能控制哪些设置", "自身工具清单"),
     Risk.SAFE
 ) { ctx, _ ->
@@ -1045,8 +1045,8 @@ private fun selfManifestTool() = Ap1Tool(
         }
         append("\n\n[已接入自然语言控制的设置]")
         settings.forEach { append("\n").append(it) }
-        append("\\n\\n[设置当前值（实时回读）]")
-        settingStates.forEach { append("\\n").append(it) }
+        append("\n\n[设置当前值（实时回读）]")
+        settingStates.forEach { append("\n").append(it) }
         append("\n\n[Android 权限实测]")
         if (permissions == null) append("\n状态读取失败")
         else permissions.forEach { (key, granted) ->
