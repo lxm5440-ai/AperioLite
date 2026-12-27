@@ -1514,16 +1514,30 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         "appearance.wallpaper_blur", "appearance.wallpaper_dim" -> {
             val n0 = number() ?: return ToolResult(false, "请提供数值")
             val n = if (id.endsWith("opacity") && n0 > 1f) n0 / 100f else n0
-            val (label, previous, key, range) = when (id) {
-                "appearance.bubble_opacity" -> listOf("气泡透明度", store.bubbleOpacity, "bubble_opacity", 0f..1f)
-                "appearance.dot_opacity" -> listOf("光点透明度", store.dotOpacity, "dot_opacity", 0.55f..1f)
-                "appearance.wallpaper_blur" -> listOf("壁纸模糊", store.wallpaperBlur, "wallpaper_blur", 0f..24f)
-                else -> listOf("壁纸压暗", store.wallpaperDim, "wallpaper_dim", 0f..0.65f)
+            val name = when (id) {
+                "appearance.bubble_opacity" -> "气泡透明度"
+                "appearance.dot_opacity" -> "光点透明度"
+                "appearance.wallpaper_blur" -> "壁纸模糊"
+                else -> "壁纸压暗"
             }
-            val name = label as String
-            val old = previous as Float
-            val keyName = key as String
-            val allowed = range as ClosedFloatingPointRange<Float>
+            val old = when (id) {
+                "appearance.bubble_opacity" -> store.bubbleOpacity
+                "appearance.dot_opacity" -> store.dotOpacity
+                "appearance.wallpaper_blur" -> store.wallpaperBlur
+                else -> store.wallpaperDim
+            }
+            val keyName = when (id) {
+                "appearance.bubble_opacity" -> "bubble_opacity"
+                "appearance.dot_opacity" -> "dot_opacity"
+                "appearance.wallpaper_blur" -> "wallpaper_blur"
+                else -> "wallpaper_dim"
+            }
+            val allowed = when (id) {
+                "appearance.bubble_opacity" -> 0f..1f
+                "appearance.dot_opacity" -> 0.55f..1f
+                "appearance.wallpaper_blur" -> 0f..24f
+                else -> 0f..0.65f
+            }
             if (n !in allowed) ToolResult(false, "$name 超出允许范围，未修改")
             else verifiedSelfSettingWrite(name, old, n) {
                 store.setSelfAppearanceFloatSync(keyName, it)
