@@ -45,6 +45,20 @@ import com.xlm.aperiolite.data.dotOpacity
 import com.xlm.aperiolite.data.wallpaperMode
 import com.xlm.aperiolite.data.wallpaperBlur
 import com.xlm.aperiolite.data.wallpaperDim
+import com.xlm.aperiolite.data.chatFontScale
+import com.xlm.aperiolite.data.dotUseAppTheme
+import com.xlm.aperiolite.data.dotTint
+import com.xlm.aperiolite.data.dotCustomColor
+import com.xlm.aperiolite.data.dotImageShape
+import com.xlm.aperiolite.data.dotImageRing
+import com.xlm.aperiolite.data.userBubbleColor
+import com.xlm.aperiolite.data.aiBubbleColor
+import com.xlm.aperiolite.data.bubbleTextMode
+import com.xlm.aperiolite.data.bubbleTextColor
+import com.xlm.aperiolite.data.dotAccentColor
+import com.xlm.aperiolite.data.dotGlow
+import com.xlm.aperiolite.data.dotMotion
+import com.xlm.aperiolite.data.dotCoreScale
 import com.xlm.aperiolite.data.setSelfAppearanceStringSync
 import com.xlm.aperiolite.data.setSelfAppearanceFloatSync
 import com.xlm.aperiolite.data.setSelfAppearanceIntSync
@@ -1048,6 +1062,20 @@ private val selfSettingDefinitions = listOf(
     SelfSettingDefinition("appearance.wallpaper_mode", "Store.wallpaperMode", "unified/separate", "self_setting", Risk.SAFE) { Store(it).wallpaperMode },
     SelfSettingDefinition("appearance.wallpaper_blur", "Store.wallpaperBlur", "0–24", "self_setting", Risk.SAFE) { Store(it).wallpaperBlur.toString() },
     SelfSettingDefinition("appearance.wallpaper_dim", "Store.wallpaperDim", "0–0.65", "self_setting", Risk.SAFE) { Store(it).wallpaperDim.toString() },
+    SelfSettingDefinition("appearance.chat_font_scale", "Store.chatFontScale", "0.8–1.6", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).chatFontScale.toString() },
+    SelfSettingDefinition("appearance.dot_use_app_theme", "Store.dotUseAppTheme", "开/关", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { if (Store(it).dotUseAppTheme) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.dot_tint", "Store.dotTint", "sky/violet/mint/rose/amber/ice/indigo/coral/lime/white/custom", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotTint },
+    SelfSettingDefinition("appearance.dot_custom_color", "Store.dotCustomColor", "#RRGGBB 或 #RRGGBBAA", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotCustomColor },
+    SelfSettingDefinition("appearance.dot_image_shape", "Store.dotImageShape", "circle/squircle/square", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotImageShape },
+    SelfSettingDefinition("appearance.dot_image_ring", "Store.dotImageRing", "开/关", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { if (Store(it).dotImageRing) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.user_bubble_color", "Store.userBubbleColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).userBubbleColor },
+    SelfSettingDefinition("appearance.ai_bubble_color", "Store.aiBubbleColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).aiBubbleColor },
+    SelfSettingDefinition("appearance.bubble_text_mode", "Store.bubbleTextMode", "auto/light/dark/custom", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).bubbleTextMode },
+    SelfSettingDefinition("appearance.bubble_text_color", "Store.bubbleTextColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).bubbleTextColor },
+    SelfSettingDefinition("appearance.dot_accent_color", "Store.dotAccentColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotAccentColor },
+    SelfSettingDefinition("appearance.dot_glow", "Store.dotGlow", "0–1", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotGlow.toString() },
+    SelfSettingDefinition("appearance.dot_motion", "Store.dotMotion", "0–2", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotMotion.toString() },
+    SelfSettingDefinition("appearance.dot_core_scale", "Store.dotCoreScale", "0.65–1.35", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotCoreScale.toString() },
     SelfSettingDefinition("appearance.ai_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" },
     SelfSettingDefinition("appearance.user_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" }
 )
