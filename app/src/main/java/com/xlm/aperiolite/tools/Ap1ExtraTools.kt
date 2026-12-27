@@ -1142,8 +1142,8 @@ private fun selfManifestTool() = Ap1Tool(
     val coreTools = runCatching { defaultTools().distinctBy { it.nameEn } }
         .getOrElse { return@Ap1Tool ToolResult(false, "核心默认工具清单读取失败：" + (it.message ?: "未知错误")) }
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
-    val declaredPlugins = runCatching { PluginRegistry.declaredManifests() }.getOrDefault(emptyList())
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
+    val declaredPlugins = runCatching { PluginRegistry.declaredManifests() }.getOrDefault(emptyList())
     val permissionDiagnostics = runCatching { PermissionGuard.diagnostics(ctx) }.getOrNull()
     val permissions = permissionDiagnostics?.states?.associate { it.key to it.granted }
         ?: runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
