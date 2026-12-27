@@ -322,6 +322,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     fun App() {
+        val selfAppearanceRequest by SelfAppearanceRequest.requests.collectAsState()
         // 状态/辅助函数全在 AppState（remember 住同一实例，语义同原 remember 状态），
         // launcher/effect 在 initLaunchersAndEffects 注册，五大区块与主界面都是
         // 接收 AppState 的成员函数；App 本体只剩调用，避开 Method too large。
@@ -7492,6 +7493,22 @@ class MainActivity : ComponentActivity() {
                 OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri != null) openAppearanceCrop(uri, appearanceTarget)
+                SelfAppearanceRequest.finish(appearanceTarget)
+            }
+            // AP 的自然语言头像请求只负责唤起系统选择器；
+            // 用户选图并确认裁剪前，不会读取或覆盖现有头像。
+            LaunchedEffect(selfAppearanceRequest) {
+                val target = selfAppearanceRequest ?: return@LaunchedEffect
+                appearanceTarget = target
+                runCatching {
+                    appearanceLauncher.launch(arrayOf("image/*"))
+                    SelfAppearanceRequest.markLaunched(target)
+                }.onFailure {
+                    SelfAppearanceRequest.finish(target)
+                    SelfAppearanceRequest.consume(target)
+                    notice = "无法打开系统图片选择器，请从外观设置手动更换"
+                    AppLog.swallowed("MainActivity", it)
+                }
             }
             // 内置插件首帧后注册，不挡启动；注册完刷新工具/能力清单
             LaunchedEffect(Unit) {
