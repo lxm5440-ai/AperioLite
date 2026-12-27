@@ -968,6 +968,43 @@ private fun selfAppearanceTool() = Ap1Tool(
  * This is intentionally read-only: it reports only sources that are
  * actually registered or explicitly wired below, never inferred UI labels.
  */
+private data class SelfSettingDefinition(
+    val id: String,
+    val source: String,
+    val allowedValues: String,
+    val controller: String,
+    val risk: Risk,
+    val readCurrent: (Context) -> String
+) {
+    fun describe(ctx: Context): String =
+        "$id | $source | $allowedValues | $controller | 当前值：${readCurrent(ctx)} | 风险：$risk"
+}
+
+/**
+ * 单一设置元数据目录：清单输出与自身设置工具说明共用。
+ * 写入行为仍由 selfSettingTool 的显式白名单分支执行；
+ * 未接入写入的设置不得仅凭目录声明为可控。
+ */
+private val selfSettingDefinitions = listOf(
+    SelfSettingDefinition("thinking.level", "Store.thinkingLevel", "自动/快速/标准/深入", "self_setting", Risk.SAFE) { ThinkingLevel.label(Store(it).thinkingLevel) },
+    SelfSettingDefinition("learning.enabled", "LearningStore.enabled", "开/关", "self_setting", Risk.SAFE) { if (LearningStore(it).enabled) "开启" else "关闭" },
+    SelfSettingDefinition("learning.apply_enabled", "LearningStore.applyEnabled", "开/关", "self_setting", Risk.SAFE) { if (LearningStore(it).applyEnabled) "开启" else "关闭" },
+    SelfSettingDefinition("memory.auto", "Store.autoMemory", "开/关", "self_setting", Risk.SAFE) { if (Store(it).autoMemory) "开启" else "关闭" },
+    SelfSettingDefinition("speech.auto_read", "Store.autoRead", "开/关", "self_setting", Risk.SAFE) { if (Store(it).autoRead) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.theme", "Store.theme", "sky/cream/mint/pink", "self_setting", Risk.SAFE) { Store(it).theme },
+    SelfSettingDefinition("appearance.bubble_style", "Store.bubbleStyle", "rounded/capsule/glass/outline/minimal", "self_setting", Risk.SAFE) { Store(it).bubbleStyle },
+    SelfSettingDefinition("appearance.bubble_opacity", "Store.bubbleOpacity", "0–1", "self_setting", Risk.SAFE) { Store(it).bubbleOpacity.toString() },
+    SelfSettingDefinition("appearance.bubble_border", "Store.bubbleBorderEnabled", "开/关", "self_setting", Risk.SAFE) { if (Store(it).bubbleBorderEnabled) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.dot_style", "Store.dotStyle", "core/halo/spark/image", "self_setting", Risk.SAFE) { Store(it).dotStyle },
+    SelfSettingDefinition("appearance.dot_size", "Store.dotSize", "40–112", "self_setting", Risk.SAFE) { Store(it).dotSize.toString() },
+    SelfSettingDefinition("appearance.dot_opacity", "Store.dotOpacity", "0.55–1", "self_setting", Risk.SAFE) { Store(it).dotOpacity.toString() },
+    SelfSettingDefinition("appearance.wallpaper_mode", "Store.wallpaperMode", "unified/separate", "self_setting", Risk.SAFE) { Store(it).wallpaperMode },
+    SelfSettingDefinition("appearance.wallpaper_blur", "Store.wallpaperBlur", "0–24", "self_setting", Risk.SAFE) { Store(it).wallpaperBlur.toString() },
+    SelfSettingDefinition("appearance.wallpaper_dim", "Store.wallpaperDim", "0–0.65", "self_setting", Risk.SAFE) { Store(it).wallpaperDim.toString() },
+    SelfSettingDefinition("appearance.ai_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" },
+    SelfSettingDefinition("appearance.user_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" }
+)
+
 private fun selfManifestTool() = Ap1Tool(
     "自身能力清单", "self_manifest",
     "读取 AP 当前核心默认工具、已注册插件工具、权限状态和已接入自然语言控制的设置目录。只读，不修改配置。例：列出你的全部能力；你能控制哪些自身设置。",
@@ -979,50 +1016,12 @@ private fun selfManifestTool() = Ap1Tool(
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
-    val store = Store(ctx)
-    val learning = LearningStore(ctx)
-    val settingStates = listOf(
-        "thinking.level | ${ThinkingLevel.label(store.thinkingLevel)}",
-        "learning.enabled | ${if (learning.enabled) "开启" else "关闭"}",
-        "learning.apply_enabled | ${if (learning.applyEnabled) "开启" else "关闭"}",
-        "memory.auto | ${if (store.autoMemory) "开启" else "关闭"}",
-        "speech.auto_read | ${if (store.autoRead) "开启" else "关闭"}",
-        "appearance.theme | ${store.theme}",
-        "appearance.bubble_style | ${store.bubbleStyle}",
-        "appearance.bubble_opacity | ${store.bubbleOpacity}",
-        "appearance.bubble_border | ${if (store.bubbleBorderEnabled) "开启" else "关闭"}",
-        "appearance.dot_style | ${store.dotStyle}",
-        "appearance.dot_size | ${store.dotSize}",
-        "appearance.dot_opacity | ${store.dotOpacity}",
-        "appearance.wallpaper_mode | ${store.wallpaperMode}",
-        "appearance.wallpaper_blur | ${store.wallpaperBlur}",
-        "appearance.wallpaper_dim | ${store.wallpaperDim}"
-    )
+    val settings = selfSettingDefinitions.map { it.describe(ctx) }
     val permissionLabels = linkedMapOf(
         "root" to "Root", "overlay" to "悬浮窗", "accessibility" to "无障碍",
         "notification_listener" to "通知读取", "usage" to "使用情况访问",
         "install" to "安装应用", "files" to "文件访问", "mic" to "麦克风",
         "notifications" to "通知", "exact_alarm" to "精确闹钟", "freeform" to "小窗"
-    )
-    // Stable IDs are explicit and correspond to the concrete read/write paths.
-    val settings = listOf(
-        "thinking.level | Store.thinkingLevel | 自动/快速/标准/深入 | 自身设置工具",
-        "learning.enabled | LearningStore.enabled | 开/关 | 自身设置工具",
-        "learning.apply_enabled | LearningStore.applyEnabled | 开/关 | 自身设置工具",
-        "memory.auto | Store.autoMemory | 开/关 | 自身设置工具",
-        "speech.auto_read | Store.autoRead | 开/关 | 自身设置工具",
-        "appearance.theme | Store.theme | sky/cream/mint/pink | 自身设置工具",
-        "appearance.bubble_style | Store.bubbleStyle | rounded/capsule/glass/outline/minimal | 自身设置工具",
-        "appearance.bubble_opacity | Store.bubbleOpacity | 0–1 | 自身设置工具",
-        "appearance.bubble_border | Store.bubbleBorderEnabled | 开/关 | 自身设置工具",
-        "appearance.dot_style | Store.dotStyle | core/halo/spark/image | 自身设置工具",
-        "appearance.dot_size | Store.dotSize | 40–112 | 自身设置工具",
-        "appearance.dot_opacity | Store.dotOpacity | 0.55–1 | 自身设置工具",
-        "appearance.wallpaper_mode | Store.wallpaperMode | unified/separate | 自身设置工具",
-        "appearance.wallpaper_blur | Store.wallpaperBlur | 0–24 | 自身设置工具",
-        "appearance.wallpaper_dim | Store.wallpaperDim | 0–0.65 | 自身设置工具",
-        "appearance.ai_avatar | Store.saveAppearanceImage | 系统选图+用户确认保存 | self_appearance",
-        "appearance.user_avatar | Store.saveAppearanceImage | 系统选图+用户确认保存 | self_appearance"
     )
     ToolResult(true, buildString {
         append("AP 自身能力清单（运行时快照）\n")
@@ -1043,10 +1042,8 @@ private fun selfManifestTool() = Ap1Tool(
                 append("\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
             }
         }
-        append("\n\n[已接入自然语言控制的设置]")
+        append("\n\n[统一设置目录（元数据与实时值）]")
         settings.forEach { append("\n").append(it) }
-        append("\n\n[设置当前值（实时回读）]")
-        settingStates.forEach { append("\n").append(it) }
         append("\n\n[Android 权限实测]")
         if (permissions == null) append("\n状态读取失败")
         else permissions.forEach { (key, granted) ->
