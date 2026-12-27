@@ -370,8 +370,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                  else fallbackText + "\n\n") +
                                                                                 "连续两次完全相同的工具调用" +
                                                                                 "得到完全相同的结果，没有" +
-                                                                                "进展，已停下。补充一句我" +
-                                                                                "换方法接着办。",
+                                                                                "进展，已停下。补充具体信息或明确要求重试后，再继续。",
                                                                                 "相同调用无进展，已停下")
                                                                             return@streamChat
                                                                         }
@@ -563,8 +562,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                                 "\n\n") +
                                                                                                 "连续相同工具调用" +
                                                                                                 "没有进展，已停下。" +
-                                                                                                "补充一句我换方法" +
-                                                                                                "接着办。",
+                                                                                                "补充具体信息或明确要求重试后，再继续。",
                                                                                             "相同调用无进展，已停下")
                                                                                     } else {
                                                                                         pendingLoopSig = sig
