@@ -43,6 +43,18 @@ class LearningStoreTest {
         assertTrue(learning.entries().isEmpty())
     }
 
+    @Test fun durablePreferencesAreLearnedIndependentlyOfOrdinaryMemory() {
+        val learning = LearningStore(context)
+        learning.clear()
+        learning.enabled = true
+        val saved = learning.observeUserText("记住：以后回复请用简体中文，先给结论")
+        assertTrue(saved.isNotEmpty())
+        assertTrue(saved.any { it.category == "preference" })
+        assertTrue(Store(context).loadMemories().none {
+            it.text.contains("以后回复请用简体中文")
+        })
+    }
+
     @Test fun correctionAndOutcomeAreTrackedSeparately() {
         val learning = LearningStore(context)
         learning.clear()
