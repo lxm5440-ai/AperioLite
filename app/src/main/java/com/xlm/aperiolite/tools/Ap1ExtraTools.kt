@@ -1657,21 +1657,21 @@ private fun selfSettingTool() = Ap1Tool(
         ("自动朗读" in raw || "自动播报" in raw) &&
             wantsEnable -> {
             val previous = store.autoRead
-            store.autoRead = true
-            if (store.autoRead) ToolResult(true, "自动朗读已开启，已回读确认")
+            if (store.setAutoReadSync(true)) ToolResult(true, "自动朗读已开启，已同步落盘并回读确认")
             else {
-                store.autoRead = previous
-                ToolResult(false, "自动朗读开启失败，已尝试恢复原值")
+                val restored = store.setAutoReadSync(previous)
+                ToolResult(false, if (restored) "自动朗读开启失败，原值已恢复并确认"
+                    else "自动朗读开启及回滚均未能确认，请检查朗读设置")
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
             wantsDisable -> {
             val previous = store.autoRead
-            store.autoRead = false
-            if (!store.autoRead) ToolResult(true, "自动朗读已关闭，已回读确认")
+            if (store.setAutoReadSync(false)) ToolResult(true, "自动朗读已关闭，已同步落盘并回读确认")
             else {
-                store.autoRead = previous
-                ToolResult(false, "自动朗读关闭失败，已尝试恢复原值")
+                val restored = store.setAutoReadSync(previous)
+                ToolResult(false, if (restored) "自动朗读关闭失败，原值已恢复并确认"
+                    else "自动朗读关闭及回滚均未能确认，请检查朗读设置")
             }
         }
         else -> ToolResult(false,
