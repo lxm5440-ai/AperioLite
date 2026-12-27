@@ -6,6 +6,8 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
@@ -42,6 +44,51 @@ object BrowserAutomation {
     private const val DIR = "browser_automation"
     private const val MANUAL_TAKEOVER_FILE = "manual_takeover"
     private const val NEED_USER_FILE = "need_user_notice"
+    private const val HOST_LOCK_FILE = "browser_host.lock"
+
+    /** Cross-process lease held for the lifetime of the browser Activity. */
+    class HostLease internal constructor(
+        private val channel: FileChannel,
+        private val lock: java.nio.channels.FileLock
+    ) : AutoCloseable {
+        override fun close() {
+            runCatching { lock.release() }
+            runCatching { channel.close() }
+        }
+    }
+
+    fun acquireHostLease(ctx: Context): HostLease? {
+        val file = File(dir(ctx), HOST_LOCK_FILE)
+        if (!file.parentFile?.exists().orFalse() && !file.parentFile?.mkdirs().orFalse())
+            return null
+        val channel = runCatching {
+            FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+        }.getOrNull() ?: return null
+        val lock = runCatching { channel.tryLock() }.getOrNull()
+        if (lock == null) {
+            runCatching { channel.close() }
+            return null
+        }
+        return HostLease(channel, lock)
+    }
+
+    /** True only while another process holds the browser Activity lease. */
+    fun isHostRunning(ctx: Context): Boolean {
+        val file = File(dir(ctx), HOST_LOCK_FILE)
+        val channel = runCatching {
+            FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+        }.getOrNull() ?: return false
+        val lock = runCatching { channel.tryLock() }.getOrNull()
+        if (lock == null) {
+            runCatching { channel.close() }
+            return true
+        }
+        runCatching { lock.release() }
+        runCatching { channel.close() }
+        return false
+    }
+
+    private fun Boolean?.orFalse(): Boolean = this == true
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
@@ -243,8 +290,10 @@ object BrowserAutomation {
         val dir = dir(ctx)
         if (!writeAtomic(File(dir, "cmd_$id.json"), cmd.toString()))
             return Outcome(false, "命令写不进去，未执行，稍后再试")
-        // 拉起通用浏览器到前台：没开就新开（登录态在 Cookie 里），
-        // 已开就复用同一实例同一页面，不新开窗口丢现场
+        // 已打开的浏览器 Activity 持有跨进程文件锁，并在后台持续轮询队列。
+        // 普通命令直接入队，不再为了每一步把浏览器切到前台。
+        // 敏感值目前仍只经 Intent 进入浏览器进程内存，因此敏感命令暂保留旧路径。
+        val hostAlreadyRunning = !sensitive && isHostRunning(ctx)
         val launch = Intent(ctx,
             com.xlm.aperiolite.ui.GeneralBrowserActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -254,10 +303,8 @@ object BrowserAutomation {
             .putExtra(EXTRA_CMD_ID, id)
             .putExtra(EXTRA_BACKGROUND, true)
         if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
-        // 当前版本尚无独立 WebView 后台宿主。必须启动现有浏览器 Activity
-        // 才有进程消费命令；不能假装后台执行后让命令一直等到超时。
-        // 真正的无打断后台宿主需迁移 WebView 与执行器，不能只跳过启动。
-        val launched = runCatching { ctx.startActivity(launch) }.isSuccess
+        val launched = hostAlreadyRunning ||
+            runCatching { ctx.startActivity(launch) }.isSuccess
         if (!launched) {
             File(dir, "cmd_$id.json").delete()
             return Outcome(false, "通用浏览器打不开，未执行")
