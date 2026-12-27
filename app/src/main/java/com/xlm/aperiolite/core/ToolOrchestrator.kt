@@ -382,28 +382,18 @@ object ToolOrchestrator {
                     val fallbackRisk = step.fallbackRiskByTool[toolName]
                         ?: step.risk
                     if (fallbackRisk == Risk.BLOCK) {
-                        finalOutcome = StepOutcome(
-                            stepId = step.id, executedTool = toolName,
-                            ok = false, verifyStatus = VerifyStatus.FAILURE,
-                            output = "该回退工具被安全策略禁止，未执行。",
-                            attempts = 0, latencyMs = 0L, usedFallback = true,
-                            blockedReason = "risk_blocked"
-                        )
-                        continue
+                        // 回退工具未获准时，保留主工具真实失败结果；
+                        // 不把未执行的回退工具记成 executedTool。
+                        break
                     }
                     val fallbackNeedsApproval = step.requiresConfirmation ||
                         fallbackRisk == Risk.CONFIRM
                     if (fallbackNeedsApproval && !permissionApprover(
                             step.copy(toolName = toolName, risk = fallbackRisk,
                                 requiresConfirmation = true))) {
-                        finalOutcome = StepOutcome(
-                            stepId = step.id, executedTool = toolName,
-                            ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
-                            output = "回退工具需要单独确认，未执行。",
-                            attempts = 0, latencyMs = 0L, usedFallback = true,
-                            blockedReason = "confirmation_required"
-                        )
-                        continue
+                        // 回退工具未获单独确认：停止候选链，最终报告
+                        // 仍指向已执行失败的主工具，而非未执行的回退项。
+                        break
                     }
                 }
                 val (allowed, guardMsg) = guard.allow(toolName, step.input)
