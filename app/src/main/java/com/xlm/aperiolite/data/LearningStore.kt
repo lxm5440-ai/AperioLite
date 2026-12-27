@@ -60,14 +60,14 @@ class LearningStore(context: Context) {
         if (!enabled || userText.isBlank()) return emptyList()
         val out = mutableListOf<LearningEntry>()
         SelfLearning.extractCorrection(userText)?.let { correction ->
-            record("correction", "用户纠错", correction, positive = true)
+            record("correction", "用户纠错", correction, positive = null)
                 ?.let { out += it }
         }
         if (AutoMemory.extract(userText).any(::isIndependentLearningCandidate)) {
             AutoMemory.extract(userText)
                 .filter(::isIndependentLearningCandidate)
                 .forEach { candidate ->
-                    record("preference", topicOf(candidate), candidate, positive = true)
+                    record("preference", topicOf(candidate), candidate, positive = null)
                         ?.let { out += it }
                 }
         }
