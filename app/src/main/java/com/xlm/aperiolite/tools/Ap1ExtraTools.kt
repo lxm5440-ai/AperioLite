@@ -1181,6 +1181,8 @@ private fun selfManifestTool() = Ap1Tool(
         append("AP 自身能力清单（运行时快照）\n")
         append("[版本与数据结构]\n")
         append("应用版本：").append(appVersion)
+            .append("；能力目录宿主版本码：")
+            .append(PluginRegistry.declaredHostVersionCode())
             .append("；数据结构：已落盘 ").append(persistedSchema)
             .append(" / 当前 ").append(currentSchema)
             .append(when {

@@ -67,6 +67,13 @@ object PluginRegistry {
     // 注册后写入；用户手动关任何包（setEnabled false）
     // 立刻撤销资格，模型不许把用户关掉的包复活。
     private val onDemandEligible = mutableSetOf<String>()
+    private var declaredHostVersionCode: Int = 0
+
+    /** 所有目录变更统一使能力扫描缓存失效，并通知界面刷新。 */
+    private fun invalidateCapabilityCatalog() {
+        CapabilityScanner.invalidate()
+        PluginRefreshSignal.tick++
+    }
 
     @Synchronized
     fun register(
@@ -110,22 +117,24 @@ object PluginRegistry {
             registeredNameEn += it.nameEn; registeredNames += it.name
         }
         activeCache = null
+        invalidateCapabilityCatalog()
         return ToolResult(true, "插件「${manifest.name}」已注册，启用后可用")
     }
 
     /** 更新当前构建声明目录；版本/成员变化时请求能力档案重建。 */
-    @Synchronized fun setDeclaredManifests(manifests: List<PluginManifest>) {
+    @Synchronized fun setDeclaredManifests(
+        manifests: List<PluginManifest>, hostVersionCode: Int = declaredHostVersionCode
+    ) {
         val next = LinkedHashMap<String, PluginManifest>()
         manifests.forEach { manifest -> if (manifest.id.isNotBlank()) next[manifest.id] = manifest }
-        val changed = declared != next
+        val changed = declared != next || declaredHostVersionCode != hostVersionCode
         declared.clear(); declared.putAll(next)
-        if (changed) {
-            CapabilityScanner.invalidate()
-            PluginRefreshSignal.tick++
-        }
+        declaredHostVersionCode = hostVersionCode.coerceAtLeast(0)
+        if (changed) invalidateCapabilityCatalog()
     }
 
     @Synchronized fun declaredManifests(): List<PluginManifest> = declared.values.toList()
+    @Synchronized fun declaredHostVersionCode(): Int = declaredHostVersionCode
 
     /** 判断工具是否来自已注册插件；不把默认核心工具误标为插件。 */
     @Synchronized fun isRegisteredTool(nameEn: String): Boolean = nameEn in registeredNameEn
@@ -133,14 +142,20 @@ object PluginRegistry {
     @Synchronized fun setEnabled(id: String, on: Boolean) {
         val changed = if (on) enabled.add(id) else enabled.remove(id)
         if (!on) onDemandEligible -= id
-        if (changed) activeCache = null
+        if (changed) {
+            activeCache = null
+            invalidateCapabilityCatalog()
+        }
     }
 
     /** 注册后写入按需资格：只收已注册、当前未启用的包。 */
     @Synchronized fun setOnDemandEligible(ids: Set<String>) {
-        onDemandEligible.clear()
-        onDemandEligible += ids.filter { id ->
-            id in registeredIds && id !in enabled }
+        val next = ids.filter { id -> id in registeredIds && id !in enabled }.toSet()
+        if (next != onDemandEligible) {
+            onDemandEligible.clear()
+            onDemandEligible += next
+            invalidateCapabilityCatalog()
+        }
     }
 
     @Synchronized fun isOnDemandEligible(id: String): Boolean =
@@ -181,6 +196,7 @@ object PluginRegistry {
         enabled += id
         onDemandEligible -= id
         activeCache = null
+        invalidateCapabilityCatalog()
         return tool
     }
 
@@ -231,6 +247,8 @@ object PluginRegistry {
         registeredIds.clear()
         registeredNameEn.clear(); registeredNames.clear()
         activeCache = null
+        declared.clear(); declaredHostVersionCode = 0
+        invalidateCapabilityCatalog()
     }
 
     /** 删除插件：必要插件拒绝删除并明说；删掉的由界面层持久化，重启不复活。 */
@@ -246,6 +264,7 @@ object PluginRegistry {
             registeredNameEn -= it.nameEn; registeredNames -= it.name
         }
         activeCache = null
+        invalidateCapabilityCatalog()
         return ToolResult(true, "已删除插件「" + entry.manifest.name + "」")
     }
 }

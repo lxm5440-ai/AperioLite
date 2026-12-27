@@ -324,7 +324,8 @@ object BuiltinPlugins {
         // 在旧插件迁移完成后取最终代码插件目录，避免漏掉本轮刚迁移的插件。
         val declaredCodePlugins = codePlugins(store)
         PluginRegistry.setDeclaredManifests(
-            packs.map { it.first } + declaredCodePlugins.map { codePack(it).first })
+            packs.map { it.first } + declaredCodePlugins.map { codePack(it).first },
+            hostVersionCode = hostCode)
         // 用户代码插件恢复注册（删掉的已从清单移除，不会复活）
         declaredCodePlugins.forEach { cp ->
             if (cp.id in removed) return@forEach

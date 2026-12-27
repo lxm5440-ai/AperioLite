@@ -349,7 +349,10 @@ internal fun workflowDangerReason(tool: Tool, cmd: String,
             destroysSystem = destroys,
             paymentFinalStep = payment,
             costBearing = payment,
-            harmless = !payment && !destroys
+            // 手动立即运行有人在场，维持原先“除付款/禁止级外可运行”；
+            // 定时无人值守严格遵循既有白名单，不能因统一裁决而放宽。
+            harmless = (manual || tool.nameEn in WORKFLOW_UNATTENDED_ALLOW) &&
+                !payment && !destroys
         )
     )) {
         BoundaryDecision.Allow -> ""
