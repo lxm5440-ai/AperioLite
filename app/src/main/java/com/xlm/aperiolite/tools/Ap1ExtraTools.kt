@@ -1028,6 +1028,13 @@ private fun selfManifestTool() = Ap1Tool(
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
     val settings = selfSettingDefinitions.map { it.describe(ctx) }
+    val appVersion = runCatching {
+        val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        "${info.versionName.orEmpty()} (${info.versionCode})"
+    }.getOrDefault("读取失败")
+    val persistedSchema = runCatching { Store(ctx).persistedSchemaVersion() }
+        .getOrDefault(-1)
+    val currentSchema = Store.CURRENT_SCHEMA_VERSION
     val permissionLabels = linkedMapOf(
         "root" to "Root", "overlay" to "悬浮窗", "accessibility" to "无障碍",
         "notification_listener" to "通知读取", "usage" to "使用情况访问",
@@ -1036,6 +1043,16 @@ private fun selfManifestTool() = Ap1Tool(
     )
     ToolResult(true, buildString {
         append("AP 自身能力清单（运行时快照）\n")
+        append("[版本与数据结构]\n")
+        append("应用版本：").append(appVersion)
+            .append("；数据结构：已落盘 ").append(persistedSchema)
+            .append(" / 当前 ").append(currentSchema)
+            .append(when {
+                persistedSchema < 0 -> "（读取失败）"
+                persistedSchema < currentSchema -> "（需要迁移或迁移尚未完成）"
+                persistedSchema == currentSchema -> "（版本匹配）"
+                else -> "（数据版本高于当前代码，需检查兼容性）"
+            }).append("\n")
         append("核心默认工具：").append(coreTools.size).append(" 个；插件包：")
             .append(pluginEntries.size).append(" 个；插件工具：")
             .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
