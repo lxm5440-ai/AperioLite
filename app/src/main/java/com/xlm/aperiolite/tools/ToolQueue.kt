@@ -659,9 +659,9 @@ fun runToolQueueSequential(
                         record(tool.name, ToolOutcome.Refused(
                             "「" + tool.name + "」刚才已原样" +
                                 "调用过且结果相同、没有进展，" +
-                                "已停下不再重复执行，未执行。" +
-                                "不会自动换用其他工具或方法；请先" +
-                                "查看失败原因，再决定下一步"),
+                                "已停下这次重复请求，未再次执行。" +
+                                "如果现有结果不足，可根据缺失信息调整参数，" +
+                                "或选择其他数据源/工具继续；不要原样重复调用。"),
                             itemSignature = itemSignature)
                         doneCount++
                     }
