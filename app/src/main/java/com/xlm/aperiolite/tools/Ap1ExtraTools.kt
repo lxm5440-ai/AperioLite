@@ -1637,7 +1637,13 @@ object Ap1ExtraTools {
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
             listOf(selfManageTool(), selfManifestTool(), selfSettingTool(), selfAppearanceTool(), selfPluginStatusTool(), selfPluginControlTool()),
-            "AP1自我状态读取、运行时能力清单、低风险设置控制与用户确认的头像更换"),
+            "AP1自我状态读取、运行时能力清单、低风险设置控制与用户确认的头像更换")
+            .let { (manifest, plugin) ->
+                // 自我管理包不可被删除，避免失去恢复自身设置/插件的入口；
+                // 仍尊重用户显式关闭，开关不强制锁定。
+                manifest.copy(essential = true,
+                    description = manifest.description + " · 自我恢复入口，不能删除但可以关闭") to plugin
+            },
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
             "AP1参考图编辑（Gemini原生）")
