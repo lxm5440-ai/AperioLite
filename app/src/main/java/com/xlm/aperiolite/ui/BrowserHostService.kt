@@ -361,8 +361,8 @@ class BrowserHostService : Service() {
         val w = dm.widthPixels.coerceAtLeast(360)
         val h = dm.heightPixels.coerceAtLeast(640)
         overlayContainer = FrameLayout(this).apply {
-            // 保持极低透明度而非 GONE/0x0，确保 Chromium 渲染管线、JS 定时器和截图正常运作
-            alpha = 0.01f
+            // 完全透明但保持 VISIBLE 和真实布局尺寸，不显示浏览器小窗；确保 Chromium 渲染管线、JS 定时器和截图正常运作
+            alpha = 0f
             setBackgroundColor(Color.WHITE)
             layoutParams = ViewGroup.LayoutParams(w, h)
         }
