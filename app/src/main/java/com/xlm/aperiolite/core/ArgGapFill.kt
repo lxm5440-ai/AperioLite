@@ -884,11 +884,50 @@ object ArgNormalize {
         return out
     }
 
+    /**
+     * 全工具共用字段名容错：schema 字段名与模型给出的 key
+     * 忽略大小写、下划线、连字符和空格差异（file_path /
+     * filePath / FILE-PATH）。只在 schema 名称唯一、别名值
+     * 不冲突时归一；冲突不猜，规范字段优先，未知字段保留。
+     */
+    private fun fieldKey(value: String): String =
+        value.filter { it.isLetterOrDigit() }.lowercase()
+
+    private fun normalizeFieldNames(
+        rawArgs: JSONObject,
+        specs: List<ArgSpec>
+    ): Pair<JSONObject, List<String>> {
+        val out = JSONObject(rawArgs.toString())
+        val notes = mutableListOf<String>()
+        val groups = specs.groupBy { fieldKey(it.field) }
+        for ((folded, group) in groups) {
+            if (folded.isBlank() || group.size != 1) continue
+            val canonical = group.single().field
+            val aliases = out.keys().asSequence()
+                .filter { it != canonical && fieldKey(it) == folded }
+                .toList()
+            if (aliases.isEmpty()) continue
+            if (out.has(canonical)) {
+                // 明确规范字段优先，别名不再重复拼入旧文本参数。
+                aliases.forEach { out.remove(it) }
+                notes += "$canonical 已优先采用规范字段"
+                continue
+            }
+            val values = aliases.map { key -> out.opt(key) }
+            val sameValue = values.map { it?.toString() }.distinct().size <= 1
+            if (!sameValue) continue
+            out.put(canonical, values.first())
+            aliases.forEach { out.remove(it) }
+            notes += aliases.first() + " 已归一为 " + canonical
+        }
+        return out to notes
+    }
+
     fun normalize(rawArgs: JSONObject,
                   specs: List<ArgSpec>): NormalizedArgs {
-        val out = JSONObject(rawArgs.toString())
+        val (out, keyNotes) = normalizeFieldNames(rawArgs, specs)
         val issues = mutableListOf<ArgIssue>()
-        val notes = mutableListOf<String>()
+        val notes = keyNotes.toMutableList()
         for (spec in specs) {
             val v = if (out.has(spec.field)) out.opt(spec.field)
                 else null
