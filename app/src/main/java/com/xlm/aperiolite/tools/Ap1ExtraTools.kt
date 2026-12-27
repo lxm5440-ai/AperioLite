@@ -1027,15 +1027,15 @@ private fun selfPluginControlTool() = Ap1Tool(
     if (!wantsOn && !wantsOff) {
         if (manifests.isEmpty()) return@Ap1Tool ToolResult(false, "插件注册表当前为空，无法读取插件状态")
         return@Ap1Tool ToolResult(true, buildString {
-            append("插件状态（").append(manifests.size).append(" 个）：\\n")
+            append("插件状态（").append(manifests.size).append(" 个）：\n")
             manifests.sortedBy { it.name }.forEach { item ->
                 append(if (PluginRegistry.isEnabled(item.id)) "已启用" else "已关闭")
                     .append(" · ").append(item.name).append("（").append(item.id).append("）")
-                    .append(if (item.essential) " · 必要" else "").append("\\n")
+                    .append(if (item.essential) " · 必要" else "").append("\n")
             }
         })
     }
-    val targetText = raw.replaceFirst(Regex("^(启用|开启|关闭|禁用)\\\\s*插件?\\\\s*"), "").trim()
+    val targetText = raw.replaceFirst(Regex("^(启用|开启|关闭|禁用)\\s*插件?\\s*"), "").trim()
         .trim('：', ':', '。', '！', '!')
     if (targetText.isBlank()) return@Ap1Tool ToolResult(false, "没有识别到插件名称或编号，未修改")
     val matches = manifests.filter { item ->
@@ -1050,13 +1050,15 @@ private fun selfPluginControlTool() = Ap1Tool(
         return@Ap1Tool ToolResult(false, "为防止 AP 失去自我管理能力，不能通过自身工具关闭 ap1_self")
     val enable = wantsOn
     if (PluginRegistry.isEnabled(target.id) == enable)
-        return@Ap1Tool ToolResult(true, "插件「" + target.name + "」本来就是" + if (enable) "启用" else "关闭" + "状态，无需修改")
+        return@Ap1Tool ToolResult(true, "插件「" + target.name + "」本来就是" +
+            (if (enable) "启用" else "关闭") + "状态，无需修改")
     return@Ap1Tool runCatching {
         PluginRegistry.setEnabled(target.id, enable)
         store.setPluginDisabled(target.id, !enable)
         store.setPluginForceEnabled(target.id, enable)
-        val persisted = if (enable) target.id !in store.pluginDisabled() && target.id in store.pluginForceEnabled()
-            else target.id in store.pluginDisabled()
+        val persisted = if (enable) target.id !in store.pluginDisabled() &&
+            target.id in store.pluginForceEnabled()
+        else target.id in store.pluginDisabled()
         if (!persisted) {
             PluginRegistry.setEnabled(target.id, !enable)
             store.setPluginDisabled(target.id, !enable)
@@ -1066,7 +1068,9 @@ private fun selfPluginControlTool() = Ap1Tool(
         CapabilityHub.syncFromPluginRegistry()
         CapabilityScanner.invalidate()
         PluginRefreshSignal.tick++
-        ToolResult(true, "插件「" + target.name + "」已" + if (enable) "启用" else "关闭" + "；本机配置已回读确认，工具清单与能力索引已请求刷新")
+        ToolResult(true, "插件「" + target.name + "」已" +
+            (if (enable) "启用" else "关闭") +
+            "；本机配置已回读确认，工具清单与能力索引已请求刷新")
     }.getOrElse { err ->
         ToolResult(false, "插件开关修改失败：" + (err.message ?: "未知错误").take(120))
     }
