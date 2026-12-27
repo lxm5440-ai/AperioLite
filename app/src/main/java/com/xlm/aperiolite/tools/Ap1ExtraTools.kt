@@ -1235,6 +1235,11 @@ private fun selfManifestTool() = Ap1Tool(
                     .substringBefore('?').substringBefore('#').take(160))
             if (browserState.needUser)
                 append("；等待用户：").append(browserState.needUserReason.take(100))
+            if (browserState.lastUpdated > 0L) {
+                val age = ((System.currentTimeMillis() - browserState.lastUpdated)
+                    .coerceAtLeast(0L)) / 1000L
+                append("；状态更新于 ").append(age).append(" 秒前")
+            } else append("；尚无状态更新时间")
         }
         append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予；浏览器配置中仍有硬编码策略，未登记为可修改设置。")
     }.take(14000))
