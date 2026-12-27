@@ -243,8 +243,21 @@ fun toolQueueItemsFromCalls(
 ): List<ToolQueueItem> {
     // 一批调用共用一个工具索引，不再每条调用全表扫三遍
     val index = ToolIndex(tools)
-    // 删限制：同批同调用不去重，用户/模型说几次办几次
-    val distinctCalls = calls
+    // 同批完全相同的工具+归一参数只执行一次，防模型一次
+    // tool_calls 重复塞入相同动作。不同参数/不同工具保留原顺序。
+    val seenCalls = HashSet<String>()
+    var duplicateCount = 0
+    val distinctCalls = calls.filter { (name, args) ->
+        val normalizedName = normalizeLoopToolName(name)
+        val signature = normalizedName + "\u0002" +
+            normalizeLoopArgs(normalizedName, args)
+        if (seenCalls.add(signature)) true
+        else { duplicateCount++; false }
+    }
+    if (duplicateCount > 0) {
+        com.xlm.aperiolite.core.ToolProgress.report(
+            "检测到本轮重复工具调用，已合并 $duplicateCount 项；相同动作只执行一次")
+    }
     // 元工具误调转回原任务：任务句被模型调成能力清单/
     // 找文件搜原话/查同名应用时，拦截那几件，换成原话
     // 直达命中的真工具办原任务；直达也没有就退回模型
@@ -787,6 +800,11 @@ fun runToolQueueSequential(
                         } catch (e: OutOfMemoryError) {
                             throw e
                         } catch (e: Throwable) { AppLog.swallowed("ToolQueue", e) }
+                        // 过程同步进活动条/聊天过程气泡；主界面
+                        // 同时记录详细参数摘要，浮窗/通话也能看到当前件。
+                        com.xlm.aperiolite.core.ToolProgress.report(
+                            "开始执行（" + (doneCount + 1) + "/" +
+                                total + "）：" + tool.name)
                         // runToolSafely 之外再兜一层：插件异常只
                         // 记这一件失败，队列线程不死、其余照跑。
                         // 同步执行没法安全硬超时（强杀线程会留
@@ -822,6 +840,10 @@ fun runToolQueueSequential(
                         }
                         executedCount++
                         val r = outcome.toLegacy()
+                        com.xlm.aperiolite.core.ToolProgress.report(
+                            (if (r.ok) "完成：" else "失败：") +
+                                tool.name + "（" + (doneCount + 1) +
+                                "/" + total + "）")
                         try {
                             onEach(tool, safeItem.arg, r)
                         } catch (e: OutOfMemoryError) {
