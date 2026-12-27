@@ -91,7 +91,7 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
         }, SimpleTool("GitHub 今日热门", "github_trending",
             "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
             listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
-            Risk.SAFE) { _, arg ->
+            Risk.SAFE) { ctx, arg ->
             val value = arg.trim().lowercase(Locale.ROOT)
             val range = when {
                 "weekly" in value || "本周" in value -> "weekly"
@@ -100,7 +100,9 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
             }
             val lang = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
                 RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1).orEmpty()
-            GitHubTrending.fetch(range, lang)
+            val excludeSeen = listOf("换一批", "没推荐过",
+                "不要重复", "下一批").any { it in value }
+            GitHubTrending.fetch(ctx, range, lang, excludeSeen)
         }))
 
 internal fun builtinPackSystem(): Pair<PluginManifest, Plugin> =

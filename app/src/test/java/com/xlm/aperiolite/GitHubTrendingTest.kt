@@ -27,6 +27,19 @@ class GitHubTrendingTest {
         assertTrue(GitHubTrending.render(parsed, "今日").contains("owner / project"))
     }
 
+    @Test fun filtersPreviouslyShownRepositoriesWithoutChangingOrder() {
+        val html = """
+            <article class="Box-row"><h2><a href="/owner/one">owner / one</a></h2></article>
+            <article class="Box-row"><h2><a href="/owner/two">owner / two</a></h2></article>
+            <article class="Box-row"><h2><a href="/owner/three">owner / three</a></h2></article>
+        """.trimIndent()
+        val repos = GitHubTrending.parse(html)
+        val remaining = GitHubTrending.filterUnseen(
+            repos, setOf("https://github.com/owner/two"))
+        assertEquals(listOf("owner / one", "owner / three"),
+            remaining.map { it.name })
+    }
+
     @Test fun rejectsMalformedCardsAndInvalidLimits() {
         assertTrue(GitHubTrending.parse("<html>no cards</html>").isEmpty())
         assertTrue(GitHubTrending.parse("<article class=\"Box-row\">bad</article>").isEmpty())

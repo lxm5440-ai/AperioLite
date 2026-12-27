@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.tools
 
+import android.content.Context
+import org.json.JSONArray
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.Request
@@ -37,10 +39,13 @@ internal object GitHubTrending {
         }.toList()
     }
 
-    fun render(repos: List<Repo>, range: String): String {
+    fun render(repos: List<Repo>, range: String,
+               excludedPreviouslyShown: Boolean = false): String {
         if (repos.isEmpty()) return "GitHub Trending 暂时没有可解析的公开项目，请稍后再试。"
         return buildString {
-            append("GitHub Trending · ").append(range).append("\n")
+            append("GitHub Trending · ").append(range)
+            if (excludedPreviouslyShown) append("（已排除此前推荐项目）")
+            append("\n")
             repos.forEachIndexed { i, repo ->
                 append(i + 1).append(". ").append(repo.name)
                 if (repo.todayStars.isNotBlank()) append("（今日 +").append(repo.todayStars).append(" ⭐）")
@@ -63,19 +68,54 @@ internal object GitHubTrending {
             .header("Accept", "text/html").get().build()
     }
 
-    fun fetch(range: String = "daily", language: String = ""): ToolResult = try {
+    private fun historyKey(range: String, language: String): String =
+        "repos_" + range.lowercase() + "_" +
+            language.trim().lowercase().ifBlank { "all" }
+                .replace(Regex("[^a-z0-9_.+-]"), "_")
+
+    /** 只在明确要求换批/排除旧推荐时过滤；普通查询仍显示官方榜单。 */
+    fun filterUnseen(repos: List<Repo>, seenUrls: Set<String>,
+                     limit: Int = 15): List<Repo> =
+        repos.filterNot { it.url in seenUrls }.take(limit)
+
+    fun fetch(ctx: Context, range: String = "daily",
+              language: String = "",
+              excludePreviouslyShown: Boolean = false): ToolResult = try {
         SharedHttp.client(connectSec = 10, readSec = 20, writeSec = 10, callSec = 30)
             .newCall(request(range, language)).execute().use { response ->
                 if (!response.isSuccessful) ToolResult(false,
                     "GitHub Trending 请求失败（HTTP ${response.code}），稍后重试。")
                 else {
                     val html = SharedHttp.limitedTruncate(response, 1024 * 1024)
-                    val repos = parse(html)
-                    if (repos.isEmpty()) ToolResult(false,
+                    val allRepos = parse(html, limit = 30)
+                    if (allRepos.isEmpty()) ToolResult(false,
                         "GitHub Trending 页面结构暂时无法识别，未编造榜单。")
-                    else ToolResult(true, render(repos, when (range) {
-                        "weekly" -> "本周"; "monthly" -> "本月"; else -> "今日"
-                    }))
+                    else {
+                        val prefs = ctx.getSharedPreferences(
+                            "github_trending_history", Context.MODE_PRIVATE)
+                        val key = historyKey(range, language)
+                        val seen = runCatching {
+                            val array = JSONArray(prefs.getString(key, "[]"))
+                            (0 until array.length()).mapNotNull {
+                                array.optString(it).takeIf(String::isNotBlank)
+                            }.toSet()
+                        }.getOrDefault(emptySet())
+                        val selected = if (excludePreviouslyShown)
+                            filterUnseen(allRepos, seen)
+                        else allRepos.take(15)
+                        if (selected.isEmpty()) ToolResult(true,
+                            "当前 GitHub Trending 榜单可见项目都已推荐过了；没有编造新项目。")
+                        else {
+                            // 记录真正展示的项目，按周期/语言分桶，最多保留150个。
+                            val updated = (seen + selected.map { it.url })
+                                .toList().takeLast(150)
+                            prefs.edit().putString(key,
+                                JSONArray(updated).toString()).commit()
+                            ToolResult(true, render(selected, when (range) {
+                                "weekly" -> "本周"; "monthly" -> "本月"; else -> "今日"
+                            }, excludePreviouslyShown))
+                        }
+                    }
                 }
             }
     } catch (e: Exception) {
