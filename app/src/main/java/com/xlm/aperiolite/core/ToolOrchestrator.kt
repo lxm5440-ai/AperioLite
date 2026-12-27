@@ -190,9 +190,19 @@ object ToolOrchestrator {
                 domain = primary.domain,
                 risk = primary.risk,
                 dependsOn = if (idx > 0) listOf("step_$idx") else emptyList(),
-                // 失败只记录当前工具结果，不自动换另一种工具重做。
-                fallbackTools = emptyList(),
-                fallbackRiskByTool = emptyMap(),
+                // 只读/分析任务预留同领域备选工具；写入和外部修改不自动换法，
+                // 避免主工具结果不确定时重复产生副作用。
+                fallbackTools = if (segIntent.actionType == ActionType.READ ||
+                    segIntent.actionType == ActionType.ANALYZE) {
+                    segCandidates.drop(1).map { it.candidate }
+                        .filter { it.risk != Risk.BLOCK }
+                        .map { it.toolName }.distinct().take(2)
+                } else emptyList(),
+                fallbackRiskByTool = if (segIntent.actionType == ActionType.READ ||
+                    segIntent.actionType == ActionType.ANALYZE) {
+                    segCandidates.drop(1).map { it.candidate }
+                        .associate { it.toolName to it.risk }
+                } else emptyMap(),
                 requiresConfirmation = primary.risk != Risk.SAFE ||
                     segIntent.actionType == ActionType.EXTERNAL_MUTATION
             )
@@ -359,8 +369,12 @@ object ToolOrchestrator {
                 continue
             }
 
-            // 执行计划严格固定所选工具：失败、超时或结果未知都不切换方法。
-            val candidates = listOf(step.toolName)
+            // 只读/分析任务在明确失败后可按候选顺序换法；
+            // 写入/外部修改以及状态未知一律不自动重做。
+            val mayFallback = plan.intent.actionType == ActionType.READ ||
+                plan.intent.actionType == ActionType.ANALYZE
+            val candidates = (listOf(step.toolName) +
+                if (mayFallback) step.fallbackTools else emptyList()).distinct()
             var finalOutcome: StepOutcome? = null
 
             for ((idx, toolName) in candidates.withIndex()) {
