@@ -14,6 +14,8 @@ import java.net.URLEncoder
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -207,23 +209,43 @@ object WebRetrieval {
             }
         }
         val deadline = now + totalTimeoutMs
-        val mine = AppExecutors.io.submit(Callable { block(deadline) })
+        // 先占位再提交：旧写法先 submit 再 putIfAbsent，输掉竞争的
+        // 请求可能已经开跑，cancel(false) 无法停止运行中的网络活，
+        // 同一查询会出现重复抓取。FutureTask 先入表，只有 owner 提交。
+        val mine = FutureTask<Outcome> { block(deadline) }
         val existing = inflight.putIfAbsent(key, mine)
+        val owner = existing == null
         val future = existing ?: mine
-        if (existing != null) mine.cancel(false)
+        if (owner) {
+            try {
+                AppExecutors.io.execute(mine)
+            } catch (e: RejectedExecutionException) {
+                inflight.remove(key, mine)
+                AppLog.log("WebRetrieval", "联网任务队列繁忙，未启动重复请求")
+                return Outcome(false, "联网任务排队繁忙，请稍后重试",
+                    Code.NETWORK, 0)
+            }
+        }
+        var waiterTimedOut = false
         val outcome = try {
             future.get(maxOf(1L, deadline - System.currentTimeMillis()),
                 TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
-            future.cancel(true)
+            // 只有 owner 有权取消共享任务/清理 in-flight 项。
+            // 等待者自己的预算到期不能把其他调用者正在等的任务杀掉。
+            waiterTimedOut = !owner
+            if (owner) future.cancel(true)
             Outcome(false, "联网总超时（" + totalTimeoutMs / 1000 +
                 " 秒），已停下不死等", Code.TIMEOUT, 0)
         } catch (e: Exception) {
             AppLog.swallowed("WebRetrieval", e)
             Outcome(false, "联网失败，检查网络", Code.NETWORK, 0)
         } finally {
-            inflight.remove(key, future)
+            if (owner) inflight.remove(key, future)
         }
+        // 等待者超时只结束自己的等待，不把仍在运行的共享任务
+        // 写入负缓存；否则后续请求会被错误的短时熔断挡住。
+        if (waiterTimedOut) return outcome
         if (outcome.ok) {
             cache[key] = CacheEntry(outcome,
                 System.currentTimeMillis() + ttlFor(intent))
