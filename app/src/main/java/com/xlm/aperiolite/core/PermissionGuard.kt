@@ -43,6 +43,23 @@ object PermissionGuard {
         val checkedAt: Long
     )
 
+    data class PermissionState(
+        val key: String,
+        val label: String,
+        val granted: Boolean,
+        val desired: Boolean
+    )
+
+    data class Diagnostics(
+        val guardEnabled: Boolean,
+        val checkedAt: Long,
+        val lastSummary: String,
+        val states: List<PermissionState>
+    ) {
+        val desiredButMissing: List<PermissionState>
+            get() = states.filter { it.desired && !it.granted }
+    }
+
     private const val PREFS = "lite"
     private const val KEY_ENABLED = "perm_guard_enabled"
     private const val KEY_LAST_CHECK = "perm_guard_last_check"
@@ -154,6 +171,36 @@ object PermissionGuard {
                 granted(c, Manifest.permission.POST_NOTIFICATIONS)),
             "exact_alarm" to exactAlarmAllowed(c),
             "freeform" to freeformReady(c)
+        )
+    }
+
+    /**
+     * 供自我认知/诊断读取的权限状态：同时区分 Android 实测授权、
+     * 用户曾明确需要的目标状态，以及守护最近一次检测结果。
+     * 只读，不申请权限、不触发系统弹窗，也不尝试恢复权限。
+     */
+    fun diagnostics(ctx: Context): Diagnostics {
+        val app = ctx.applicationContext
+        val p = prefs(app)
+        val actual = snapshot(app)
+        val states = WANTED.map { (key, label) ->
+            val desired = when (key) {
+                "overlay" -> floatingDesired(app)
+                "wake" -> false
+                else -> wanted(app, key)
+            }
+            PermissionState(
+                key = key,
+                label = label,
+                granted = actual[key] == true,
+                desired = desired
+            )
+        }
+        return Diagnostics(
+            guardEnabled = enabled(app),
+            checkedAt = runCatching { p.getLong(KEY_LAST_CHECK, 0L) }.getOrDefault(0L),
+            lastSummary = lastSummary(app),
+            states = states
         )
     }
 
