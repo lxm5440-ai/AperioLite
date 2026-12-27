@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="语音唤醒流程：喊小欧小欧，底部窗倾听，模型决定，工具执行，简短回报">
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16233f"/>
+      <stop offset="1" stop-color="#101a30"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="300" rx="32" fill="#0b1026"/>
+  <g font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" text-anchor="middle">
+    <g>
+      <rect x="40" y="70" width="200" height="160" rx="28" fill="url(#card)" stroke="#38bdf8" stroke-opacity=".5"/>
+      <text x="140" y="132" font-size="44">🎙️</text>
+      <text x="140" y="180" font-size="27" font-weight="700" fill="#ffffff">小欧小欧</text>
+      <text x="140" y="210" font-size="19" fill="#94a3b8">本机离线听词</text>
+    </g>
+    <text x="262" y="162" font-size="34" fill="#38bdf8">›</text>
+    <g>
+      <rect x="285" y="70" width="200" height="160" rx="28" fill="url(#card)" stroke="#38bdf8" stroke-opacity=".5"/>
+      <text x="385" y="132" font-size="44">💬</text>
+      <text x="385" y="180" font-size="27" font-weight="700" fill="#ffffff">底部小窗</text>
+      <text x="385" y="210" font-size="19" fill="#94a3b8">不拉起主界面</text>
+    </g>
+    <text x="507" y="162" font-size="34" fill="#38bdf8">›</text>
+    <g>
+      <rect x="530" y="70" width="200" height="160" rx="28" fill="url(#card)" stroke="#f9a8d4" stroke-opacity=".55"/>
+      <text x="630" y="132" font-size="44">🧠</text>
+      <text x="630" y="180" font-size="27" font-weight="700" fill="#ffffff">模型是主</text>
+      <text x="630" y="210" font-size="19" fill="#94a3b8">用不用工具它定</text>
+    </g>
+    <text x="752" y="162" font-size="34" fill="#38bdf8">›</text>
+    <g>
+      <rect x="775" y="70" width="200" height="160" rx="28" fill="url(#card)" stroke="#38bdf8" stroke-opacity=".5"/>
+      <text x="875" y="132" font-size="44">🛠️</text>
+      <text x="875" y="180" font-size="27" font-weight="700" fill="#ffffff">工具辅助</text>
+      <text x="875" y="210" font-size="19" fill="#94a3b8">真执行 · 失败换法</text>
+    </g>
+    <text x="997" y="162" font-size="34" fill="#38bdf8">›</text>
+    <g>
+      <rect x="1020" y="70" width="150" height="160" rx="28" fill="url(#card)" stroke="#4ade80" stroke-opacity=".55"/>
+      <text x="1095" y="132" font-size="44">✅</text>
+      <text x="1095" y="180" font-size="27" font-weight="700" fill="#ffffff">简短回报</text>
+      <text x="1095" y="210" font-size="19" fill="#94a3b8">答完接着听</text>
+    </g>
+  </g>
+</svg>

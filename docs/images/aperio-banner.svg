@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="Aperio — 喊小欧小欧，住在手机里的个人 AI 助手">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1026"/>
+      <stop offset=".55" stop-color="#122a4a"/>
+      <stop offset="1" stop-color="#0e3a4a"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset=".55" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f9a8d4"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="420" rx="36" fill="url(#bg)"/>
+  <circle cx="250" cy="205" r="190" fill="url(#glow)"/>
+  <circle cx="1020" cy="70" r="130" fill="url(#glow)" opacity=".6"/>
+  <!-- 流光标记：与应用图标同一条光轨 -->
+  <g transform="translate(105,62) scale(2.75)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46" stroke="#38bdf8" stroke-opacity=".45" stroke-width="9"/>
+    <path d="M28,72 C36,55 42,34 54,27 C65,21 72,35 79,51 C86,67 91,78 80,83 C69,89 57,76 47,66 C37,56 27,56 22,66 C17,77 27,86 38,82 C51,78 60,59 68,46" stroke="url(#trail)" stroke-width="5.5"/>
+    <path d="M81,17 L84,25 L92,28 L84,31 L81,39 L78,31 L70,28 L78,25 Z" fill="#ffffff" stroke="none"/>
+    <path d="M22,29 L24,34 L29,36 L24,38 L22,43 L20,38 L15,36 L20,34 Z" fill="#a7f3ff" stroke="none"/>
+  </g>
+  <text x="480" y="150" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="84" font-weight="700" fill="#ffffff">Aperio</text>
+  <text x="484" y="212" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="34" fill="#bae6fd">喊「小欧小欧」，它就在手机里应你</text>
+  <text x="484" y="262" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="23" fill="#cbd5e1">语音唤醒 · 聊天 / 工作 · 联网查证 · 工具真执行 · 自主学习</text>
+  <g font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="21" fill="#e0f2fe">
+    <rect x="484" y="300" width="170" height="44" rx="22" fill="#ffffff" fill-opacity=".10" stroke="#7dd3fc" stroke-opacity=".45"/>
+    <text x="569" y="329" text-anchor="middle">🎙️ 离线唤醒</text>
+    <rect x="670" y="300" width="170" height="44" rx="22" fill="#ffffff" fill-opacity=".10" stroke="#7dd3fc" stroke-opacity=".45"/>
+    <text x="755" y="329" text-anchor="middle">🌐 三级联网</text>
+    <rect x="856" y="300" width="190" height="44" rx="22" fill="#ffffff" fill-opacity=".10" stroke="#7dd3fc" stroke-opacity=".45"/>
+    <text x="951" y="329" text-anchor="middle">🧠 独立学习库</text>
+  </g>
+</svg>
