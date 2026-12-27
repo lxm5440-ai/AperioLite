@@ -763,13 +763,36 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
+    // Activity 被聊天页/其他应用盖住时，只要自动化队列还有工作，
+    // 暂不调用 WebView.onPause()：它会暂停网页 JS 定时器/加载；
+    // 同时后台继续消费已入队命令并更新卡片预览。空闲时仍按系统
+    // 生命周期暂停，避免无任务时长期占用资源。
+    private val backgroundAutomationPreview = object : Runnable {
+        override fun run() {
+            if (automationDestroyed) return
+            val hasWork = automationBusy ||
+                BrowserAutomation.peekPending(this@BaseBrowserActivity) != null
+            if (!hasWork) return
+            captureAndSavePreview(web, force = true)
+            automationHandler.postDelayed(this, 1_200L)
+        }
+    }
+
     override fun onPause() {
-        // 切后台停自动化轮询：新命令经 Intent 拉起前台时
-        // onResume/onNewIntent 立刻查，不在后台空扫目录；
-        // 正在执行的命令不受影响，做完照常写结果
-        automationHandler.removeCallbacks(automationPoll)
+        val keepAutomationRunning = automationEnabled &&
+            !BrowserAutomation.isManualTakeover(this) &&
+            (automationBusy ||
+                BrowserAutomation.peekPending(this) != null)
+        if (keepAutomationRunning) {
+            // 已在执行/排队的网页任务继续跑；不主动抢回前台。
+            automationHandler.removeCallbacks(backgroundAutomationPreview)
+            automationHandler.post(backgroundAutomationPreview)
+        } else {
+            automationHandler.removeCallbacks(automationPoll)
+            automationHandler.removeCallbacks(backgroundAutomationPreview)
+            web?.onPause()
+        }
         captureAndSavePreview(web, force = true)
-        web?.onPause()
         web?.url?.let {
             prefs.edit().putString(KEY_LAST_URL, it).apply()
         }
@@ -779,12 +802,14 @@ abstract class BaseBrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        automationHandler.removeCallbacks(backgroundAutomationPreview)
         web?.onResume()
         startAutomationPoll()
     }
 
     override fun onDestroy() {
         automationDestroyed = true
+        automationHandler.removeCallbacks(backgroundAutomationPreview)
         automationHandler.removeCallbacks(automationPoll)
         sensitiveValues.clear()
         fileCallback?.onReceiveValue(null)
