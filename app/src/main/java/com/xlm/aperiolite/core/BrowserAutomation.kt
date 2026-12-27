@@ -22,7 +22,8 @@ private val cachedRegexBrowserAutomation2 by lazy { Regex("^[a-z][a-z0-9+.-]*:")
  * 通用浏览器在独立进程（:browser_general）+ 独立数据目录（general），
  * 主进程的工具摸不到它的 WebView，所以走跨进程命令队列：
  * 工具把命令写成应用私有目录里的文件（临时文件+改名，原子落盘），
- * 拉起通用浏览器到前台（用户看得见、可随时接管），浏览器进程轮询
+ * 浏览器 Activity 存活时通过跨进程文件锁确认宿主在线，普通命令只入队，
+ * 后台宿主轮询认领；宿主未启动时才拉起浏览器 Activity。浏览器进程
  * 认领命令（改名防重复执行）、在自己的 WebView 里执行、把结果写回
  * 结果文件，工具轮询结果文件等回传，超时明说并写取消标记，
  * 过期/被取消的命令浏览器直接丢弃，不会事后偷偷执行。
@@ -59,8 +60,8 @@ object BrowserAutomation {
 
     fun acquireHostLease(ctx: Context): HostLease? {
         val file = File(dir(ctx), HOST_LOCK_FILE)
-        if (!file.parentFile?.exists().orFalse() && !file.parentFile?.mkdirs().orFalse())
-            return null
+        val parent = file.parentFile ?: return null
+        if (!parent.exists() && !parent.mkdirs()) return null
         val channel = runCatching {
             FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
         }.getOrNull() ?: return null
@@ -88,7 +89,6 @@ object BrowserAutomation {
         return false
     }
 
-    private fun Boolean?.orFalse(): Boolean = this == true
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
