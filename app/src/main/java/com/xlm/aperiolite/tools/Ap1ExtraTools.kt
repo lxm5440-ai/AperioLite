@@ -1816,7 +1816,8 @@ private fun selfSettingTool() = Ap1Tool(
         "appearance.dot_accent_color", "appearance.dot_glow",
         "appearance.dot_motion", "appearance.dot_core_scale",
         "thinking.level", "learning.enabled", "learning.apply_enabled",
-        "memory.auto", "speech.auto_read", "appearance.theme",
+        "memory.auto", "speech.auto_read", "speech.rate", "speech.pitch",
+        "speech.volume", "appearance.theme",
         "appearance.bubble_style", "appearance.bubble_opacity",
         "appearance.bubble_border", "appearance.dot_style",
         "appearance.dot_size", "appearance.dot_opacity",
@@ -1865,7 +1866,7 @@ private fun selfSettingTool() = Ap1Tool(
         "appearance.dot_core_scale" to listOf("光点核心缩放")
     )
     val idAddressedSetting = selfSettingDefinitions.firstOrNull { definition ->
-        definition.controller == "self_setting" && raw.contains(definition.id)
+        definition.isDirectlyWritable && raw.contains(definition.id)
     } ?: settingAliases.entries.firstNotNullOfOrNull { (id, aliases) ->
         if (aliases.any { raw.contains(it) })
             selfSettingDefinitions.firstOrNull { it.id == id && it.controller == "self_setting" }
