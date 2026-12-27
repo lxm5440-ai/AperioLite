@@ -1544,17 +1544,28 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         }
         "appearance.dot_glow", "appearance.dot_motion", "appearance.dot_core_scale" -> {
             val n = number() ?: return ToolResult(false, "请提供数值")
-            val (label, previous, key, range) = when (id) {
-                "appearance.dot_glow" -> arrayOf("光点发光强度", store.dotGlow, "dot_glow", 0f..1f)
-                "appearance.dot_motion" -> arrayOf("光点运动强度", store.dotMotion, "dot_motion", 0f..2f)
-                else -> arrayOf("光点核心缩放", store.dotCoreScale, "dot_core_scale", 0.65f..1.35f)
+            val label = when (id) {
+                "appearance.dot_glow" -> "光点发光强度"
+                "appearance.dot_motion" -> "光点运动强度"
+                else -> "光点核心缩放"
             }
-            @Suppress("UNCHECKED_CAST")
-            val old = previous as Float
-            val keyName = key as String
-            if (n !in (range as ClosedFloatingPointRange<Float>))
-                ToolResult(false, "$label 数值超出允许范围，未修改")
-            else verifiedSelfSettingWrite(label, old, n) {
+            val previous = when (id) {
+                "appearance.dot_glow" -> store.dotGlow
+                "appearance.dot_motion" -> store.dotMotion
+                else -> store.dotCoreScale
+            }
+            val keyName = when (id) {
+                "appearance.dot_glow" -> "dot_glow"
+                "appearance.dot_motion" -> "dot_motion"
+                else -> "dot_core_scale"
+            }
+            val range = when (id) {
+                "appearance.dot_glow" -> 0f..1f
+                "appearance.dot_motion" -> 0f..2f
+                else -> 0.65f..1.35f
+            }
+            if (n !in range) ToolResult(false, "$label 数值超出允许范围，未修改")
+            else verifiedSelfSettingWrite(label, previous, n) {
                 store.setSelfAppearanceFloatSync(keyName, it)
             }
         }
