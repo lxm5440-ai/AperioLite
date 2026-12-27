@@ -45,6 +45,10 @@ import com.xlm.aperiolite.data.dotOpacity
 import com.xlm.aperiolite.data.wallpaperMode
 import com.xlm.aperiolite.data.wallpaperBlur
 import com.xlm.aperiolite.data.wallpaperDim
+import com.xlm.aperiolite.data.setSelfAppearanceStringSync
+import com.xlm.aperiolite.data.setSelfAppearanceFloatSync
+import com.xlm.aperiolite.data.setSelfAppearanceIntSync
+import com.xlm.aperiolite.data.setSelfAppearanceBooleanSync
 import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
@@ -1358,6 +1362,18 @@ private fun selfPluginControlTool() = Ap1Tool(
     }
 }
 
+private fun <T> verifiedSelfSettingWrite(
+    label: String,
+    previous: T,
+    next: T,
+    write: (T) -> Boolean
+): ToolResult {
+    if (write(next)) return ToolResult(true, "$label 已更新，同步落盘并回读确认")
+    val restored = runCatching { write(previous) }.getOrDefault(false)
+    return ToolResult(false, if (restored) "$label 修改失败，原值已恢复并确认"
+        else "$label 修改及回滚均未能确认，请检查对应设置")
+}
+
 /** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
@@ -1477,13 +1493,9 @@ private fun selfSettingTool() = Ap1Tool(
             if (themeValue.isBlank()) ToolResult(false,
                 "主题未修改。只支持：浅蓝、奶油、薄荷、粉")
             else {
-                val previous = store.theme
-                store.theme = themeValue
-                if (store.theme == themeValue) ToolResult(true,
-                    "应用主题已设为「" + mapOf("sky" to "浅蓝", "cream" to "奶油", "mint" to "薄荷", "pink" to "粉")[themeValue] + "」，已回读确认")
-                else {
-                    store.theme = previous
-                    ToolResult(false, "主题写入失败，已尝试恢复原主题")
+                val label = "应用主题「" + mapOf("sky" to "浅蓝", "cream" to "奶油", "mint" to "薄荷", "pink" to "粉")[themeValue] + "」"
+                verifiedSelfSettingWrite(label, store.theme, themeValue) {
+                    store.setSelfAppearanceStringSync("theme", it)
                 }
             }
         }
@@ -1499,13 +1511,9 @@ private fun selfSettingTool() = Ap1Tool(
             if (style.isBlank()) ToolResult(false,
                 "气泡样式未修改。只支持：圆角、胶囊、毛玻璃、描边、简约")
             else {
-                val previous = store.bubbleStyle
-                store.bubbleStyle = style
-                if (store.bubbleStyle == style) ToolResult(true,
-                    "气泡样式已设为「" + mapOf("rounded" to "圆角", "capsule" to "胶囊", "glass" to "毛玻璃", "outline" to "描边", "minimal" to "简约")[style] + "」，已回读确认")
-                else {
-                    store.bubbleStyle = previous
-                    ToolResult(false, "气泡样式写入失败，已尝试恢复原样式")
+                val label = "气泡样式「" + mapOf("rounded" to "圆角", "capsule" to "胶囊", "glass" to "毛玻璃", "outline" to "描边", "minimal" to "简约")[style] + "」"
+                verifiedSelfSettingWrite(label, store.bubbleStyle, style) {
+                    store.setSelfAppearanceStringSync("bubble_style", it)
                 }
             }
         }
@@ -1644,13 +1652,8 @@ private fun selfSettingTool() = Ap1Tool(
             val disabled = wantsDisable
             if (!enabled && !disabled) ToolResult(false, "请明确说开启或关闭气泡描边")
             else {
-                val previous = store.bubbleBorderEnabled
-                store.bubbleBorderEnabled = enabled
-                if (store.bubbleBorderEnabled == enabled)
-                    ToolResult(true, "气泡描边已${if (enabled) "开启" else "关闭"}，已回读确认")
-                else {
-                    store.bubbleBorderEnabled = previous
-                    ToolResult(false, "气泡描边修改失败，已尝试恢复原值")
+                verifiedSelfSettingWrite("气泡描边", store.bubbleBorderEnabled, enabled) {
+                    store.setSelfAppearanceBooleanSync("bubble_border_enabled", it)
                 }
             }
         }
