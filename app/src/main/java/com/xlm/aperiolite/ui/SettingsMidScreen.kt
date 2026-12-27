@@ -807,7 +807,10 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             SectionCard("已装脚本与包",
                                 "",
                                 ) {
-                                val manifests = PluginRegistry.manifests()
+                                // 注册表版本变化时自动重读，避免只依赖设置页手动刷新。
+                                val manifests = remember(PluginRefreshSignal.tick) {
+                                    PluginRegistry.manifests()
+                                }
                                 val codeById = BuiltinPlugins.codePlugins(store)
                                     .associateBy { it.id }
                                 if (manifests.isEmpty()) {
