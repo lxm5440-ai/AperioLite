@@ -1014,6 +1014,9 @@ private fun selfSettingTool() = Ap1Tool(
     val raw = text.trim()
     val value = raw.substringAfter("思考强度", "")
         .ifBlank { raw.substringAfter("设为", "") }
+        .trim()
+        .removePrefix("改为").removePrefix("改成")
+        .removePrefix("调整为").removePrefix("设成")
         .trim().trimEnd('。', '！', '!')
     val thinking = when (value) {
         "自动", "auto" -> ThinkingLevel.AUTO
