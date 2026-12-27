@@ -1555,9 +1555,16 @@ class MainActivity : ComponentActivity() {
                         notice = r.text + "，旧代码保留未改"
                         return@validate
                     }
-                    BuiltinPlugins.saveCodePlugins(store,
-                        BuiltinPlugins.codePlugins(store)
-                            .map { if (it.id == draft.id) draft else it })
+                    val updatedList = BuiltinPlugins.codePlugins(store)
+                        .map { if (it.id == draft.id) draft else it }
+                    if (!BuiltinPlugins.saveCodePlugins(store, updatedList)) {
+                        PluginRegistry.unregister(draft.id)
+                        val (om, oplugin) = BuiltinPlugins.codePack(existing)
+                        PluginRegistry.register(om, oplugin, 48)
+                        PluginRegistry.setEnabled(draft.id, wasEnabled)
+                        notice = "代码插件保存回读失败，旧版本已恢复，未更新"
+                        return@validate
+                    }
                     PluginRegistry.setEnabled(draft.id,
                         scriptEnableOnSave)
                     store.setPluginDisabled(draft.id,
@@ -1572,8 +1579,12 @@ class MainActivity : ComponentActivity() {
                     val (m, plugin) = BuiltinPlugins.codePack(draft)
                     val r = PluginRegistry.register(m, plugin, 48)
                     if (!r.ok) { notice = r.text; return@validate }
-                    BuiltinPlugins.saveCodePlugins(store,
-                        BuiltinPlugins.codePlugins(store) + draft)
+                    if (!BuiltinPlugins.saveCodePlugins(store,
+                            BuiltinPlugins.codePlugins(store) + draft)) {
+                        PluginRegistry.unregister(draft.id)
+                        notice = "代码插件保存回读失败，已撤销注册，未添加"
+                        return@validate
+                    }
                     // 启用与否由编辑器顶部开关决定：导入时默认打开，
                     // 用户保存前可关；不再保存后还要去列表里找开关
                     PluginRegistry.setEnabled(draft.id,
@@ -7432,11 +7443,12 @@ class MainActivity : ComponentActivity() {
                         merged.any { m -> existing.none { it == m } }
                     var saveNote = ""
                     if (changed) {
-                        BuiltinPlugins.saveCodePlugins(store, merged)
+                        val writeAccepted = BuiltinPlugins.saveCodePlugins(store, merged)
                         // 落盘回读：存完再读回来对数量和完整内容，
                         // 对不上就不改运行注册表，避免出现仅本次进程可见的假导入。
                         val back = BuiltinPlugins.codePlugins(store)
-                        val savedOk = back.size == merged.size &&
+                        val savedOk = writeAccepted &&
+                            back.size == merged.size &&
                             merged.all { m -> back.any { it == m } }
                         saveNote = if (savedOk)
                             "\n" + PluginFileIo.mergeReport(existing, outcome) +

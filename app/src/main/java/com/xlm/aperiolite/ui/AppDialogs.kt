@@ -703,20 +703,30 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("取消", color = Ink) }
                             Button(
                                 onClick = {
-                                    val r = PluginRegistry.unregister(m.id)
-                                    if (r.ok) {
-                                        // 代码插件删代码清单，内置可选包记删除状态，
-                                        // 两边都持久化，重启不复活
-                                        BuiltinPlugins.saveCodePlugins(store,
-                                            BuiltinPlugins.codePlugins(store)
-                                                .filter { it.id != m.id })
-                                        store.setPluginRemoved(m.id, true)
-                                        PluginRegistry.removeDeclaredManifest(m.id)
-                                        CapabilityHub.syncFromPluginRegistry()
-                                        CapabilityScanner.invalidate()
-                                        capabilityTick++
+                                    val codePlugins = BuiltinPlugins.codePlugins(store)
+                                    val isCodePlugin = codePlugins.any { it.id == m.id }
+                                    val saved = !isCodePlugin ||
+                                        BuiltinPlugins.saveCodePlugins(
+                                            store, codePlugins.filter { it.id != m.id })
+                                    if (!saved) {
+                                        notice = "代码插件清单保存回读失败，未删除"
+                                    } else {
+                                        val r = PluginRegistry.unregister(m.id)
+                                        if (r.ok) {
+                                            // 用户删除状态落盘，重启不恢复。
+                                            store.setPluginRemoved(m.id, true)
+                                            PluginRegistry.removeDeclaredManifest(m.id)
+                                            CapabilityHub.syncFromPluginRegistry()
+                                            CapabilityScanner.invalidate()
+                                            capabilityTick++
+                                        } else {
+                                            // 先持久化移除代码，再卸载运行时；若卸载失败，恢复原清单。
+                                            if (isCodePlugin)
+                                                BuiltinPlugins.saveCodePlugins(store, codePlugins)
+                                            notice = r.text
+                                        }
+                                        if (r.ok) notice = r.text
                                     }
-                                    notice = r.text
                                     pluginToDelete = null
                                 },
                                 colors = ButtonDefaults.buttonColors(

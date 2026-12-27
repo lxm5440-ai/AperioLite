@@ -72,10 +72,18 @@ object BuiltinPlugins {
     fun codePlugins(store: Store): List<CodePlugin> =
         CodePluginStore.parse(store.codePluginsJson())
 
-    fun saveCodePlugins(store: Store, list: List<CodePlugin>) {
-        store.saveCodePluginsJson(CodePluginStore.toJson(list))
-        // 插件新增/编辑/删除无需等下次启动才反映到自我认知目录。
-        PluginRegistry.replaceDeclaredCodeManifests(list.map { codePack(it).first })
+    fun saveCodePlugins(store: Store, list: List<CodePlugin>): Boolean {
+        val json = CodePluginStore.toJson(list)
+        store.saveCodePluginsJson(json)
+        // apply() 后立即回读：写入未确认时不更新声明目录，避免运行时与持久化分叉。
+        val persisted = codePlugins(store)
+        val saved = persisted == list
+        if (saved) {
+            // 插件新增/编辑/删除无需等下次启动才反映到自我认知目录。
+            PluginRegistry.replaceDeclaredCodeManifests(
+                persisted.map { codePack(it).first })
+        }
+        return saved
     }
 
     fun registerAll(ctx: Context, hostVersionCode: Int) {
