@@ -800,6 +800,15 @@ class Store(ctx: Context) {
         get() = currentRaw().thinking
         set(v) { updateCurrent { it.copy(thinking = ThinkingLevel.normalize(v)) } }
 
+    /** AP 自主管控专用：仅接受正式思考等级，同步保存当前模型配置并回读。 */
+    fun setThinkingLevelSync(value: String): Boolean {
+        if (ThinkingLevel.all.none { it.first == value }) return false
+        val target = ThinkingLevel.normalize(value)
+        return runCatching {
+            updateCurrent { it.copy(thinking = target) } && thinkingLevel == target
+        }.getOrDefault(false)
+    }
+
     var baseUrl: String
         get() = currentRaw().baseUrl
         set(v) { updateCurrent {
@@ -2413,6 +2422,11 @@ class Store(ctx: Context) {
             if (!sp.edit().putBoolean("auto_memory", v).commit())
                 saveErrorState = "自动记忆开关保存失败，检查存储后重试。"
         }
+
+    /** AP 自主管控专用：同步提交自动记忆并回读，失败不报告成功。 */
+    fun setAutoMemorySync(value: Boolean): Boolean = runCatching {
+        sp.edit().putBoolean("auto_memory", value).commit() && autoMemory == value
+    }.getOrDefault(false)
 
     fun loadMemories(): List<MemoryItem> =
         synchronized(memoryLock) { loadMemoriesLocked() }
