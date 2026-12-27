@@ -86,6 +86,7 @@ import com.xlm.aperiolite.browser.TabManager
 import com.xlm.aperiolite.browser.HistoryEntry
 import com.xlm.aperiolite.browser.tabDisplayTitle
 import com.xlm.aperiolite.core.BrowserAutomation
+import com.xlm.aperiolite.core.BrowserSecretProvider
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -314,17 +315,15 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private fun captureAutomationIntent(intent: Intent?) {
         val id = intent?.getStringExtra(BrowserAutomation.EXTRA_CMD_ID)
             ?: return
-        val value = intent.getStringExtra(
-            BrowserAutomation.EXTRA_SENSITIVE_VALUE) ?: return
-        // 用完立刻从 Intent 摘掉，防重投递/保存状态里留敏感值
+        // 兼容旧版 Intent，但新版敏感值只经 BrowserSecretProvider 内存 IPC 交付。
         intent.removeExtra(BrowserAutomation.EXTRA_SENSITIVE_VALUE)
         intent.removeExtra(BrowserAutomation.EXTRA_CMD_ID)
-        // 只认队列里真存在的敏感命令，外部塞的 intent 不种值
         val pending = BrowserAutomation.peekPending(this)
-        if (pending == null || pending.id != id || !pending.sensitive)
-            return
-        if (sensitiveValues.size > 8) sensitiveValues.clear()
-        sensitiveValues[id] = value
+        if (pending == null || pending.id != id || !pending.sensitive) return
+        BrowserSecretProvider.take(this, id)?.let { value ->
+            if (sensitiveValues.size > 8) sensitiveValues.clear()
+            sensitiveValues[id] = value
+        }
     }
 
     private fun buildUi(): View {
@@ -863,6 +862,11 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         // 手动接管优先于队列认领：用户操作期间不向 WebView 派发新命令。
         if (BrowserAutomation.isManualTakeover(this)) return true
         val cmd = BrowserAutomation.peekPending(this) ?: return false
+        if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id)) {
+            BrowserSecretProvider.take(this, cmd.id)?.let {
+                sensitiveValues[cmd.id] = it
+            }
+        }
         if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id) &&
             System.currentTimeMillis() - cmd.createdAt < 4_000) return true
         if (!BrowserAutomation.claim(this, cmd)) return true
@@ -883,6 +887,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 url, title)
             BrowserAutomation.finishClaim(this, cmd.id)
             sensitiveValues.remove(cmd.id)
+            if (cmd.sensitive) BrowserSecretProvider.clear(this, cmd.id)
             if (cmd.sensitive) runCatching { web?.clearFormData() }.onFailure { AppLog.swallowed("Browsers", it) }
             automationBusy = false
             // 队列里可能已排着下一条：立刻接上，不等轮询
