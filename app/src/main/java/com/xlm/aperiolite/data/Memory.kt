@@ -465,11 +465,17 @@ object DeferredMemoryExtractor {
                 val store = Store(ctx)
                 // 排队期间用户关了自动记忆：整批作废不记（可删队列）
                 if (!store.autoMemory) { discard = true; null }
-                else store.addMemoriesChecked(
-                    batch.flatMap { AutoMemory.extract(it) }
-                        .distinctBy { AutoMemory.normalize(it) },
-                    respectDeleted = false)
-                    .also { persisted = it != null }
+                else {
+                    val learning = LearningStore(ctx)
+                    store.addMemoriesChecked(
+                        batch.flatMap { userText ->
+                            AutoMemory.extract(userText).filterNot {
+                                learning.isIndependentLearningCandidate(it)
+                            }
+                        }.distinctBy { AutoMemory.normalize(it) },
+                        respectDeleted = false)
+                        .also { persisted = it != null }
+                }
             }.getOrNull()
             synchronized(lock) {
                 flushing = false
