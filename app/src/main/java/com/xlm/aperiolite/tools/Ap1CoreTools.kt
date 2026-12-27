@@ -378,18 +378,26 @@ private fun ttsSettingsTool() = Ap1Tool(
             val verified = saved &&
                 kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - 1.15f) < 0.001f &&
                 kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - 1f) < 0.001f &&
-                kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - 1f) < 0.001f
+                kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - 1f) < 0.001f &&
+                Store.liteString(ctx, "ap1_tts_voice", null) == null
             if (verified) ToolResult(true,
                 "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声），回读确认")
             else {
-                Store.editSync(ctx) { ed ->
+                val rollbackSaved = Store.editSync(ctx) { ed ->
                     ed.putFloat("ap1_tts_rate", previousRate)
                         .putFloat("ap1_tts_pitch", previousPitch)
                         .putFloat("ap1_tts_volume", previousVolume)
                     if (previousVoice == null) ed.remove("ap1_tts_voice")
                     else ed.putString("ap1_tts_voice", previousVoice)
                 }
-                ToolResult(false, "恢复默认未通过回读，已尝试恢复原值")
+                val rollbackVerified = rollbackSaved &&
+                    kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - previousRate) < 0.001f &&
+                    kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - previousPitch) < 0.001f &&
+                    kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - previousVolume) < 0.001f &&
+                    Store.liteString(ctx, "ap1_tts_voice", null) == previousVoice
+                ToolResult(false, if (rollbackVerified)
+                    "恢复默认未通过完整回读，已恢复原语音设置"
+                else "恢复默认未通过回读，且原设置恢复也未能确认；请检查朗读设置")
             }
         }
         else -> {
@@ -433,12 +441,18 @@ private fun ttsSettingsTool() = Ap1Tool(
                 if (verified) ToolResult(true,
                     "已设置：" + show() + "，回读确认，下一句朗读生效")
                 else {
-                    Store.editSync(ctx) { ed ->
+                    val rollbackSaved = Store.editSync(ctx) { ed ->
                         ed.putFloat("ap1_tts_rate", previousRate)
                             .putFloat("ap1_tts_pitch", previousPitch)
                             .putFloat("ap1_tts_volume", previousVolume)
                     }
-                    ToolResult(false, "朗读设置写入或回读失败，已尝试恢复原值")
+                    val rollbackVerified = rollbackSaved &&
+                        kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - previousRate) < 0.001f &&
+                        kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - previousPitch) < 0.001f &&
+                        kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - previousVolume) < 0.001f
+                    ToolResult(false, if (rollbackVerified)
+                        "朗读设置写入或回读失败，原值已恢复"
+                    else "朗读设置写入或回读失败，且原值恢复未能确认；请检查朗读设置")
                 }
             }
         }
