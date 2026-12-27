@@ -31,6 +31,17 @@ class PlatformReachTest {
             PlatformReach.githubPath("https://github.com/lxm5440-ai/AperioLite"))
         assertTrue(PlatformReach.looksFeedUrl("https://example.com/feed"))
         assertTrue(PlatformReach.looksFeedUrl("https://example.com/rss.xml"))
+        // 不把恶意拼接域名误认成官方平台。
+        assertNull(PlatformReach.platformOf(
+            "https://notbilibili.com/video/BV1xx411c7mD"))
+        assertNull(PlatformReach.platformOf(
+            "https://youtube.com.attacker.example/watch?v=dQw4w9WgXcQ"))
+    }
+
+    @Test fun inlineHtmlCleanupKeepsWordsTogether() {
+        assertEquals("原神攻略", PlatformReach.clean("<em>原神</em>攻略"))
+        assertEquals("甲 乙", PlatformReach.clean("甲<br>乙"))
+        assertEquals("A&B", PlatformReach.clean("A&amp;B"))
     }
 
     @Test fun bilibiliParsers() {

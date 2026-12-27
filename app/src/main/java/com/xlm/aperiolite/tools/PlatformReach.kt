@@ -89,13 +89,14 @@ object PlatformReach {
 
     internal fun platformOf(url: String): String? {
         val host = hostOf(url)
+        fun belongs(domain: String) = host == domain || host.endsWith(".$domain")
         return when {
-            host.endsWith("bilibili.com") -> "bilibili"
-            host.endsWith("youtube.com") || host == "youtu.be" -> "youtube"
-            host.endsWith("reddit.com") -> "reddit"
+            belongs("bilibili.com") -> "bilibili"
+            belongs("youtube.com") || host == "youtu.be" -> "youtube"
+            belongs("reddit.com") -> "reddit"
             host == "github.com" -> "github"
-            host == "x.com" || host.endsWith("twitter.com") -> "x"
-            host.endsWith("xiaohongshu.com") -> "xiaohongshu"
+            belongs("x.com") || belongs("twitter.com") -> "x"
+            belongs("xiaohongshu.com") -> "xiaohongshu"
             else -> null
         }
     }
@@ -111,9 +112,12 @@ object PlatformReach {
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     internal fun clean(s: String): String = s
+        // 行内强调/链接标签不应把词语切开（B站标题常见 <em>高亮</em>）。
+        .replace(Regex("(?is)</?(?:em|strong|b|i|span|a|u|s|small|font|code|mark)(?:\\s[^>]*)?>"), "")
+        // 结构标签仍换成空格，避免段落/换行边界两侧文字粘连。
         .replace(Regex("(?is)<[^>]+>"), " ")
         .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&quot;", "\"").replace("&#39;", "'")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
         .replace("&nbsp;", " ").replace("&hellip;", "…")
         .replace(Regex("\\s+"), " ").trim()
 
