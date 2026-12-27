@@ -292,11 +292,23 @@ class MainActivity : ComponentActivity() {
         DisplayRefresh.applyTo(this) // 回前台重申高刷，防系统切回60
         CapabilityScanner.invalidate()
         resumeTick++
+        warmModel()
         // 权限守护：回前台真检测，root/悬浮窗/小窗掉了自动补，
         // 补完刷新界面状态，不再显示假的「待开启」
         PermissionGuard.checkAsync(this) { resumeTick++ }
         // AP1 规则：光点只在后台出现，前台不挡内容
         FloatingDotService.setAppForeground(this, true)
+    }
+
+    /** 回前台/开始输入时预热当前模型接口的连接。 */
+    private fun warmModel() {
+        AppExecutors.launch("model-prewarm") {
+            try {
+                Prewarm.warm(Store(this).currentProfile().baseUrl)
+            } catch (e: Exception) {
+                AppLog.swallowed("MainActivity", e)
+            }
+        }
     }
 
     override fun onPause() {
@@ -312,6 +324,10 @@ class MainActivity : ComponentActivity() {
         // 调用顺序与原 App 一致：先注册 launcher/effect，再套密度缩放进主界面。
         val s = remember { AppState() }
         initLaunchersAndEffects(s)
+        val typing = s.input.isNotEmpty()
+        androidx.compose.runtime.LaunchedEffect(typing) {
+            if (typing) warmModel()
+        }
         val baseDensity = LocalDensity.current
         CompositionLocalProvider(
             LocalDensity provides Density(
@@ -5103,6 +5119,8 @@ class MainActivity : ComponentActivity() {
                                 if (replyBuf.isEmpty()) {
                                     firstTokenAt =
                                         System.currentTimeMillis()
+                                    AppLog.log("NetTiming", "首字 " +
+                                        (firstTokenAt - modelCallAt) + "ms")
                                     traceStep("模型第一个字到了（等了 " +
                                         formatTraceDuration(
                                             firstTokenAt - modelCallAt) +
@@ -12788,7 +12806,13 @@ class MainActivity : ComponentActivity() {
             writeSec = 30L,
             callSec = 0L
         )
-        val call = requestClient.newCall(req)
+        // 分段计时：派生客户端仍共享连接池
+        val call = requestClient.newBuilder()
+            .eventListener(NetTiming(
+                "提示${arr.optJSONObject(0)?.optString("content")
+                    ?.length ?: 0}字 请求体${bodyObj.toString().length}字"))
+            .build()
+            .newCall(req)
         currentCall = call
         call.enqueue(object : Callback {
             override fun onFailure(c: Call, e: IOException) {
