@@ -102,9 +102,9 @@ internal fun builtinPackScreenshot(): Pair<PluginManifest, Plugin> =
 
 internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
     builtinPack("webread", "读链接", listOf(SimpleTool("读链接", "read_url",
-        "打开链接读正文摘录，不跳浏览器",
+        "打开链接读正文摘录，不跳浏览器；B站/YouTube/Reddit/GitHub/X/RSS 链接走平台直连拿正文",
         listOf("读链接", "打开链接读"), Risk.SAFE) { ctx, t ->
-        // 三级漏斗读链接：HTTP 深抓->空正文/JS壳自动升后台浏览器；
+        // 三级漏斗读链接：平台直连->HTTP 深抓->空正文/JS壳自动升后台浏览器；
         // 截断给 cursor 续读，SSRF 每跳复查，404 负缓存熔断
         WebRetrieval.readUrl(ctx, t)
     }))

@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 /**
- * 三级漏斗联网检索：直连接口 -> 搜+深抓 -> 后台浏览器兜底。
+ * 三级漏斗联网检索：直连接口（含 B站/YouTube/Reddit/GitHub 等平台直连，
+ * 见 PlatformReach）-> 搜+深抓 -> 后台浏览器兜底。
  * 模型仍是主：这里只把一次调用能拿到的真数据拿全，不砍轮次、不硬拦截。
  * 坑位口径：负缓存熔断、continuation 有界、SSRF 每跳 DNS 复查、
  * 缓存键含参数、结构化错误码、补参入口、总超时贯穿三级。
@@ -263,8 +264,16 @@ object WebRetrieval {
             val client = sharedHttp.newBuilder()
                 .followRedirects(false).followSslRedirects(false)
                 .callTimeout(left, TimeUnit.MILLISECONDS).build()
-            val req = Request.Builder().url(cur)
-                .header("User-Agent", "Mozilla/5.0 Aperio").build()
+            val reqBuilder = Request.Builder().url(cur)
+                .header("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Aperio")
+            // 平台公开接口的门槛头：B站要 Referer、GitHub 要 Accept，
+            // 缺了直接 412/403；只按固定域名加，不带任何密钥
+            if ("api.bilibili.com" in cur)
+                reqBuilder.header("Referer", "https://www.bilibili.com/")
+            if ("api.github.com" in cur)
+                reqBuilder.header("Accept", "application/vnd.github+json")
+            val req = reqBuilder.build()
             var code = 0
             var contentType = ""
             var raw = ""
@@ -502,9 +511,22 @@ object WebRetrieval {
         return runCached(key, intent, force, 28_000L) { deadline ->
             directWeather(q, deadline)?.let { return@runCached it }
             directFxCrypto(q, deadline)?.let { return@runCached it }
+            // 平台直连：B站/YouTube/Reddit/GitHub 公开接口先拿真数据；
+            // 小红书/知乎/微博/抖音/X 无公开搜索接口，改站点限定词落回
+            // 搜+深抓；直连失败也走站点限定，不扔回模型重搜（同类一并处理）
+            PlatformReach.search(q) { u ->
+                val f = httpGet(u,
+                    minOf(deadline, System.currentTimeMillis() + 7_000L))
+                f.code to f.text
+            }?.let {
+                return@runCached Outcome(true,
+                    it.text + "\n（来源 " + it.source + "）\n" + ANSWER_GUIDE,
+                    Code.OK, 1)
+            }
+            val effectiveQ = PlatformReach.siteQuery(q) ?: q
             // 多源并发：必应必走，Tavily 有 key 才并入（零 key 不强绑）
-            val bingFuture = AppExecutors.io.submit(Callable { bingHits(q, deadline) })
-            val tavFuture = AppExecutors.io.submit(Callable { tavilyHits(ctx, q, deadline) })
+            val bingFuture = AppExecutors.io.submit(Callable { bingHits(effectiveQ, deadline) })
+            val tavFuture = AppExecutors.io.submit(Callable { tavilyHits(ctx, effectiveQ, deadline) })
             fun awaitHits(f: Future<List<Hit>>): List<Hit> = try {
                 f.get(maxOf(1L, remaining(deadline)), TimeUnit.MILLISECONDS)
             } catch (e: Exception) {
@@ -523,7 +545,19 @@ object WebRetrieval {
                 "没搜到「$q」", Code.NO_RESULT, 2)
             // 深抓前 2 条并发，总预算封顶
             val fetchFutures = hits.take(2).map { h ->
-                AppExecutors.io.submit(Callable { httpGet(h.url, deadline) })
+                AppExecutors.io.submit(Callable {
+                    // 深抓也先走平台直连：平台链接网页抓取多是 JS 壳/摘要，
+                    // 接口能直接给标题简介数据；失败再落回普通抓取
+                    val pr = PlatformReach.read(h.url) { u ->
+                        val f = httpGet(u,
+                            minOf(deadline,
+                                System.currentTimeMillis() + 7_000L),
+                            rawBody = PlatformReach.looksFeedUrl(u))
+                        f.code to f.text
+                    }
+                    if (pr != null) Fetched(h.url, 200, pr.text)
+                    else httpGet(h.url, deadline)
+                })
             }
             val fetched = fetchFutures.map { f ->
                 try {
@@ -600,6 +634,18 @@ object WebRetrieval {
         val key = cacheKey("read", url, mapOf(
             "budget" to READ_BUDGET.toString()))
         return runCached(key, "web", force, 25_000L) { deadline ->
+            // 平台链接直连优先（B站/YouTube/Reddit/GitHub/X/RSS）：
+            // 拿结构化正文，不等网页抓取撞 JS 壳再升浏览器；失败落回原漏斗
+            PlatformReach.read(url) { u ->
+                val pf = httpGet(u,
+                    minOf(deadline, System.currentTimeMillis() + 8_000L),
+                    rawBody = PlatformReach.looksFeedUrl(u))
+                pf.code to pf.text
+            }?.let {
+                val (text, code) = withContinuation(it.text, READ_BUDGET)
+                return@runCached Outcome(true,
+                    "链接正文（" + it.source + "）：\n" + text, code, 1)
+            }
             val f = httpGet(url, deadline)
             when {
                 f.error == Code.SSRF_BLOCKED -> Outcome(false,
