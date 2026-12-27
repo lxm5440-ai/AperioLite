@@ -82,8 +82,8 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
             val hits = com.xlm.aperiolite.data.LearningStore(ctx).recall(t)
             if (hits.isEmpty()) ToolResult(true,
                 "独立学习库没有相关经验，按正常方法办")
-            else ToolResult(true, "AP 独立学习经验：\\n" +
-                hits.joinToString("\\n") {
+            else ToolResult(true, "AP 独立学习经验：\n" +
+                hits.joinToString("\n") {
                     "- [${(it.confidence * 100).toInt()}%] ${it.topic}：${it.content}"
                 })
         }, SimpleTool("GitHub 今日热门", "github_trending",
