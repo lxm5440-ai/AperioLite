@@ -1261,7 +1261,12 @@ object ReadOnlySuccessClosure {
             .toSet()
         if (strip.isEmpty()) return candidates
         return candidates.filter {
-            normalizeLoopToolName(it.safe().nameEn) !in strip }
+            val name = normalizeLoopToolName(it.safe().nameEn)
+            // 参数化 Trending 查询不能整件摘除：查完 TypeScript
+            // 后仍可能需要查 Go/Python；同一周期+语言的重复
+            // 调用由逐件签名刹车拦截，不靠隐藏整个工具。
+            name !in strip || name == "github_trending"
+        }
     }
 }
 
