@@ -1787,9 +1787,15 @@ private fun selfSettingTool() = Ap1Tool(
     val idAddressedValue = idAddressedSetting?.let { definition ->
         val tail = if (raw.contains(definition.id)) raw.substringAfter(definition.id)
             else raw.substringAfter(settingAliases[definition.id]?.firstOrNull { raw.contains(it) }.orEmpty())
-        tail.trim().removePrefix("=").removePrefix(":").removePrefix("设为")
+        val cleaned = tail.trim().removePrefix("=").removePrefix(":").removePrefix("设为")
             .removePrefix("改为").removePrefix("改成").removePrefix("调到")
             .removePrefix("调整到").removePrefix("调整为").removePrefix("为").trim()
+        when {
+            cleaned.isNotBlank() -> cleaned
+            wantsEnable -> "开启"
+            wantsDisable -> "关闭"
+            else -> cleaned
+        }
     }
     when {
         idAddressedSetting != null -> idAddressedSetting.apply(ctx, idAddressedValue.orEmpty())
