@@ -353,9 +353,10 @@ private fun ttsSettingsTool() = Ap1Tool(
     "朗读设置", "tts_settings",
     "朗读语速/音调/音量：例「朗读设置 rate 1.2」「朗读设置 pitch 0.9」" +
         "「朗读设置 volume 0.8」、「把语速调到 1.2」、「音调设为 0.9」、「音量改为 0.8」" +
+        "也支持稳定设置 ID：speech.rate 1.2 / speech.pitch 0.9 / speech.volume 0.8。" +
         "「朗读设置 查看」、「朗读设置 恢复默认」。" +
         "默认语速 1.15，改完下一句朗读生效；声音选择在设置→通用→说话声音。",
-    listOf("朗读设置", "朗读语速", "朗读音调", "朗读音量", "调整语速", "调整音调", "调整音量", "设置语速", "设置音调", "设置音量"), Risk.SAFE
+    listOf("朗读设置", "朗读语速", "朗读音调", "朗读音量", "调整语速", "调整音调", "调整音量", "设置语速", "设置音调", "设置音量", "speech.rate", "speech.pitch", "speech.volume"), Risk.SAFE
 ) { ctx, text ->
     val arg = text.trim().removePrefix("朗读设置")
         .removePrefix("朗读语速").trim()
