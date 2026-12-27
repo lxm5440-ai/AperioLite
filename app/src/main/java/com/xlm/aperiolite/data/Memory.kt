@@ -374,7 +374,7 @@ object DeferredMemoryExtractor {
             if (callback != null) onFlushed = callback
             // 独立学习不依赖普通记忆开关：只记录明确纠错，后台执行不阻塞回复。
             AppExecutors.launch("learning") {
-                runCatching { LearningStore(ctx).observeCorrection(clean) }
+                runCatching { LearningStore(ctx).observeUserText(clean) }
                     .onFailure { com.xlm.aperiolite.core.AppLog.swallowed("LearningStore", it) }
             }
             val store = Store(ctx)
