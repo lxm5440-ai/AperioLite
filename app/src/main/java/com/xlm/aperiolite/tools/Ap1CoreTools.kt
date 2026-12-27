@@ -364,15 +364,31 @@ private fun ttsSettingsTool() = Ap1Tool(
     when {
         arg.isEmpty() || arg in listOf("show", "查看") ->
             ToolResult(true, show())
-        arg in listOf("reset", "恢复默认") ->
-            if (Store.editAsync(ctx) { ed ->
-                    ed.remove("ap1_tts_rate")
-                        .remove("ap1_tts_pitch")
-                        .remove("ap1_tts_volume")
-                        .remove("ap1_tts_voice")
-                }) ToolResult(true,
-                "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声）")
-            else ToolResult(false, "恢复默认保存失败，未改")
+        arg in listOf("reset", "恢复默认") -> {
+            val previousRate = Store.liteFloat(ctx, "ap1_tts_rate", 1.15f)
+            val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
+            val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
+            val saved = Store.editAsync(ctx) { ed ->
+                ed.remove("ap1_tts_rate")
+                    .remove("ap1_tts_pitch")
+                    .remove("ap1_tts_volume")
+                    .remove("ap1_tts_voice")
+            }
+            val verified = saved &&
+                kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - 1.15f) < 0.001f &&
+                kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - 1f) < 0.001f &&
+                kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - 1f) < 0.001f
+            if (verified) ToolResult(true,
+                "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声），回读确认")
+            else {
+                Store.editAsync(ctx) { ed ->
+                    ed.putFloat("ap1_tts_rate", previousRate)
+                        .putFloat("ap1_tts_pitch", previousPitch)
+                        .putFloat("ap1_tts_volume", previousVolume)
+                }
+                ToolResult(false, "恢复默认未通过回读，已尝试恢复原值")
+            }
+        }
         else -> {
             val rate = cachedRegexAp1CoreTools2.find(arg)
                 ?.groupValues?.get(1)?.toFloatOrNull()
@@ -392,16 +408,36 @@ private fun ttsSettingsTool() = Ap1Tool(
             val v = volume ?: volumeCn
             if (r == null && p == null && v == null) ToolResult(false,
                 "没看懂，给 rate 1.2、pitch 0.9 或 volume 0.8")
-            else if (Store.editAsync(ctx) { ed ->
-                    r?.let { ed.putFloat("ap1_tts_rate",
-                        it.coerceIn(0.7f, 1.8f)) }
-                    p?.let { ed.putFloat("ap1_tts_pitch",
-                        it.coerceIn(0.7f, 1.4f)) }
-                    v?.let { ed.putFloat("ap1_tts_volume",
-                        it.coerceIn(0.2f, 1f)) }
-                }) ToolResult(true,
-                    "已设置：" + show() + "，下一句朗读生效")
-            else ToolResult(false, "朗读设置保存失败，未改")
+            else if (r != null && r !in 0.7f..1.8f) ToolResult(false,
+                "语速范围为 0.7–1.8，未修改")
+            else if (p != null && p !in 0.7f..1.4f) ToolResult(false,
+                "音调范围为 0.7–1.4，未修改")
+            else if (v != null && v !in 0.2f..1f) ToolResult(false,
+                "音量范围为 0.2–1.0，未修改")
+            else {
+                val previousRate = Store.liteFloat(ctx, "ap1_tts_rate", 1.15f)
+                val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
+                val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
+                val saved = Store.editAsync(ctx) { ed ->
+                    r?.let { ed.putFloat("ap1_tts_rate", it) }
+                    p?.let { ed.putFloat("ap1_tts_pitch", it) }
+                    v?.let { ed.putFloat("ap1_tts_volume", it) }
+                }
+                val verified = saved &&
+                    (r == null || kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - r) < 0.001f) &&
+                    (p == null || kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - p) < 0.001f) &&
+                    (v == null || kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - v) < 0.001f)
+                if (verified) ToolResult(true,
+                    "已设置：" + show() + "，回读确认，下一句朗读生效")
+                else {
+                    Store.editAsync(ctx) { ed ->
+                        ed.putFloat("ap1_tts_rate", previousRate)
+                            .putFloat("ap1_tts_pitch", previousPitch)
+                            .putFloat("ap1_tts_volume", previousVolume)
+                    }
+                    ToolResult(false, "朗读设置写入或回读失败，已尝试恢复原值")
+                }
+            }
         }
     }
 }
