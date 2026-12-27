@@ -238,6 +238,13 @@ class StabilityBatchTest {
             PluginRegistry.setEnabled(manifest.id, false)
             assertFalse(PluginRegistry.isEnabled(manifest.id))
             assertTrue(PluginRefreshSignal.tick > tick)
+            PluginRegistry.setOnDemandEligible(setOf(manifest.id))
+            assertTrue(PluginRegistry.isOnDemandEligible(manifest.id))
+            tick = PluginRefreshSignal.tick
+            // 即使包本来已关闭，用户再次手动关闭也必须撤销按需资格并刷新。
+            PluginRegistry.setEnabled(manifest.id, false)
+            assertFalse(PluginRegistry.isOnDemandEligible(manifest.id))
+            assertTrue(PluginRefreshSignal.tick > tick)
             assertFalse(PluginRegistry.unregister(manifest.id).ok)
         } finally {
             PluginRegistry.clearAll()
