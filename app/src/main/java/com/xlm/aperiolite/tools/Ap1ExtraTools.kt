@@ -37,6 +37,14 @@ import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.theme
 import com.xlm.aperiolite.data.bubbleStyle
+import com.xlm.aperiolite.data.bubbleOpacity
+import com.xlm.aperiolite.data.bubbleBorderEnabled
+import com.xlm.aperiolite.data.dotStyle
+import com.xlm.aperiolite.data.dotSize
+import com.xlm.aperiolite.data.dotOpacity
+import com.xlm.aperiolite.data.wallpaperMode
+import com.xlm.aperiolite.data.wallpaperBlur
+import com.xlm.aperiolite.data.wallpaperDim
 import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
