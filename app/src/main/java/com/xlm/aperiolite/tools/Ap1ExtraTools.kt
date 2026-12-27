@@ -1309,6 +1309,32 @@ private fun selfManifestTool() = Ap1Tool(
                 }
             }
         }
+        append("\n\n[MCP 服务器配置与验证状态]")
+        val mcpServers = runCatching { McpManager.listServers(ctx) }.getOrNull()
+        if (mcpServers == null) {
+            append("\n状态读取失败")
+        } else if (mcpServers.isEmpty()) {
+            append("\n暂无已保存的 MCP 服务器")
+        } else {
+            append("\n服务器：").append(mcpServers.size).append(" 个")
+            mcpServers.sortedBy { it.name }.forEach { server ->
+                append("\n").append(server.name.take(60))
+                    .append(" | ").append(McpManager.inventoryState(
+                        server.enabled, server.lastCheckedAtMs,
+                        server.lastError, server.lastToolCount
+                    ))
+                    .append(" | 地址主机：")
+                    .append(runCatching {
+                        java.net.URI(server.url).host.orEmpty().take(100)
+                    }.getOrDefault("地址格式异常"))
+                    .append(" | 令牌：")
+                    .append(if (server.hasToken) {
+                        if (server.tokenReadable) "已配置且可读取" else "已配置但不可读取"
+                    } else "未配置")
+                    .append(" | 最近延迟：")
+                    .append(server.lastLatencyMs?.let { "\${it.coerceAtLeast(0L)} ms" } ?: "无记录")
+            }
+        }
         append("\n\n[浏览器真实运行配置（浏览器进程回报）]")
         if (browserRuntime == null) {
             append("\n尚无运行快照：浏览器宿主可能尚未启动")

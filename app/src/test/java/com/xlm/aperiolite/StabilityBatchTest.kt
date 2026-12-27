@@ -13,6 +13,7 @@ import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolResult
 import com.xlm.aperiolite.tools.mcpCollectTools
 import com.xlm.aperiolite.tools.mcpContentSummary
+import com.xlm.aperiolite.tools.McpManager
 import com.xlm.aperiolite.tools.shareCopyName
 import org.json.JSONArray
 import org.json.JSONObject
@@ -277,6 +278,22 @@ class StabilityBatchTest {
         assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
         PluginRegistry.setDeclaredManifests(emptyList(), 300)
         assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
+    }
+
+    @Test
+    fun mcpInventoryStateExplainsDisabledUnverifiedFailedAndEmptyServers() {
+        assertEquals("已停用", McpManager.inventoryState(
+            false, 0L, "", 0))
+        assertEquals("尚未验证", McpManager.inventoryState(
+            true, 0L, "", 0))
+        assertEquals("验证失败：连接超时", McpManager.inventoryState(
+            true, 100L, "连接超时", 0))
+        assertEquals("已验证·未发现工具", McpManager.inventoryState(
+            true, 100L, "", 0))
+        assertEquals("已验证·发现 3 个工具", McpManager.inventoryState(
+            true, 100L, "", 3))
+        assertEquals("验证失败：令牌错误", McpManager.inventoryState(
+            true, 100L, "令牌错误", 5))
     }
 
     @Test
