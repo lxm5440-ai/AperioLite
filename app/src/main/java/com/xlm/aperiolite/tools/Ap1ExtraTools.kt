@@ -1323,7 +1323,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("自主学习记录" in raw || "学习记录" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
             val previous = learning.enabled
             learning.enabled = false
             if (!learning.enabled) ToolResult(true, "自主学习记录已关闭，已回读确认")
@@ -1581,7 +1581,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         else -> ToolResult(false,
-            "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；应用主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约")
+            "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约；气泡透明度 0–100%；气泡描边 开/关；光点样式 核心/光环/闪光/图片；光点尺寸 40–112；光点透明度 55–100%；壁纸模式 统一/分区；壁纸模糊 0–24；壁纸压暗 0–0.65")
     }
 }
 
