@@ -168,7 +168,8 @@ class HarnessLearnCTest {
             "weird boom", changesData = true)
         assertEquals("unknown", unknown.code)
         assertTrue(unknown.verifyBeforeRetry)
-        assertTrue("换个方法" in unknown.modelHint)
+        assertTrue("不要自动重试" in unknown.modelHint)
+        assertTrue("不要切换其他工具或方法" in unknown.modelHint)
         assertFalse("成功" in unknown.userText)
     }
 
