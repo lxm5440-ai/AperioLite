@@ -152,10 +152,6 @@ object BuiltinPlugins {
             Ap1PackTools.packs() + Ap1CoreTools.packs() +
             DshPackTools.packs() + FreefallPackTools.packs() +
             ImageEditTools.packs() + CodePreviewTools.packs()
-        // 声明目录与运行注册表分离：即使注册失败/默认关闭，也能报告代码包存在。
-        val declaredCodePlugins = codePlugins(store)
-        PluginRegistry.setDeclaredManifests(
-            packs.map { it.first } + declaredCodePlugins.map { codePack(it).first })
         // 插件清单里给一句例子,自然说就行,不用背固定句式
         val examples = mapOf(
             "daily" to "例如：现在几点 / 你有什么功能", "web" to "例如：今天天气 / 搜索新闻 / 查股价",
@@ -325,6 +321,10 @@ object BuiltinPlugins {
                 "下次启动再试（" + (e.message ?: "未知错误") + "）"
             runCatching { store.scriptMigrationNotice = migrationNotice }.onFailure { AppLog.swallowed("BuiltinPlugins", it) }
         }
+        // 在旧插件迁移完成后取最终代码插件目录，避免漏掉本轮刚迁移的插件。
+        val declaredCodePlugins = codePlugins(store)
+        PluginRegistry.setDeclaredManifests(
+            packs.map { it.first } + declaredCodePlugins.map { codePack(it).first })
         // 用户代码插件恢复注册（删掉的已从清单移除，不会复活）
         declaredCodePlugins.forEach { cp ->
             if (cp.id in removed) return@forEach
