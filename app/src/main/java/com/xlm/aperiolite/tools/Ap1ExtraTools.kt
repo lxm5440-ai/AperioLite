@@ -2,6 +2,7 @@ package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.BrowserAutomation
+import com.xlm.aperiolite.ui.BrowserHostService
 import com.xlm.aperiolite.core.ConnectorRegistry
 import com.xlm.aperiolite.data.LearningStore
 import com.xlm.aperiolite.data.ThinkingLevel
@@ -1148,6 +1149,7 @@ private fun selfManifestTool() = Ap1Tool(
     val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }.getOrNull()
     val connectorHealth = connectors?.let { ConnectorRegistry.summarizeHealth(it) }
     val browserState = runCatching { BrowserAutomation.loadTaskState(ctx) }.getOrNull()
+    val browserRuntime = BrowserHostService.readRuntimeDiagnostics(ctx)
     val settingReads = selfSettingDefinitions.map { definition ->
         definition to definition.read(ctx)
     }
@@ -1260,6 +1262,37 @@ private fun selfManifestTool() = Ap1Tool(
                 }
             }
         }
+        append("\n\n[浏览器真实运行配置（浏览器进程回报）]")
+        if (browserRuntime == null) {
+            append("\n尚无运行快照：浏览器宿主可能尚未启动")
+        } else {
+            val capturedAt = browserRuntime.optLong("capturedAtMs", 0L)
+            if (capturedAt > 0L) {
+                val age = ((System.currentTimeMillis() - capturedAt).coerceAtLeast(0L)) / 1000L
+                append("\n快照时间：").append(age).append(" 秒前")
+            }
+            fun flag(key: String, label: String) {
+                append("\n").append(label).append("：")
+                    .append(if (browserRuntime.optBoolean(key, false)) "开" else "关")
+            }
+            flag("javascript", "JavaScript")
+            flag("domStorage", "DOM 存储")
+            flag("database", "WebSQL 数据库")
+            flag("fileAccess", "本地文件访问")
+            flag("contentAccess", "Content URI 访问")
+            flag("safeBrowsing", "安全浏览")
+            flag("acceptCookies", "Cookie")
+            flag("acceptThirdPartyCookies", "第三方 Cookie")
+            flag("loadWithOverviewMode", "概览模式")
+            flag("wideViewport", "宽视口")
+            flag("builtInZoomControls", "内置缩放")
+            flag("displayZoomControls", "显示缩放按钮")
+            flag("mediaRequiresGesture", "媒体播放需手势")
+            append("\n混合内容模式：").append(browserRuntime.optInt("mixedContentMode", -1))
+            append("；文字缩放：").append(browserRuntime.optInt("textZoom", -1)).append("%")
+            append("\n下载监听：").append(if (browserRuntime.optBoolean("downloadListener", false)) "已注册" else "未确认")
+            append("；网页权限请求：").append(browserRuntime.optString("permissionRequests", "未知"))
+        }
         append("\n\n[浏览器任务状态]")
         if (browserState == null) append("\n状态读取失败")
         else {
@@ -1279,7 +1312,7 @@ private fun selfManifestTool() = Ap1Tool(
                 append("；状态更新于 ").append(age).append(" 秒前")
             } else append("；尚无状态更新时间")
         }
-        append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予；浏览器配置中仍有硬编码策略，未登记为可修改设置。")
+        append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予；浏览器配置已提供跨进程只读运行快照，仍未开放自然语言改写。")
     }.take(14000))
 }
 
