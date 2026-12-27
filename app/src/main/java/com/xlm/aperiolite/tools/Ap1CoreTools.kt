@@ -368,7 +368,7 @@ private fun ttsSettingsTool() = Ap1Tool(
             val previousRate = Store.liteFloat(ctx, "ap1_tts_rate", 1.15f)
             val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
             val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
-            val saved = Store.editAsync(ctx) { ed ->
+            val saved = Store.editSync(ctx) { ed ->
                 ed.remove("ap1_tts_rate")
                     .remove("ap1_tts_pitch")
                     .remove("ap1_tts_volume")
@@ -381,7 +381,7 @@ private fun ttsSettingsTool() = Ap1Tool(
             if (verified) ToolResult(true,
                 "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声），回读确认")
             else {
-                Store.editAsync(ctx) { ed ->
+                Store.editSync(ctx) { ed ->
                     ed.putFloat("ap1_tts_rate", previousRate)
                         .putFloat("ap1_tts_pitch", previousPitch)
                         .putFloat("ap1_tts_volume", previousVolume)
@@ -418,7 +418,7 @@ private fun ttsSettingsTool() = Ap1Tool(
                 val previousRate = Store.liteFloat(ctx, "ap1_tts_rate", 1.15f)
                 val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
                 val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
-                val saved = Store.editAsync(ctx) { ed ->
+                val saved = Store.editSync(ctx) { ed ->
                     r?.let { ed.putFloat("ap1_tts_rate", it) }
                     p?.let { ed.putFloat("ap1_tts_pitch", it) }
                     v?.let { ed.putFloat("ap1_tts_volume", it) }
@@ -430,7 +430,7 @@ private fun ttsSettingsTool() = Ap1Tool(
                 if (verified) ToolResult(true,
                     "已设置：" + show() + "，回读确认，下一句朗读生效")
                 else {
-                    Store.editAsync(ctx) { ed ->
+                    Store.editSync(ctx) { ed ->
                         ed.putFloat("ap1_tts_rate", previousRate)
                             .putFloat("ap1_tts_pitch", previousPitch)
                             .putFloat("ap1_tts_volume", previousVolume)
