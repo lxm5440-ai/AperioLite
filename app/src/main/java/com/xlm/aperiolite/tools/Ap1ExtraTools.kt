@@ -1408,15 +1408,13 @@ private fun selfSettingTool() = Ap1Tool(
     }
     when {
         "思考强度" in raw && thinking.isNotBlank() -> {
-            val previous = store.thinkingLevel
-            store.thinkingLevel = thinking
-            val actual = store.thinkingLevel
-            if (actual == thinking) ToolResult(true,
-                "思考强度已设为「" + ThinkingLevel.label(actual) +
-                    "」，下一次请求生效")
-            else {
-                store.thinkingLevel = previous
-                ToolResult(false, "思考强度写入失败，已尝试恢复原值")
+            verifiedSelfSettingWrite(
+                "思考强度「${ThinkingLevel.label(thinking)}」",
+                store.thinkingLevel, thinking,
+                store::setThinkingLevelSync
+            ).let { result ->
+                if (result.success) ToolResult(true, result.message + "；下一次请求生效")
+                else result
             }
         }
         "思考强度" in raw -> ToolResult(false,
@@ -1463,23 +1461,11 @@ private fun selfSettingTool() = Ap1Tool(
         }
         "自动记忆" in raw &&
             wantsEnable -> {
-            val previous = store.autoMemory
-            store.autoMemory = true
-            if (store.autoMemory) ToolResult(true, "自动记忆已开启，已回读确认")
-            else {
-                store.autoMemory = previous
-                ToolResult(false, "自动记忆开启失败，已尝试恢复原值")
-            }
+            verifiedSelfSettingWrite("自动记忆", store.autoMemory, true, store::setAutoMemorySync)
         }
         "自动记忆" in raw &&
             wantsDisable -> {
-            val previous = store.autoMemory
-            store.autoMemory = false
-            if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
-            else {
-                store.autoMemory = previous
-                ToolResult(false, "自动记忆关闭失败，已尝试恢复原值")
-            }
+            verifiedSelfSettingWrite("自动记忆", store.autoMemory, false, store::setAutoMemorySync)
         }
         ("应用主题" in raw || "主题改成" in raw || "主题设为" in raw ||
             "主题换成" in raw || "主题设成" in raw) -> {
