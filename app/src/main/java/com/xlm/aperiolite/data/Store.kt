@@ -944,6 +944,11 @@ class Store(ctx: Context) {
         get() = bool("auto_read", true)
         set(v) { sp.edit().putBoolean("auto_read", v).apply() }
 
+    /** AP 自主管控专用：同步提交自动朗读开关并回读，UI 原有 apply 路径不变。 */
+    fun setAutoReadSync(value: Boolean): Boolean = runCatching {
+        sp.edit().putBoolean("auto_read", value).commit() && autoRead == value
+    }.getOrDefault(false)
+
     /**
      * 系统助手面板（问当前屏幕）设置：模型默认跟随聊天当前
      * 配置（assistProfileId 空），可单独指定一份配置 id；
