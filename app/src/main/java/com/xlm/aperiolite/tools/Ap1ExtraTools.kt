@@ -1032,11 +1032,15 @@ private data class SelfSettingDefinition(
 
     fun read(ctx: Context): Result<String> = runCatching { readCurrent(ctx) }
 
-    /** 设置目录自身提供写入入口；只允许显式登记为 self_setting 的低风险项目。 */
+    /** 设置目录自身提供写入入口；控制器必须与实际写入路径一致。 */
     fun apply(ctx: Context, value: String): ToolResult {
-        if (controller != "self_setting" || risk != Risk.SAFE)
-            return ToolResult(false, "设置 $id 未开放 AP 直接写入")
-        return applySelfSettingById(ctx, id, value)
+        if (risk != Risk.SAFE)
+            return ToolResult(false, "设置 $id 风险级别不允许 AP 直接写入")
+        return when (controller) {
+            "self_setting" -> applySelfSettingById(ctx, id, value)
+            "tts_settings" -> applySelfSpeechSetting(ctx, id, value)
+            else -> ToolResult(false, "设置 $id 未开放 AP 直接写入")
+        }
     }
 
     fun describe(ctx: Context): String {
@@ -1044,6 +1048,35 @@ private data class SelfSettingDefinition(
             .getOrElse { "读取失败：${it.message ?: "未知错误"}" }
         return "$id | 分类：$category | 来源：$source | 可选值：$allowedValues | 控制方式：$controlMode | 写入保障：$writeGuarantee | 控制器：$controller | 当前值：$current | 风险：$risk"
     }
+}
+
+/**
+ * 语音数值设置的稳定 ID 写入入口。
+ * 与 tts_settings 工具保持同一范围、同步保存、回读和失败回滚语义。
+ */
+private fun applySelfSpeechSetting(ctx: Context, id: String, rawValue: String): ToolResult {
+    val config = when (id) {
+        "speech.rate" -> Triple("ap1_tts_rate", 0.7f..1.8f, 1.15f)
+        "speech.pitch" -> Triple("ap1_tts_pitch", 0.7f..1.4f, 1f)
+        "speech.volume" -> Triple("ap1_tts_volume", 0.2f..1f, 1f)
+        else -> return ToolResult(false, "未知语音设置 ID：" + id)
+    }
+    val value = rawValue.trim().removeSuffix("%").toFloatOrNull()
+        ?: return ToolResult(false, id + " 需要一个数字")
+    val (key, range, defaultValue) = config
+    if (!value.isFinite() || value !in range)
+        return ToolResult(false, id + " 超出允许范围 " + range.start + "–" + range.endInclusive)
+    val previous = Store.liteFloat(ctx, key, defaultValue)
+    val saved = Store.editSync(ctx) { it.putFloat(key, value) }
+    val actual = Store.liteFloat(ctx, key, defaultValue)
+    if (saved && kotlin.math.abs(actual - value) < 0.001f)
+        return ToolResult(true, id + " 已设置为 " + actual + "，已同步保存并回读确认；下一句朗读生效")
+    val rollbackSaved = Store.editSync(ctx) { it.putFloat(key, previous) }
+    val restored = Store.liteFloat(ctx, key, defaultValue)
+    val rollbackVerified = rollbackSaved && kotlin.math.abs(restored - previous) < 0.001f
+    return ToolResult(false, if (rollbackVerified)
+        id + " 写入或回读失败，原值 " + previous + " 已恢复"
+    else id + " 写入或回读失败，且原值恢复未能确认；当前读数 " + restored + "，请检查朗读设置")
 }
 
 /**
