@@ -1332,7 +1332,7 @@ private fun selfManifestTool() = Ap1Tool(
                         if (server.tokenReadable) "已配置且可读取" else "已配置但不可读取"
                     } else "未配置")
                     .append(" | 最近延迟：")
-                    .append(server.lastLatencyMs?.let { "\${it.coerceAtLeast(0L)} ms" } ?: "无记录")
+                    .append(server.lastLatencyMs?.let { "${it.coerceAtLeast(0L)} ms" } ?: "无记录")
             }
         }
         append("\n\n[浏览器真实运行配置（浏览器进程回报）]")
