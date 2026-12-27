@@ -112,9 +112,9 @@ object PermissionBoundary {
         if (facts.destroysSystem)
             return BoundaryDecision.Refuse(REASON_DESTROY)
         if (source == RequestSource.UNATTENDED) {
-            // 没人能点确认：付款/扣费/发送删除一律
-            // 跳过明说；只读无害才放行（白名单事实
-            // 由 WorkflowTools 给，本裁决不认工具名）
+            // 没人能点确认：付款/扣费/禁止级由边界拒绝；
+            // 其他动作按调用方传入的 harmless 事实沿用既有策略，
+            // 不在此处自行扩张为工具白名单。
             return if (facts.harmless &&
                 !facts.paymentFinalStep &&
                 !facts.costBearing &&

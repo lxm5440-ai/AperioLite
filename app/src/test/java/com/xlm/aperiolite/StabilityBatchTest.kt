@@ -271,6 +271,12 @@ class StabilityBatchTest {
         PluginRegistry.setDeclaredManifests(listOf(corrected), 300)
         assertTrue(PluginRegistry.register(corrected, plugin, 300).ok)
         assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
+
+        // 再次注册已运行包只是重复请求，不得污染其健康状态。
+        assertFalse(PluginRegistry.register(corrected, plugin, 300).ok)
+        assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
+        PluginRegistry.setDeclaredManifests(emptyList(), 300)
+        assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
     }
 
 }

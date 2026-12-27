@@ -78,7 +78,9 @@ object PluginRegistry {
     }
 
     private fun rejectRegistration(manifest: PluginManifest, message: String): ToolResult {
-        if (registrationIssues[manifest.id] != message) {
+        // 重复注册不能把一个已正常运行的包误标成注册失败。
+        if (manifest.id !in registeredIds &&
+            registrationIssues[manifest.id] != message) {
             registrationIssues[manifest.id] = message
             invalidateCapabilityCatalog()
         }
@@ -143,6 +145,7 @@ object PluginRegistry {
         val changed = declared != next || declaredHostVersionCode != hostVersionCode
         declared.clear(); declared.putAll(next)
         declaredHostVersionCode = hostVersionCode.coerceAtLeast(0)
+        registrationIssues.keys.retainAll(next.keys)
         if (changed) invalidateCapabilityCatalog()
     }
 
@@ -156,6 +159,10 @@ object PluginRegistry {
             .forEach { next[it.id] = it }
         manifests.forEach { manifest ->
             if (manifest.id.isNotBlank()) next[manifest.id] = manifest
+        }
+        registrationIssues.keys.removeAll { id ->
+            val old = declared[id]
+            old?.source != "内置" && id !in next
         }
         if (next != declared) {
             declared.clear(); declared.putAll(next)
