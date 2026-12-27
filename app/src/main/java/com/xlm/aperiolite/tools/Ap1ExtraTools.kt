@@ -1215,6 +1215,11 @@ private fun selfManifestTool() = Ap1Tool(
                     .append(ConnectorRegistry.healthLabel(item.health))
                     .append(" | ").append(item.summary.take(100))
                     .append(" | 工具 ").append(item.toolCount)
+                if (item.lastCheckedAtMs > 0L) {
+                    val age = ((System.currentTimeMillis() - item.lastCheckedAtMs)
+                        .coerceAtLeast(0L)) / 1000L
+                    append(" | 最近验证于 ").append(age).append(" 秒前")
+                } else append(" | 尚无验证时间")
             }
         }
         append("\n\n[浏览器任务状态]")
@@ -1356,6 +1361,8 @@ private fun selfManageTool() = Ap1Tool(
                     .coerceAtLeast(0L)) / 1000L
                 append("；上次检测 ").append(age).append(" 秒前")
             }
+            if (permissionDiagnostics.lastSummary.isNotBlank())
+                append("；最近结果：").append(permissionDiagnostics.lastSummary.take(120))
         }
         append("\n")
         append("- 连接器：").append(
