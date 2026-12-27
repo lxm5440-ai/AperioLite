@@ -1056,17 +1056,26 @@ fun planToolLoopNext(outcome: ToolQueueOutcome,
         outcome.itemSignatures.filter { it.isNotBlank() }
             .forEach { session.warnItem(it) }
     }
-    val readOnlyNames = ledgerEntry.readOnlySucceeded.toSet()
-    val readOnlyItems = outcome.itemSignatures.filter {
-        it.isNotBlank() && ReadOnlySuccessClosure
-            .signatureTools(it).firstOrNull() in readOnlyNames }
     // 只对 GitHub Trending 的完全相同榜单查询做首次成功收口。
-    // 其他只读工具（读文件、搜索、状态查询等）仍由原有无进展
-    // 判定处理，不能因为第一次成功就禁止模型基于新信息再次读取。
-    readOnlyItems.filter {
-        ReadOnlySuccessClosure.signatureTools(it)
-            .any { name -> normalizeLoopToolName(name) == "github_trending" }
-    }.forEach { session.warnItem(it) }
+    // 必须逐件对齐签名与强类型结果，不能只按工具名：
+    // 同批查 TypeScript/Go 时，一项成功、一项失败，失败项
+    // 必须仍可由模型决定重试，不能被成功项连带锁死。
+    val readOnlyItems = outcome.itemSignatures
+        .zip(outcome.typedResults)
+        .mapNotNull { (itemSignature, typedResult) ->
+            if (itemSignature.isBlank() ||
+                typedResult !is ToolOutcome.Success)
+                return@mapNotNull null
+            val piece = ReadOnlySuccessClosure
+                .signaturePieces(itemSignature).singleOrNull()
+                ?: return@mapNotNull null
+            itemSignature.takeIf {
+                normalizeLoopToolName(piece.first) == "github_trending" &&
+                    ReadOnlySuccessClosure.isReadOnly(
+                        piece.first, piece.second)
+            }
+        }
+    readOnlyItems.forEach { session.warnItem(it) }
     session.recordReadOnlyItems(readOnlyItems)
     val summary = session.ledger.renderSummary()
     return ToolLoopPlan(ToolLoopNext.RETURN_TO_MODEL,

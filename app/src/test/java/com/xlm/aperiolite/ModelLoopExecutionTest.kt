@@ -153,6 +153,33 @@ class ModelLoopExecutionTest {
             .isReadOnly("github_trending", "language:typescript"))
     }
 
+    @Test fun mixedTrendingResultsOnlyCloseTheSuccessfulLanguage() {
+        val entry = com.xlm.aperiolite.tools.ToolLoopEntry.MAIN
+        com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
+        val tsCall = "github_trending" to "language:typescript"
+        val goCall = "github_trending" to "language:go"
+        val tsSignature = toolLoopSignature(listOf(tsCall))
+        val goSignature = toolLoopSignature(listOf(goCall))
+        val batchSignature = toolLoopSignature(listOf(tsCall, goCall))
+        val outcome = ToolQueueOutcome(
+            results = listOf(
+                Triple("GitHub热门", true, "TypeScript results"),
+                Triple("GitHub热门", false, "Go query failed")),
+            typedResults = listOf(
+                com.xlm.aperiolite.tools.ToolOutcome.Success(
+                    "TypeScript results"),
+                com.xlm.aperiolite.tools.ToolOutcome.Failure(
+                    "Go query failed")),
+            itemSignatures = listOf(tsSignature, goSignature))
+        planToolLoopNext(outcome, round = 1,
+            signature = batchSignature, entry = entry)
+        assertTrue(com.xlm.aperiolite.tools.toolLoopItemWarned(
+            entry, tsSignature))
+        assertFalse(com.xlm.aperiolite.tools.toolLoopItemWarned(
+            entry, goSignature))
+        com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
+    }
+
     @Test fun successfulTrendingQueryIsBlockedBeforeSecondNetworkCall() {
         val entry = com.xlm.aperiolite.tools.ToolLoopEntry.MAIN
         com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
