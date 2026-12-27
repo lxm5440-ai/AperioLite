@@ -1467,7 +1467,100 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         "关", "关闭", "关掉", "停用", "禁用", "false", "off", "否" -> false
         else -> null
     }
+    val learning = LearningStore(ctx)
     return when (id) {
+        "thinking.level" -> {
+            val next = when (value.lowercase()) {
+                "自动", "auto" -> ThinkingLevel.AUTO
+                "快速", "快", "fast" -> ThinkingLevel.FAST
+                "标准", "standard" -> ThinkingLevel.STANDARD
+                "深入", "深度", "高", "deep" -> ThinkingLevel.DEEP
+                else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "思考强度只支持：自动、快速、标准、深入")
+            else verifiedSelfSettingWrite("思考强度", store.thinkingLevel, next, store::setThinkingLevelSync)
+        }
+        "learning.enabled", "learning.apply_enabled", "memory.auto", "speech.auto_read" -> {
+            val next = boolValue() ?: return ToolResult(false, "请明确提供开启或关闭")
+            when (id) {
+                "learning.enabled" -> verifiedSelfSettingWrite("自主学习记录", learning.enabled, next, learning::setEnabledSync)
+                "learning.apply_enabled" -> verifiedSelfSettingWrite("经验注入", learning.applyEnabled, next, learning::setApplyEnabledSync)
+                "memory.auto" -> verifiedSelfSettingWrite("自动记忆", store.autoMemory, next, store::setAutoMemorySync)
+                else -> verifiedSelfSettingWrite("自动朗读", store.autoRead, next, store::setAutoReadSync)
+            }
+        }
+        "appearance.theme" -> {
+            val next = when (value.lowercase()) {
+                "浅蓝", "天蓝", "sky" -> "sky"; "奶油", "米色", "cream" -> "cream"
+                "薄荷", "mint" -> "mint"; "粉", "粉色", "pink" -> "pink"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "主题只支持：浅蓝、奶油、薄荷、粉")
+            else verifiedSelfSettingWrite("应用主题", store.theme, next) {
+                store.setSelfAppearanceStringSync("theme", it)
+            }
+        }
+        "appearance.bubble_style" -> {
+            val next = when (value.lowercase()) {
+                "圆角", "rounded" -> "rounded"; "胶囊", "capsule" -> "capsule"
+                "毛玻璃", "玻璃", "glass" -> "glass"; "描边", "outline" -> "outline"
+                "简约", "无框", "minimal" -> "minimal"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "气泡样式只支持：圆角、胶囊、毛玻璃、描边、简约")
+            else verifiedSelfSettingWrite("气泡样式", store.bubbleStyle, next) {
+                store.setSelfAppearanceStringSync("bubble_style", it)
+            }
+        }
+        "appearance.bubble_opacity", "appearance.dot_opacity",
+        "appearance.wallpaper_blur", "appearance.wallpaper_dim" -> {
+            val n0 = number() ?: return ToolResult(false, "请提供数值")
+            val n = if (id.endsWith("opacity") && n0 > 1f) n0 / 100f else n0
+            val (label, previous, key, range) = when (id) {
+                "appearance.bubble_opacity" -> listOf("气泡透明度", store.bubbleOpacity, "bubble_opacity", 0f..1f)
+                "appearance.dot_opacity" -> listOf("光点透明度", store.dotOpacity, "dot_opacity", 0.55f..1f)
+                "appearance.wallpaper_blur" -> listOf("壁纸模糊", store.wallpaperBlur, "wallpaper_blur", 0f..24f)
+                else -> listOf("壁纸压暗", store.wallpaperDim, "wallpaper_dim", 0f..0.65f)
+            }
+            val name = label as String
+            val old = previous as Float
+            val keyName = key as String
+            val allowed = range as ClosedFloatingPointRange<Float>
+            if (n !in allowed) ToolResult(false, "$name 超出允许范围，未修改")
+            else verifiedSelfSettingWrite(name, old, n) {
+                store.setSelfAppearanceFloatSync(keyName, it)
+            }
+        }
+        "appearance.bubble_border" -> {
+            val next = boolValue() ?: return ToolResult(false, "请明确提供开启或关闭")
+            verifiedSelfSettingWrite("气泡描边", store.bubbleBorderEnabled, next) {
+                store.setSelfAppearanceBooleanSync("bubble_border_enabled", it)
+            }
+        }
+        "appearance.dot_style" -> {
+            val next = when (value.lowercase()) {
+                "核心", "core" -> "core"; "光环", "halo" -> "halo"
+                "闪光", "spark" -> "spark"; "图片", "image" -> "image"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "光点样式只支持：核心、光环、闪光、图片")
+            else verifiedSelfSettingWrite("光点样式", store.dotStyle, next) {
+                store.setSelfAppearanceStringSync("dot_style", it)
+            }
+        }
+        "appearance.dot_size" -> {
+            val n = number() ?: return ToolResult(false, "请提供 40–112 的整数尺寸")
+            if (n !in 40f..112f || n % 1f != 0f) ToolResult(false, "尺寸必须是 40–112 的整数")
+            else verifiedSelfSettingWrite("光点尺寸", store.dotSize, n.toInt()) {
+                store.setSelfAppearanceIntSync("dot_size", it)
+            }
+        }
+        "appearance.wallpaper_mode" -> {
+            val next = when (value.lowercase()) {
+                "统一", "unified" -> "unified"; "分区", "分别", "separate" -> "separate"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "壁纸模式只支持：统一、分区")
+            else verifiedSelfSettingWrite("壁纸模式", store.wallpaperMode, next) {
+                store.setSelfAppearanceStringSync("wallpaper_mode", it)
+            }
+        }
         "appearance.chat_font_scale" -> {
             val n = number() ?: return ToolResult(false, "字体缩放需要 0.8–1.6 的数值")
             if (n !in 0.8f..1.6f) ToolResult(false, "字体缩放超出 0.8–1.6，未修改")
@@ -1589,7 +1682,14 @@ private fun selfSettingTool() = Ap1Tool(
         "appearance.user_bubble_color", "appearance.ai_bubble_color",
         "appearance.bubble_text_mode", "appearance.bubble_text_color",
         "appearance.dot_accent_color", "appearance.dot_glow",
-        "appearance.dot_motion", "appearance.dot_core_scale"),
+        "appearance.dot_motion", "appearance.dot_core_scale",
+        "thinking.level", "learning.enabled", "learning.apply_enabled",
+        "memory.auto", "speech.auto_read", "appearance.theme",
+        "appearance.bubble_style", "appearance.bubble_opacity",
+        "appearance.bubble_border", "appearance.dot_style",
+        "appearance.dot_size", "appearance.dot_opacity",
+        "appearance.wallpaper_mode", "appearance.wallpaper_blur",
+        "appearance.wallpaper_dim"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1613,15 +1713,7 @@ private fun selfSettingTool() = Ap1Tool(
         else -> ""
     }
     val idAddressedSetting = selfSettingDefinitions.firstOrNull { definition ->
-        definition.controller == "self_setting" && definition.id in setOf(
-            "appearance.chat_font_scale", "appearance.dot_use_app_theme",
-            "appearance.dot_tint", "appearance.dot_custom_color",
-            "appearance.dot_image_shape", "appearance.dot_image_ring",
-            "appearance.user_bubble_color", "appearance.ai_bubble_color",
-            "appearance.bubble_text_mode", "appearance.bubble_text_color",
-            "appearance.dot_accent_color", "appearance.dot_glow",
-            "appearance.dot_motion", "appearance.dot_core_scale"
-        ) && raw.contains(definition.id)
+        definition.controller == "self_setting" && raw.contains(definition.id)
     }?.id
     val idAddressedValue = idAddressedSetting?.let { raw.substringAfter(it)
         .trim().removePrefix("=").removePrefix(":").removePrefix("设为")
