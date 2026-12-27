@@ -307,22 +307,27 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
     val mailNeedsConfirm = sensitiveMailWrite &&
         ExternalTaint.needsConfirm(
             t.nameEn, arg, "", tainted = true)
-    val gate = com.xlm.aperiolite.core.ModelFirstGate.gate(
-        isPaymentFinalStep = paymentConfirmNeeded(t, arg),
-        destroysSystem = t.risk == Risk.BLOCK,
-        fromExternalContent = effectiveTainted || mailNeedsConfirm,
-        isSendOrDelete = mailNeedsConfirm ||
-            ExternalTaint.needsConfirm(
-                t.nameEn, arg, userText, effectiveTainted))
-    return when (gate) {
-        com.xlm.aperiolite.core.FinalGate.DESTROY_SYSTEM ->
+    // 主界面/悬浮窗模型工具与远程直控共用同一裁决器；
+    // 这里仍由原判定器组装事实，避免改动污染/邮件/付款语义。
+    val sendOrDelete = mailNeedsConfirm ||
+        ExternalTaint.needsConfirm(
+            t.nameEn, arg, userText, effectiveTainted)
+    val decision = com.xlm.aperiolite.core.PermissionBoundary.decide(
+        source = if (effectiveTainted || mailNeedsConfirm)
+            com.xlm.aperiolite.core.RequestSource.EXTERNAL_CONTENT
+        else com.xlm.aperiolite.core.RequestSource.MODEL,
+        facts = com.xlm.aperiolite.core.BoundaryFacts(
+            destroysSystem = t.risk == Risk.BLOCK,
+            paymentFinalStep = paymentConfirmNeeded(t, arg),
+            sendOrDelete = sendOrDelete
+        )
+    )
+    return when (decision) {
+        com.xlm.aperiolite.core.BoundaryDecision.Refuse ->
             GateDecision.REFUSED to ""
-        com.xlm.aperiolite.core.FinalGate.PAYMENT_FINAL_CLICK ->
-            GateDecision.NEED_CONFIRM to "payment"
-        com.xlm.aperiolite.core.FinalGate
-            .EXTERNAL_SEND_OR_DELETE ->
-            GateDecision.NEED_CONFIRM to "injection"
-        com.xlm.aperiolite.core.FinalGate.NONE ->
+        is com.xlm.aperiolite.core.BoundaryDecision.Confirm ->
+            GateDecision.NEED_CONFIRM to decision.reason
+        com.xlm.aperiolite.core.BoundaryDecision.Allow ->
             GateDecision.RUN_DIRECT to ""
     }
 }
