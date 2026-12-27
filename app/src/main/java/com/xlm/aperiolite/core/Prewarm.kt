@@ -19,7 +19,15 @@ object Prewarm {
     private const val MAX_TRACKED_ORIGINS = 24
     /** 单次批量预热上限，避免回前台瞬间发过多探测。 */
     private const val MAX_BATCH_WARM = 3
-    private val last = HashMap<String, Long>()
+    // 访问顺序 LRU：即使短时间切换大量自定义 API 地址，
+    // 也严格限制记录数；旧实现只在 size>上限时清理过期项，
+    // 若所有记录都新鲜，集合仍会持续增长。
+    private val last = object :
+        LinkedHashMap<String, Long>(MAX_TRACKED_ORIGINS, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Long>
+        ): Boolean = size > MAX_TRACKED_ORIGINS
+    }
 
     /** 只保留 scheme://host:port/，路径和查询参数（可能含密钥）一律丢掉。 */
     fun originOf(baseUrl: String): String? {
