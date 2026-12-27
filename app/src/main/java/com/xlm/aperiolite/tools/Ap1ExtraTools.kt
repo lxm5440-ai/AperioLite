@@ -919,13 +919,27 @@ internal fun isMp4File(file: File): Boolean = runCatching {
  */
 internal object SelfAppearanceRequest {
     private val pending = MutableStateFlow<String?>(null)
+    private var activeTarget: String? = null
     val requests: StateFlow<String?> = pending
 
     @Synchronized
     fun request(target: String): Boolean {
-        if (pending.value != null) return false
+        if (pending.value != null || activeTarget != null) return false
         pending.value = target
         return true
+    }
+
+    @Synchronized
+    fun markLaunched(target: String) {
+        if (pending.value == target) {
+            pending.value = null
+            activeTarget = target
+        }
+    }
+
+    @Synchronized
+    fun finish(target: String) {
+        if (activeTarget == target) activeTarget = null
     }
 
     @Synchronized
