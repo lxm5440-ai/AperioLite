@@ -23,6 +23,7 @@ import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.Stop
@@ -921,6 +922,18 @@ private fun selfManageTool() = Ap1Tool(
     val connectorHealth = ConnectorRegistry.summarizeHealth(connectors)
     val browser = runCatching { BrowserAutomation.loadTaskState(ctx) }
         .getOrNull()
+    val permissions = runCatching { PermissionGuard.snapshot(ctx) }
+        .getOrDefault(emptyMap())
+    val permissionLabels = mapOf(
+        "root" to "Root", "overlay" to "悬浮窗",
+        "accessibility" to "无障碍", "notification_listener" to "通知读取",
+        "usage" to "使用情况", "install" to "安装应用",
+        "files" to "文件访问", "mic" to "麦克风",
+        "notifications" to "通知", "exact_alarm" to "精确闹钟",
+        "freeform" to "小窗"
+    )
+    val missingPermissions = permissions.filterValues { !it }.keys
+        .map { permissionLabels[it] ?: it }
     ToolResult(true, buildString {
         append("Aperio 自身状态：\n")
         append("- 插件包：").append(manifests.size).append(" 个，启用 ")
@@ -945,6 +958,12 @@ private fun selfManageTool() = Ap1Tool(
             .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
             .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
             .append("\n")
+        append("- 权限实测：").append(permissions.count { it.value })
+            .append("/").append(permissions.size).append(" 项已开")
+        if (missingPermissions.isNotEmpty()) {
+            append("；未开：").append(missingPermissions.joinToString("、"))
+        }
+        append("\n")
         append("- 连接器：").append(connectorHealth.summaryLine).append("\n")
         append("- 浏览器任务：").append(browser?.taskStatus?.name ?: "状态不可读")
         if (browser != null && browser.currentStep.isNotBlank()) {
