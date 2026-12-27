@@ -1,15 +1,15 @@
 {
-  "versionName": "0.57.27",
-  "versionCode": 294,
-  "apkUrl": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.57.27/AP-v0.57.27-signed.apk",
-  "apkSize": 49621239,
-  "apkSha256": "5d4482b0c062c985bf4ae86dec53177a24ae89a162851cda9170c77462f2616f",
+  "versionName": "0.57.28",
+  "versionCode": 295,
+  "apkUrl": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.57.28/AP-v0.57.28-signed.apk",
+  "apkSize": 49748178,
+  "apkSha256": "17251faf66caafa4ba8799cb09f341c2a818bb148649a7899ad87def0208f161",
   "patch": {
-    "fromVersionName": "0.57.26",
-    "fromVersionCode": 293,
-    "fromSha256": "44dfaf0b950778fe107088bd25bf7c39e1455077df1986efac75093040e2632b",
-    "url": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.57.27/ap2-293-to-294.patch",
-    "size": 3516222,
-    "sha256": "f566dafbff849682cc8ab7a52c46033e538b545b604f6d2d4b6c2cf5c77b2087"
+    "fromVersionName": "0.57.27",
+    "fromVersionCode": 294,
+    "fromSha256": "5d4482b0c062c985bf4ae86dec53177a24ae89a162851cda9170c77462f2616f",
+    "url": "https://github.com/lxm5440-ai/AperioLite/releases/download/v0.57.28/ap2-294-to-295.patch",
+    "size": 3672387,
+    "sha256": "cbab2530f9320c107be52153c5343ba3c372ba45f589d8ca2ca00d18a3c83010"
   }
 }
