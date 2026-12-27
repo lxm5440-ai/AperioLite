@@ -127,6 +127,10 @@ import kotlinx.coroutines.flow.first
 
 // 顶层缓存正则已拆到同包 MainActivityRegex.kt。
 
+// 自然语言工具等非 Compose 入口修改外观配置时，通知所有气泡重新读取偏好。
+private object AppearanceRefreshSignal {
+    var tick by mutableIntStateOf(0)
+}
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -10341,6 +10345,28 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun mainRoot(s: AppState) {
         with(s) {
+            DisposableEffect(store) {
+                val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                    if (key == "theme" || key == "bubble_style" ||
+                        key == "bubble_opacity" || key == "user_bubble_color" ||
+                        key == "ai_bubble_color" || key == "bubble_text_mode" ||
+                        key == "bubble_text_color" || key == "bubble_border_enabled" ||
+                        key?.startsWith("dot_") == true) {
+                        runOnUiThread {
+                            if (key == "theme") theme = store.theme
+                            appearanceTick++
+                            AppearanceRefreshSignal.tick++
+                            runCatching {
+                                FloatingDotService.refreshAppearance(this@MainActivity)
+                            }.onFailure { AppLog.swallowed("AppearanceRefresh", it) }
+                        }
+                    }
+                }
+                store.sp.registerOnSharedPreferenceChangeListener(listener)
+                onDispose {
+                    store.sp.unregisterOnSharedPreferenceChangeListener(listener)
+                }
+            }
             MaterialTheme {
               // 系统返回分层：侧栏→peer→设置子页→设置→通话→工作页→工作区；
               // 都没有才退出。
@@ -11887,8 +11913,9 @@ class MainActivity : ComponentActivity() {
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
         onVariantStep: ((Int, Int) -> Unit)? = null) {
         val store = remember { Store(this@MainActivity) }
+        val appearanceSignalTick = AppearanceRefreshSignal.tick
         val appearanceTick = listOf(
-            store.bubbleStyle, store.bubbleOpacity, store.userBubbleColor,
+            appearanceSignalTick, store.bubbleStyle, store.bubbleOpacity, store.userBubbleColor,
             store.aiBubbleColor, store.bubbleTextMode, store.bubbleTextColor,
             store.bubbleBorderEnabled, store.wallpaperMode, store.wallpaperBlur,
             store.wallpaperDim
