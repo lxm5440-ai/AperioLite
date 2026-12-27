@@ -1212,10 +1212,6 @@ private fun selfPluginControlTool() = Ap1Tool(
     Risk.CONFIRM
 ) { ctx, text ->
     val raw = text.trim()
-    val wantsEnable = listOf("开启", "打开", "启用").any { it in raw } ||
-        raw.startsWith("开")
-    val wantsDisable = listOf("关闭", "关掉", "停用", "禁用").any { it in raw } ||
-        raw.startsWith("关")
     val store = Store(ctx)
     val manifests = PluginRegistry.manifests()
     val wantsOn = listOf("启用", "开启").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
@@ -1288,6 +1284,10 @@ private fun selfSettingTool() = Ap1Tool(
     val store = Store(ctx)
     val learning = LearningStore(ctx)
     val raw = text.trim()
+    val wantsEnable = listOf("开启", "打开", "启用").any { it in raw } ||
+        raw.startsWith("开") && !raw.startsWith("开关")
+    val wantsDisable = listOf("关闭", "关掉", "停用", "禁用").any { it in raw } ||
+        raw.startsWith("关") && !raw.startsWith("关于") && !raw.startsWith("关乎")
     val value = raw.substringAfter("思考强度", "")
         .ifBlank { raw.substringAfter("设为", "") }
         .trim()
