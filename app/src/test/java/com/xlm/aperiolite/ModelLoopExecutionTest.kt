@@ -157,9 +157,11 @@ class ModelLoopExecutionTest {
         val trending = FakeTool("GitHub热门", "github_trending")
         val status = FakeTool("系统状态", "system_status")
         val signature = toolLoopSignature(listOf(
-            "github_trending" to "language:typescript"))
-        val observation = "[工具观察·真结果] 成功 1 件，失败 0 件\n" +
-            "[状态] GitHub热门 status=done"
+            "github_trending" to "language:typescript",
+            "system_status" to "{}"))
+        val observation = "[工具观察·真结果] 成功 2 件，失败 0 件\n" +
+            "[状态] GitHub热门 status=done\n" +
+            "[状态] 系统状态 status=done"
         val remaining = com.xlm.aperiolite.tools.ReadOnlySuccessClosure
             .stripSucceeded(listOf(trending, status), signature, observation)
         assertEquals(listOf("github_trending"),
