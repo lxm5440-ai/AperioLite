@@ -110,7 +110,7 @@ object ToolProgress {
         }
     }
 
-    fun report(text: String) {
+    fun report(text: String, tokenOverride: Long? = null) {
         if (Stop.shouldAbort()) return
         // 进度是任意插件文本：压成一行封顶；冒充直达标注/已办成
         // 的进度不许上屏（进度不是结果），换成中性说法
@@ -126,7 +126,7 @@ object ToolProgress {
         // 主聊天/通话/唤醒窗同时挂时后挂的顶掉先挂的，
         // 进度串到别的界面、原界面对着「正在做」干等。
         // 执行线程绑了任务令牌就按令牌对，没绑才按当前代次。
-        val token = Stop.boundToken() ?: Stop.token()
+        val token = tokenOverride ?: Stop.boundToken() ?: Stop.token()
         if (!shouldPass(token, shown, System.currentTimeMillis()))
             return
         // 状态流与回调同源同节流：collect 方看到的
