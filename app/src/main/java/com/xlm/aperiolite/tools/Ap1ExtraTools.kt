@@ -1527,12 +1527,8 @@ private fun selfSettingTool() = Ap1Tool(
             }
             if (style.isBlank()) ToolResult(false, "光点样式只支持：核心、光环、闪光、图片")
             else {
-                val previous = store.dotStyle
-                store.dotStyle = style
-                if (store.dotStyle == style) ToolResult(true, "悬浮光点样式已设为「$style」，已回读确认")
-                else {
-                    store.dotStyle = previous
-                    ToolResult(false, "悬浮光点样式写入失败，已尝试恢复原值")
+                verifiedSelfSettingWrite("悬浮光点样式", store.dotStyle, style) {
+                    store.setSelfAppearanceStringSync("dot_style", it)
                 }
             }
         }
