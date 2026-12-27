@@ -151,6 +151,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     protected open val automationEnabled: Boolean = false
 
     private var web: WebView? = null
+    private var browserHostLease: BrowserAutomation.HostLease? = null
+    private var backgroundWebPaused = false
     // 自动化状态：页面加载标记（等加载完再读）、忙标记（一条一条做）、
     // 敏感值只存内存（命令文件里没有），用完/超时即删，不落盘不回显
     private var pageLoading = false
@@ -274,6 +276,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         // 必须在本进程创建任何 WebView 之前设数据目录后缀，
         // 两个浏览器进程各用各的目录，登录状态才真正分开
         runCatching { WebView.setDataDirectorySuffix(dataSuffix) }.onFailure { AppLog.swallowed("Browsers", it) }
+        if (automationEnabled) browserHostLease = BrowserAutomation.acquireHostLease(this)
         title = titleText
         val decoded = BrowserStateCodec.decode(
             prefs.getString(KEY_BROWSER_STATE, null))
@@ -770,32 +773,45 @@ abstract class BaseBrowserActivity : ComponentActivity() {
     private val backgroundAutomationPreview = object : Runnable {
         override fun run() {
             if (automationDestroyed) return
-            val hasWork = automationBusy ||
-                BrowserAutomation.peekPending(this@BaseBrowserActivity) != null
-            if (!hasWork) {
+            if (BrowserAutomation.isManualTakeover(this@BaseBrowserActivity)) {
                 BrowserAutomationKeepAliveService.stop(this@BaseBrowserActivity)
+                if (!backgroundWebPaused) web?.onPause()
+                backgroundWebPaused = true
                 return
             }
-            captureAndSavePreview(web, force = true)
-            automationHandler.postDelayed(this, 1_200L)
+            val hasWork = automationBusy ||
+                BrowserAutomation.peekPending(this@BaseBrowserActivity) != null
+            if (hasWork) {
+                BrowserAutomationKeepAliveService.start(this@BaseBrowserActivity)
+                if (backgroundWebPaused) web?.onResume()
+                backgroundWebPaused = false
+                if (!automationBusy) processNextAutomation()
+                captureAndSavePreview(web, force = true)
+                automationHandler.postDelayed(this, 1_200L)
+            } else {
+                BrowserAutomationKeepAliveService.stop(this@BaseBrowserActivity)
+                if (!backgroundWebPaused) web?.onPause()
+                backgroundWebPaused = true
+                // Activity 仍在任务栈中时持续低频守候；普通命令入队不必拉前台。
+                automationHandler.postDelayed(this, 1_000L)
+            }
         }
     }
 
     override fun onPause() {
-        val keepAutomationRunning = automationEnabled &&
-            !BrowserAutomation.isManualTakeover(this) &&
-            (automationBusy ||
-                BrowserAutomation.peekPending(this) != null)
-        if (keepAutomationRunning) {
-            // 同进程前台服务提高浏览器进程优先级，避免后台执行中被轻易回收。
-            BrowserAutomationKeepAliveService.start(this)
-            // 已在执行/排队的网页任务继续跑；不主动抢回前台。
+        val watchInBackground = automationEnabled &&
+            !BrowserAutomation.isManualTakeover(this)
+        if (watchInBackground) {
+            // Activity 仍存活时在后台守候新命令；有任务才恢复 WebView 并启动前台服务。
+            automationHandler.removeCallbacks(automationPoll)
             automationHandler.removeCallbacks(backgroundAutomationPreview)
+            backgroundWebPaused = false
             automationHandler.post(backgroundAutomationPreview)
         } else {
             automationHandler.removeCallbacks(automationPoll)
             automationHandler.removeCallbacks(backgroundAutomationPreview)
             web?.onPause()
+            backgroundWebPaused = true
         }
         captureAndSavePreview(web, force = true)
         web?.url?.let {
@@ -809,6 +825,7 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         super.onResume()
         automationHandler.removeCallbacks(backgroundAutomationPreview)
         BrowserAutomationKeepAliveService.stop(this)
+        backgroundWebPaused = false
         web?.onResume()
         startAutomationPoll()
     }
@@ -818,6 +835,8 @@ abstract class BaseBrowserActivity : ComponentActivity() {
         automationHandler.removeCallbacks(backgroundAutomationPreview)
         automationHandler.removeCallbacks(automationPoll)
         BrowserAutomationKeepAliveService.stop(this)
+        browserHostLease?.close()
+        browserHostLease = null
         sensitiveValues.clear()
         fileCallback?.onReceiveValue(null)
         fileCallback = null
