@@ -47,7 +47,8 @@
    "org.robolectric:robolectric": "4.14.1",
    "io.github.takahirom.roborazzi:roborazzi": "1.59.0",
    "io.github.takahirom.roborazzi:roborazzi-compose": "1.59.0",
-   "androidx.compose.ui:ui-test-junit4": "(bom)"
+   "androidx.compose.ui:ui-test-junit4": "(bom)",
+   "com.google.mlkit:segmentation-selfie": "16.0.0-beta6"
   },
   "ciGradle": "8.9",
   "ciJava": "17"

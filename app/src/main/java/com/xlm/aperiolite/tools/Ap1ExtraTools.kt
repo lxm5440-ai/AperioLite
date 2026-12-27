@@ -1676,13 +1676,15 @@ private fun selfPluginControlTool() = Ap1Tool(
             (if (enable) "启用" else "关闭") +
             "；本机配置已回读确认，工具清单与能力索引已请求刷新")
     } catch (err: Exception) {
-        runCatching {
+        try {
             PluginRegistry.setEnabled(target.id, previousEnabled)
             store.setPluginDisabled(target.id, previousDisabled)
             store.setPluginForceEnabled(target.id, previousForced)
             CapabilityHub.syncFromPluginRegistry()
             CapabilityScanner.invalidate()
             PluginRefreshSignal.tick++
+        } catch (restoreErr: Exception) {
+            AppLog.swallowed("Ap1ExtraTools.rollbackPluginToggle", restoreErr)
         }
         ToolResult(false, "插件开关修改失败，已尝试恢复原状态：" + (err.message ?: "未知错误").take(120))
     }

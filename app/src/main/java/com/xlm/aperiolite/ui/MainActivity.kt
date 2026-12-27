@@ -4147,7 +4147,7 @@ class MainActivity : ComponentActivity() {
                 } catch (apErr: Exception) {
                     AppLog.swallowed("MainActivity", apErr); false
                 } finally {
-                    runCatching { silhouette?.recycle() }
+                    silhouette?.recycle()
                 }
                 runOnUiThread {
                     if (ok) {
