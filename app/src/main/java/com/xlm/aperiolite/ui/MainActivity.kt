@@ -322,7 +322,6 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     fun App() {
-        val selfAppearanceRequest by SelfAppearanceRequest.requests.collectAsState()
         // 状态/辅助函数全在 AppState（remember 住同一实例，语义同原 remember 状态），
         // launcher/effect 在 initLaunchersAndEffects 注册，五大区块与主界面都是
         // 接收 AppState 的成员函数；App 本体只剩调用，避开 Method too large。
@@ -6954,6 +6953,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun initLaunchersAndEffects(s: AppState) {
         with(s) {
+            val selfAppearanceRequest by SelfAppearanceRequest.requests.collectAsState()
             // 草稿/分区 rememberSaveable：旋转/进程重建后恢复输入与所在分区
             // （密钥不进保存状态；超长草稿不存，防保存包过大）
             var savedInput by rememberSaveable { mutableStateOf<String?>(null) }
