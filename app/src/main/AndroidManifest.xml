@@ -182,6 +182,11 @@
         <!-- 节点前台服务：承载 NodeServer 常驻，通知带停止 -->
         <service android:name=".core.NodeService" android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <!-- 网页自动化后台运行时保住独立浏览器进程；WebView 仍由同进程 Activity 持有 -->
+        <service android:name=".ui.BrowserAutomationKeepAliveService"
+            android:exported="false"
+            android:process=":browser_general"
+            android:foregroundServiceType="dataSync"/>
         <receiver android:name=".tools.WorkflowReceiver" android:exported="false"/>
         <receiver android:name=".tools.WorkflowBootReceiver" android:exported="true">
             <intent-filter>
