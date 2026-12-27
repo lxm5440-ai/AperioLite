@@ -1586,6 +1586,13 @@ class MainActivity : ComponentActivity() {
                         else "，未启用，打开开关后可用"
                 }
                 scriptDraftId = null
+                // 编辑/新增代码插件后，持久化目录、声明目录和能力中心同一轮刷新；
+                // register() 只更新运行注册表，不负责替换启动时的声明快照。
+                PluginRegistry.replaceDeclaredCodeManifests(
+                    BuiltinPlugins.codePlugins(store).map {
+                        BuiltinPlugins.codePack(it).first
+                    })
+                CapabilityHub.syncFromPluginRegistry()
                 CapabilityScanner.invalidate(); capabilityTick++
             }
         }
@@ -7420,29 +7427,34 @@ class MainActivity : ComponentActivity() {
                     val existing = BuiltinPlugins.codePlugins(store)
                     val outcome = PluginFileIo.importMany(inputs, existing)
                     val merged = PluginFileIo.mergeInto(existing, outcome)
+                    // 比较完整数据类，不能只比代码：仅改名称/版本/匹配词也必须落盘并刷新。
                     val changed = merged.size != existing.size ||
-                        merged.any { m -> existing.none { it.id == m.id && it.code == m.code } }
+                        merged.any { m -> existing.none { it == m } }
                     var saveNote = ""
                     if (changed) {
                         BuiltinPlugins.saveCodePlugins(store, merged)
-                        // 落盘回读：存完再读回来对数量/代码，
-                        // 对不上明说没保存，不拿解析计数冒充已导入
+                        // 落盘回读：存完再读回来对数量和完整内容，
+                        // 对不上就不改运行注册表，避免出现仅本次进程可见的假导入。
                         val back = BuiltinPlugins.codePlugins(store)
-                        saveNote = if (back.size == merged.size &&
-                            merged.all { m -> back.any { it.id == m.id && it.code == m.code } })
+                        val savedOk = back.size == merged.size &&
+                            merged.all { m -> back.any { it == m } }
+                        saveNote = if (savedOk)
                             "\n" + PluginFileIo.mergeReport(existing, outcome) +
                                 "，已保存"
-                        else "\n保存后回读对不上，未确认导入成功，重新导入一次"
-                        BuiltinPlugins.registerAll(this@MainActivity, 145)
-                        // 批量导入默认禁用：新代码没看过不自动启用，
-                        // 覆盖旧插件同样先禁用，看过再开
-                        outcome.plugins.forEach { cp ->
-                            PluginRegistry.setEnabled(cp.id, true)
-                            store.setPluginDisabled(cp.id, false)
-                            store.setPluginRemoved(cp.id, false)
+                        else "\n保存后回读对不上，未确认导入成功，运行时未加载，请重新导入一次"
+                        if (savedOk) {
+                            // 先持久化关闭状态再注册；未审阅的批量导入/覆盖更新不自动执行。
+                            outcome.plugins.forEach { cp ->
+                                store.setPluginDisabled(cp.id, true)
+                                store.setPluginRemoved(cp.id, false)
+                            }
+                            BuiltinPlugins.registerAll(this@MainActivity, 145)
+                            outcome.plugins.forEach { cp ->
+                                PluginRegistry.setEnabled(cp.id, false)
+                            }
+                            if (outcome.plugins.isNotEmpty())
+                                saveNote += "；导入的插件已默认关闭，检查后可手动启用"
                         }
-                        if (outcome.plugins.isNotEmpty())
-                            saveNote += "；导入的插件已启用"
                     } else if (outcome.plugins.isNotEmpty()) {
                         saveNote = "\n" +
                             PluginFileIo.mergeReport(existing, outcome) +
