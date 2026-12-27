@@ -189,7 +189,9 @@ class LearningStore(context: Context) {
         return "AP 本地学习经验（独立于普通记忆；仅作参考，当前用户要求优先）：" +
             hits.joinToString("；") {
                 "「${it.topic}」${it.content}" +
-                    if (it.successes + it.failures > 0)
+                    if (it.category == "tool_outcome")
+                        "（成功 ${it.successes} 次，失败 ${it.failures} 次）"
+                    else if (it.successes + it.failures > 0)
                         "（经验置信度 ${(it.confidence * 100).toInt()}%）"
                     else "（待验证）"
             }.take(650)
