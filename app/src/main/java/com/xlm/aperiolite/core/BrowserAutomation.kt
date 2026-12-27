@@ -3,6 +3,7 @@ package com.xlm.aperiolite.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -38,10 +39,64 @@ object BrowserAutomation {
     const val EXTRA_CMD_ID = "browser_auto_cmd_id"
     const val EXTRA_SENSITIVE_VALUE = "browser_auto_sensitive_value"
     const val EXTRA_BACKGROUND = "browser_auto_background"
+    const val EXTRA_HOST_ACTION = "browser_host_action"
+    const val HOST_ACTION_COMMAND = "command"
+    const val HOST_ACTION_RESUME = "resume"
+    const val HOST_ACTION_STOP = "stop"
+    const val ACTION_TASK_STATE_CHANGED = "com.xlm.aperiolite.BROWSER_TASK_STATE_CHANGED"
 
     private const val DIR = "browser_automation"
     private const val MANUAL_TAKEOVER_FILE = "manual_takeover"
     private const val NEED_USER_FILE = "need_user_notice"
+    private const val TASK_STATE_FILE = "task_state.json"
+
+    enum class TaskStatus {
+        IDLE, RUNNING, NEED_USER, PAUSED, COMPLETED, FAILED, CANCELLED
+    }
+
+    /** 跨进程实时同步的网页任务状态快照（主进程卡片与后台宿主共用）。 */
+    data class TaskState(
+        val taskId: String = "",
+        val currentStep: String = "",
+        val taskStatus: TaskStatus = TaskStatus.IDLE,
+        val pageUrl: String = "",
+        val pageTitle: String = "",
+        val screenshotPath: String = "",
+        val needUser: Boolean = false,
+        val needUserReason: String = "",
+        val lastUpdated: Long = 0L
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("taskId", taskId)
+            .put("currentStep", currentStep.take(240))
+            .put("taskStatus", taskStatus.name)
+            .put("pageUrl", redactUrl(pageUrl))
+            .put("pageTitle", pageTitle.take(160))
+            .put("screenshotPath", screenshotPath)
+            .put("needUser", needUser)
+            .put("needUserReason", needUserReason.take(240))
+            .put("lastUpdated", lastUpdated)
+
+        companion object {
+            fun fromJson(raw: String): TaskState? {
+                val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+                val status = runCatching {
+                    TaskStatus.valueOf(o.optString("taskStatus", TaskStatus.IDLE.name))
+                }.getOrDefault(TaskStatus.IDLE)
+                return TaskState(
+                    taskId = o.optString("taskId"),
+                    currentStep = o.optString("currentStep"),
+                    taskStatus = status,
+                    pageUrl = o.optString("pageUrl"),
+                    pageTitle = o.optString("pageTitle"),
+                    screenshotPath = o.optString("screenshotPath"),
+                    needUser = o.optBoolean("needUser"),
+                    needUserReason = o.optString("needUserReason"),
+                    lastUpdated = o.optLong("lastUpdated", 0L)
+                )
+            }
+        }
+    }
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
     private const val MAX_RESULT_LEN = 8000
@@ -90,7 +145,26 @@ object BrowserAutomation {
     fun setManualTakeover(ctx: Context, enabled: Boolean): Boolean {
         val commandDir = dir(ctx)
         val marker = File(commandDir, MANUAL_TAKEOVER_FILE)
-        if (!enabled) return !marker.exists() || marker.delete()
+        if (!enabled) {
+            val ok = !marker.exists() || marker.delete()
+            if (ok) {
+                clearNeedUser(ctx)
+                updateTaskState(ctx) { cur ->
+                    cur.copy(
+                        taskStatus = if (cur.taskStatus == TaskStatus.PAUSED || cur.taskStatus == TaskStatus.NEED_USER) {
+                            TaskStatus.IDLE
+                        } else cur.taskStatus,
+                        currentStep = if (cur.taskStatus == TaskStatus.PAUSED || cur.taskStatus == TaskStatus.NEED_USER) {
+                            "已交回 AP，等待下一步指令"
+                        } else cur.currentStep,
+                        needUser = false,
+                        needUserReason = "",
+                        lastUpdated = System.currentTimeMillis()
+                    )
+                }
+            }
+            return ok
+        }
         if (!writeAtomic(marker, "1")) return false
 
         // 接管开始时取消尚未认领的旧命令，防止用户交回后重放
@@ -101,6 +175,13 @@ object BrowserAutomation {
             val id = pending.name.removePrefix("cmd_").removeSuffix(".json")
             if (id.matches(cachedRegexBrowserAutomation1))
                 writeAtomic(File(commandDir, "cancel_$id"), "1")
+        }
+        updateTaskState(ctx) { cur ->
+            cur.copy(
+                taskStatus = TaskStatus.PAUSED,
+                currentStep = "手动接管中 · AP 已暂停操作",
+                lastUpdated = System.currentTimeMillis()
+            )
         }
         return true
     }
@@ -118,10 +199,70 @@ object BrowserAutomation {
 
     fun previewImageFile(ctx: Context): File = File(dir(ctx), PREVIEW_IMAGE_FILE)
 
+    fun taskStateFile(ctx: Context): File = File(dir(ctx), TASK_STATE_FILE)
+
+    fun saveTaskState(ctx: Context, state: TaskState): Boolean {
+        val ok = writeAtomic(taskStateFile(ctx), state.toJson().toString())
+        if (ok) broadcastTaskState(ctx)
+        return ok
+    }
+
+    fun loadTaskState(ctx: Context): TaskState {
+        val f = taskStateFile(ctx)
+        if (f.isFile) {
+            val parsed = runCatching { TaskState.fromJson(f.readText()) }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val meta = loadPreviewMeta(ctx)
+        val needReason = loadNeedUser(ctx).orEmpty()
+        val takeover = isManualTakeover(ctx)
+        return TaskState(
+            currentStep = when {
+                needReason.isNotBlank() -> needReason
+                takeover -> "手动接管中 · AP 已暂停操作"
+                !meta?.title.isNullOrBlank() -> meta!!.title
+                else -> "等待操作或可随时打开接管"
+            },
+            taskStatus = when {
+                needReason.isNotBlank() -> TaskStatus.NEED_USER
+                takeover -> TaskStatus.PAUSED
+                else -> TaskStatus.IDLE
+            },
+            pageUrl = meta?.url.orEmpty(),
+            pageTitle = meta?.title.orEmpty(),
+            screenshotPath = previewImageFile(ctx).takeIf { it.isFile }?.absolutePath.orEmpty(),
+            needUser = needReason.isNotBlank(),
+            needUserReason = needReason,
+            lastUpdated = meta?.updatedAtMs ?: 0L
+        )
+    }
+
+    fun updateTaskState(ctx: Context, transform: (TaskState) -> TaskState): TaskState {
+        val next = transform(loadTaskState(ctx))
+        saveTaskState(ctx, next)
+        return next
+    }
+
+    fun broadcastTaskState(ctx: Context) {
+        runCatching {
+            val intent = Intent(ACTION_TASK_STATE_CHANGED).setPackage(ctx.packageName)
+            ctx.sendBroadcast(intent)
+        }.onFailure { AppLog.swallowed("浏览器状态广播", it) }
+    }
+
     /** 标记当前网页任务需要用户手动处理（登录/验证码/人机校验），不强跳全屏浏览器 */
     fun setNeedUser(ctx: Context, reason: String) {
         val text = reason.trim().ifBlank { "需要你处理登录或验证码" }
         writeAtomic(File(dir(ctx), NEED_USER_FILE), text)
+        updateTaskState(ctx) { cur ->
+            cur.copy(
+                taskStatus = TaskStatus.NEED_USER,
+                currentStep = "需要你处理：$text",
+                needUser = true,
+                needUserReason = text,
+                lastUpdated = System.currentTimeMillis()
+            )
+        }
     }
 
     fun clearNeedUser(ctx: Context) {
@@ -132,6 +273,60 @@ object BrowserAutomation {
         val f = File(dir(ctx), NEED_USER_FILE)
         if (!f.isFile || f.length() == 0L) return null
         return runCatching { f.readText().trim().takeIf { it.isNotBlank() } }.getOrNull()
+    }
+
+    /**
+     * 轻量识别页面是否需要人工介入（登录密码、验证码、短信/二次验证、人机拦截）。
+     * 纯函数，方便单元测试验证。返回 null 表示未检测到阻塞。
+     */
+    fun detectNeedUserReason(snap: JSONObject?): String? {
+        if (snap == null) return null
+        val url = snap.optString("url").lowercase()
+        val title = snap.optString("title").lowercase()
+        val text = snap.optString("text").lowercase()
+        val combined = "$title\n$text"
+
+        // 1. 验证码 / 人机校验 / 反爬拦截
+        val captchaKeywords = listOf(
+            "验证码", "人机验证", "滑动验证", "拖动滑块", "安全验证", "请完成验证",
+            "click to verify", "verify you are human", "captcha", "recaptcha",
+            "hcaptcha", "geetest", "cloudflare", "cf-challenge", "checking your browser",
+            "access denied", "访问过于频繁", "请求被拦截", "异常流量"
+        )
+        if (captchaKeywords.any { it in combined || it in url }) {
+            return "页面出现验证码或安全校验，请打开浏览器完成后继续"
+        }
+
+        // 2. 短信 / 二次验证
+        val twoFactorKeywords = listOf(
+            "短信验证", "手机验证", "二次验证", "两步验证", "动态口令", "校验码",
+            "请输入验证码", "two-factor", "2fa", "one-time password", "otp"
+        )
+        if (twoFactorKeywords.any { it in combined }) {
+            return "页面要求短信或二次验证，请打开浏览器完成后继续"
+        }
+
+        // 3. 登录页要求输入账号密码（检查可见密码框）
+        val inputs = snap.optJSONArray("inputs")
+        var hasEmptyPassword = false
+        if (inputs != null) {
+            for (i in 0 until inputs.length()) {
+                val item = inputs.optJSONObject(i) ?: continue
+                val type = item.optString("type").lowercase()
+                val hint = item.optString("hint").lowercase()
+                val disabled = item.optBoolean("disabled")
+                val filled = item.optBoolean("filled")
+                if (!disabled && !filled && (type == "password" || "密码" in hint || "password" in hint)) {
+                    hasEmptyPassword = true
+                    break
+                }
+            }
+        }
+        val loginKeywords = listOf("登录", "登陆", "sign in", "log in", "login", "passport")
+        if (hasEmptyPassword && loginKeywords.any { it in combined || it in url }) {
+            return "页面需要登录（账号或密码），请打开浏览器完成后继续"
+        }
+        return null
     }
 
     /** 浏览器进程保存当前页面缩略图与元信息，供聊天内浏览器任务卡片实时预览。 */
@@ -150,7 +345,59 @@ object BrowserAutomation {
         }
         val cleanTitle = title.replace("\n", " ").trim().take(160)
         val cleanUrl = redactUrl(url).replace("\n", " ").trim().take(500)
-        return writeAtomic(File(d, PREVIEW_META_FILE), "$cleanTitle\n$cleanUrl")
+        val metaOk = writeAtomic(File(d, PREVIEW_META_FILE), "$cleanTitle\n$cleanUrl")
+        if (metaOk) {
+            updateTaskState(ctx) { cur ->
+                cur.copy(
+                    pageUrl = cleanUrl.ifBlank { cur.pageUrl },
+                    pageTitle = cleanTitle.ifBlank { cur.pageTitle },
+                    screenshotPath = imgFile.absolutePath,
+                    lastUpdated = System.currentTimeMillis()
+                )
+            }
+        }
+        return metaOk
+    }
+
+    /** 启动后台 WebView 宿主服务（不拉起前台 Activity）。 */
+    fun startHostService(ctx: Context, intent: Intent): Boolean =
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+            true
+        }.getOrElse {
+            AppLog.swallowed("启动后台浏览器宿主", it)
+            false
+        }
+
+    /** 用户处理完登录/验证码后，解除暂停并通知后台宿主继续。 */
+    fun resumeTask(ctx: Context): Boolean {
+        val cleared = setManualTakeover(ctx, false)
+        val intent = Intent(ctx, com.xlm.aperiolite.ui.BrowserHostService::class.java)
+            .putExtra(EXTRA_HOST_ACTION, HOST_ACTION_RESUME)
+        startHostService(ctx, intent)
+        return cleared
+    }
+
+    /** 取消/停止当前后台任务，保留 WebView 登录态。 */
+    fun stopTask(ctx: Context) {
+        setManualTakeover(ctx, true)
+        Stop.stop()
+        updateTaskState(ctx) { cur ->
+            cur.copy(
+                taskStatus = TaskStatus.CANCELLED,
+                currentStep = "已取消网页任务",
+                needUser = false,
+                needUserReason = "",
+                lastUpdated = System.currentTimeMillis()
+            )
+        }
+        val intent = Intent(ctx, com.xlm.aperiolite.ui.BrowserHostService::class.java)
+            .putExtra(EXTRA_HOST_ACTION, HOST_ACTION_STOP)
+        startHostService(ctx, intent)
     }
 
     fun loadPreviewMeta(ctx: Context): PreviewMeta? {
@@ -243,26 +490,43 @@ object BrowserAutomation {
         val dir = dir(ctx)
         if (!writeAtomic(File(dir, "cmd_$id.json"), cmd.toString()))
             return Outcome(false, "命令写不进去，未执行，稍后再试")
-        // 拉起通用浏览器到前台：没开就新开（登录态在 Cookie 里），
-        // 已开就复用同一实例同一页面，不新开窗口丢现场
+        // 更新任务状态为执行中，派发到独立后台宿主 BrowserHostService（不拉起全屏浏览器）
+        val stepDesc = when (action) {
+            "open" -> "正在打开：${redactUrl(cleanUrl)}"
+            "click" -> "正在点击：${targetText.ifBlank { selector }.take(40)}"
+            "fill" -> if (sensitive) "正在填写敏感字段" else "正在填写：${targetText.ifBlank { selector }.take(40)}"
+            "scroll" -> "正在滚动页面"
+            "read" -> "正在读取当前页面"
+            "back" -> "正在返回上一页"
+            "reload" -> "正在刷新页面"
+            "wait" -> "正在等待页面元素出现"
+            else -> "正在执行网页操作：$action"
+        }
+        updateTaskState(ctx) { cur ->
+            cur.copy(
+                taskId = id,
+                currentStep = stepDesc,
+                taskStatus = TaskStatus.RUNNING,
+                pageUrl = if (action == "open") redactUrl(cleanUrl) else cur.pageUrl,
+                needUser = false,
+                needUserReason = "",
+                lastUpdated = System.currentTimeMillis()
+            )
+        }
         val launch = Intent(ctx,
-            com.xlm.aperiolite.ui.GeneralBrowserActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            com.xlm.aperiolite.ui.BrowserHostService::class.java)
+            .putExtra(EXTRA_HOST_ACTION, HOST_ACTION_COMMAND)
             .putExtra(EXTRA_CMD_ID, id)
             .putExtra(EXTRA_BACKGROUND, true)
         if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
-        // 默认后台执行，不再强跳全屏打断聊天；仅当用户主动点「打开浏览器」时才拉到前台
         val launched = if (isManualTakeover(ctx)) {
             true
         } else {
-            runCatching { ctx.startActivity(launch) }.isSuccess
+            startHostService(ctx, launch)
         }
         if (!launched) {
             File(dir, "cmd_$id.json").delete()
-            return Outcome(false, "通用浏览器打不开，未执行")
+            return Outcome(false, "后台浏览器宿主启动失败，未执行")
         }
         val resultFile = File(dir, "result_$id.json")
         val deadline = System.currentTimeMillis() + timeout
@@ -426,7 +690,9 @@ object BrowserAutomation {
     internal fun shouldPreserveDuringCleanup(fileName: String): Boolean =
         fileName == MANUAL_TAKEOVER_FILE ||
             fileName == PREVIEW_IMAGE_FILE ||
-            fileName == PREVIEW_META_FILE
+            fileName == PREVIEW_META_FILE ||
+            fileName == NEED_USER_FILE ||
+            fileName == TASK_STATE_FILE
 
     /** 清掉陈旧文件（进程被杀留下的结果/取消/认领残留），不碰待办命令。 */
     fun cleanup(ctx: Context) {

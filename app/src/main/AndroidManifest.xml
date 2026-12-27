@@ -158,8 +158,14 @@
         <activity android:name=".ui.GeneralBrowserActivity" android:exported="false"
             android:label="通用浏览器"
             android:process=":browser_general"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"/>
+        <!-- 独立后台 WebView 宿主：与 GeneralBrowserActivity 同处 :browser_general 进程，
+             通过不可见悬浮窗容器保持 WebView 持续运行，前台仅挂载/解绑同一实例。 -->
+        <service android:name=".ui.BrowserHostService" android:exported="false"
+            android:process=":browser_general"
+            android:foregroundServiceType="dataSync"/>
         <!-- 扫码竖屏：覆盖 ZXing 默认横屏 -->
         <activity android:name=".ui.PortraitCaptureActivity" android:exported="false"
             android:screenOrientation="portrait"
