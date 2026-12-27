@@ -368,6 +368,7 @@ private fun ttsSettingsTool() = Ap1Tool(
             val previousRate = Store.liteFloat(ctx, "ap1_tts_rate", 1.15f)
             val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
             val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
+            val previousVoice = Store.liteString(ctx, "ap1_tts_voice", null)
             val saved = Store.editSync(ctx) { ed ->
                 ed.remove("ap1_tts_rate")
                     .remove("ap1_tts_pitch")
@@ -385,6 +386,8 @@ private fun ttsSettingsTool() = Ap1Tool(
                     ed.putFloat("ap1_tts_rate", previousRate)
                         .putFloat("ap1_tts_pitch", previousPitch)
                         .putFloat("ap1_tts_volume", previousVolume)
+                    if (previousVoice == null) ed.remove("ap1_tts_voice")
+                    else ed.putString("ap1_tts_voice", previousVoice)
                 }
                 ToolResult(false, "恢复默认未通过回读，已尝试恢复原值")
             }
