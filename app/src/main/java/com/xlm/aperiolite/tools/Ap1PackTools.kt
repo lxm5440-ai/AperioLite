@@ -1127,13 +1127,23 @@ private fun memoryTool() = Ap1Tool(
                         "带「$kw」的记忆有 " + hit.size +
                             " 条，太多了，说具体点再删，未删除")
                     else -> {
-                        val left = memories.filter { it !in hit }
-                        if (store.saveMemories(left)) ToolResult(true,
-                            "已忘掉 " + hit.size + " 条：\n" +
-                                hit.joinToString("\n") {
-                                    "- " + it.text.take(120)
-                                })
-                        else ToolResult(false, "删除保存失败，记忆还在")
+                        val targetIds = hit.map { it.id }.toSet()
+                        hit.forEach { store.deleteMemory(it.id) }
+                        val remainingIds = store.loadMemories()
+                            .filter { it.id in targetIds }.map { it.id }.toSet()
+                        val deletedCount = targetIds.size - remainingIds.size
+                        when {
+                            remainingIds.isEmpty() -> ToolResult(true,
+                                "已忘掉 " + deletedCount + " 条，并写入删除墓碑，避免历史重扫时复活：\n" +
+                                    hit.joinToString("\n") {
+                                        "- " + it.text.take(120)
+                                    })
+                            deletedCount > 0 -> ToolResult(false,
+                                "只删除成功 " + deletedCount + "/" + targetIds.size +
+                                    " 条，其余保存失败，未假报全部成功")
+                            else -> ToolResult(false,
+                                "删除未成功，记忆仍在。请检查存储后重试")
+                        }
                     }
                 }
             }
