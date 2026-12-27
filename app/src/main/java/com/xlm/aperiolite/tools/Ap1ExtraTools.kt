@@ -1545,13 +1545,8 @@ private fun selfSettingTool() = Ap1Tool(
                 ToolResult(false, "尺寸必须是整数，范围 40–112，未修改")
             } else {
                 val requested = number.toInt()
-                val previous = store.dotSize
-                store.dotSize = requested
-                if (store.dotSize == requested)
-                    ToolResult(true, "悬浮光点尺寸已设为 ${store.dotSize}，已回读确认")
-                else {
-                    store.dotSize = previous
-                    ToolResult(false, "悬浮光点尺寸写入失败，已尝试恢复原值")
+                verifiedSelfSettingWrite("悬浮光点尺寸", store.dotSize, requested) {
+                    store.setSelfAppearanceIntSync("dot_size", it)
                 }
             }
         }
@@ -1563,13 +1558,8 @@ private fun selfSettingTool() = Ap1Tool(
                 if (normalized !in 0.55f..1f) ToolResult(false,
                     "透明度超出范围 0.55–1 或 55–100%，未修改")
                 else {
-                    val previous = store.dotOpacity
-                    store.dotOpacity = normalized
-                    if (kotlin.math.abs(store.dotOpacity - normalized) < 0.001f)
-                        ToolResult(true, "悬浮光点透明度已设为 ${store.dotOpacity}，已回读确认")
-                    else {
-                        store.dotOpacity = previous
-                        ToolResult(false, "悬浮光点透明度写入失败，已尝试恢复原值")
+                    verifiedSelfSettingWrite("悬浮光点透明度", store.dotOpacity, normalized) {
+                        store.setSelfAppearanceFloatSync("dot_opacity", it)
                     }
                 }
             }
@@ -1582,13 +1572,8 @@ private fun selfSettingTool() = Ap1Tool(
                 if (normalized !in 0f..1f) ToolResult(false,
                     "气泡透明度超出范围 0–1 或 0–100%，未修改")
                 else {
-                    val previous = store.bubbleOpacity
-                    store.bubbleOpacity = normalized
-                    if (kotlin.math.abs(store.bubbleOpacity - normalized) < 0.001f)
-                        ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
-                    else {
-                        store.bubbleOpacity = previous
-                        ToolResult(false, "气泡透明度写入失败，已尝试恢复原值")
+                    verifiedSelfSettingWrite("气泡透明度", store.bubbleOpacity, normalized) {
+                        store.setSelfAppearanceFloatSync("bubble_opacity", it)
                     }
                 }
             }
@@ -1601,13 +1586,8 @@ private fun selfSettingTool() = Ap1Tool(
             }
             if (mode.isBlank()) ToolResult(false, "壁纸模式只支持：统一、分区")
             else {
-                val previous = store.wallpaperMode
-                store.wallpaperMode = mode
-                if (store.wallpaperMode == mode)
-                    ToolResult(true, "壁纸模式已设为${if (mode == "unified") "统一" else "分区"}，已回读确认")
-                else {
-                    store.wallpaperMode = previous
-                    ToolResult(false, "壁纸模式修改失败，已尝试恢复原值")
+                verifiedSelfSettingWrite("壁纸模式", store.wallpaperMode, mode) {
+                    store.setSelfAppearanceStringSync("wallpaper_mode", it)
                 }
             }
         }
@@ -1618,13 +1598,8 @@ private fun selfSettingTool() = Ap1Tool(
                 if (number !in 0f..24f) ToolResult(false,
                     "壁纸模糊超出范围 0–24，未修改")
                 else {
-                    val previous = store.wallpaperBlur
-                    store.wallpaperBlur = number
-                    if (kotlin.math.abs(store.wallpaperBlur - number) < 0.001f)
-                        ToolResult(true, "壁纸模糊已设为 ${store.wallpaperBlur}，已回读确认")
-                    else {
-                        store.wallpaperBlur = previous
-                        ToolResult(false, "壁纸模糊修改失败，已尝试恢复原值")
+                    verifiedSelfSettingWrite("壁纸模糊", store.wallpaperBlur, number) {
+                        store.setSelfAppearanceFloatSync("wallpaper_blur", it)
                     }
                 }
             }
@@ -1636,13 +1611,8 @@ private fun selfSettingTool() = Ap1Tool(
                 if (number !in 0f..0.65f) ToolResult(false,
                     "壁纸压暗超出范围 0–0.65，未修改")
                 else {
-                    val previous = store.wallpaperDim
-                    store.wallpaperDim = number
-                    if (kotlin.math.abs(store.wallpaperDim - number) < 0.001f)
-                        ToolResult(true, "壁纸压暗已设为 ${store.wallpaperDim}，已回读确认")
-                    else {
-                        store.wallpaperDim = previous
-                        ToolResult(false, "壁纸压暗修改失败，已尝试恢复原值")
+                    verifiedSelfSettingWrite("壁纸压暗", store.wallpaperDim, number) {
+                        store.setSelfAppearanceFloatSync("wallpaper_dim", it)
                     }
                 }
             }
