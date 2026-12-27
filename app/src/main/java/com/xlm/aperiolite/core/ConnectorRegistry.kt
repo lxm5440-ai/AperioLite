@@ -56,7 +56,8 @@ object ConnectorRegistry {
                     else "已保存访问令牌 · 待验证连接"
                 }
             } else "未连接",
-            toolCount = if (store.accountVerifiedAt("github") > 0L) 4 else 0
+            toolCount = if (store.accountVerifiedAt("github") > 0L) 4 else 0,
+            lastCheckedAtMs = store.accountVerifiedAt("github")
         )
 
         // MCP Servers
