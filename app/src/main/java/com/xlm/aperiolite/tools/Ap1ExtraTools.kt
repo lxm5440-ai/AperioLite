@@ -985,6 +985,9 @@ private fun selfManageTool() = Ap1Tool(
         append("- 悬浮光点：样式 ").append(store.dotStyle)
             .append("；尺寸 ").append(store.dotSize)
             .append("；透明度 ").append(store.dotOpacity).append("\n")
+        append("- 壁纸：模式 ").append(store.wallpaperMode)
+            .append("；模糊 ").append(store.wallpaperBlur)
+            .append("；压暗 ").append(store.wallpaperDim).append("\n")
         append("- 自动记忆：").append(if (store.autoMemory) "开" else "关")
             .append("；自动朗读：").append(if (store.autoRead) "开" else "关")
             .append("\n")
@@ -1120,7 +1123,7 @@ private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
     "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；应用主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约。" +
         "例：修改自身设置 思考强度 深入；关闭自动记忆；把主题改成薄荷；气泡样式设为毛玻璃。",
-    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边"),
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边", "壁纸模式", "壁纸模糊", "壁纸压暗"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1274,6 +1277,40 @@ private fun selfSettingTool() = Ap1Tool(
                 if (kotlin.math.abs(store.bubbleOpacity - normalized.coerceIn(0f, 1f)) < 0.001f)
                     ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
                 else ToolResult(false, "气泡透明度写入后回读失败")
+            }
+        }
+        "壁纸模式" in raw -> {
+            val mode = when {
+                "统一" in raw || "unified" in raw -> "unified"
+                "分区" in raw || "分别" in raw || "separate" in raw -> "separate"
+                else -> ""
+            }
+            if (mode.isBlank()) ToolResult(false, "壁纸模式只支持：统一、分区")
+            else {
+                store.wallpaperMode = mode
+                if (store.wallpaperMode == mode)
+                    ToolResult(true, "壁纸模式已设为${if (mode == "unified") "统一" else "分区"}，已回读确认")
+                else ToolResult(false, "壁纸模式修改失败，回读不一致")
+            }
+        }
+        "壁纸模糊" in raw -> {
+            val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
+            if (number == null) ToolResult(false, "请提供壁纸模糊数值，范围 0–24")
+            else {
+                store.wallpaperBlur = number.coerceIn(0f, 24f)
+                if (kotlin.math.abs(store.wallpaperBlur - number.coerceIn(0f, 24f)) < 0.001f)
+                    ToolResult(true, "壁纸模糊已设为 ${store.wallpaperBlur}，已回读确认")
+                else ToolResult(false, "壁纸模糊修改失败，回读不一致")
+            }
+        }
+        "壁纸压暗" in raw -> {
+            val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
+            if (number == null) ToolResult(false, "请提供壁纸压暗数值，范围 0–0.65")
+            else {
+                store.wallpaperDim = number.coerceIn(0f, 0.65f)
+                if (kotlin.math.abs(store.wallpaperDim - number.coerceIn(0f, 0.65f)) < 0.001f)
+                    ToolResult(true, "壁纸压暗已设为 ${store.wallpaperDim}，已回读确认")
+                else ToolResult(false, "壁纸压暗修改失败，回读不一致")
             }
         }
         "气泡描边" in raw -> {
