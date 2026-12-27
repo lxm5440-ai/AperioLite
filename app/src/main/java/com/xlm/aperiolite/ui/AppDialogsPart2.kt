@@ -589,7 +589,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                                 finishRegen(
                                                                                                     (if (fallbackText.isBlank()) ""
                                                                                                      else fallbackText + "\n\n") +
-                                                                                                        "连续相同调用没有进展，已停下。补充一句我换方法接着办。",
+                                                                                                        "连续相同调用没有进展，已停下，不会自动换工具或方法。需要继续请补充信息或明确要求重试。",
                                                                                                     "相同调用无进展，已停下")
                                                                                             } else regenLoopReturn(
                                                                                                 listOf(plan.observation,
@@ -636,8 +636,8 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                                                 "工具调用得到" +
                                                                                                                 "相同结果，没" +
                                                                                                                 "有进展，已停" +
-                                                                                                                "下。补充一句" +
-                                                                                                                "我换方法接着办。",
+                                                                                                                "下，不会自动换工具或方法。" +
+                                                                                                                "如需继续，请补充信息或明确要求重试。",
                                                                                                                 "相同调用无进展")
                                                                                                         } else {
                                                                                                             warnedLoopSig =
