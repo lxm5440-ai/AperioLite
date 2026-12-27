@@ -1710,7 +1710,11 @@ private fun selfSettingTool() = Ap1Tool(
         "appearance.bubble_border", "appearance.dot_style",
         "appearance.dot_size", "appearance.dot_opacity",
         "appearance.wallpaper_mode", "appearance.wallpaper_blur",
-        "appearance.wallpaper_dim"),
+        "appearance.wallpaper_dim", "字体缩放", "聊天字体缩放",
+        "跟随应用主题", "光点配色", "光点自定义颜色", "图片形状",
+        "图片描边", "用户气泡颜色", "AI气泡颜色", "气泡文字颜色模式",
+        "气泡文字颜色", "光点强调色", "光点发光强度", "光点运动强度",
+        "光点核心缩放"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1733,12 +1737,36 @@ private fun selfSettingTool() = Ap1Tool(
         "深入", "深度", "高", "deep" -> ThinkingLevel.DEEP
         else -> ""
     }
+    val settingAliases = linkedMapOf(
+        "appearance.chat_font_scale" to listOf("聊天字体缩放", "字体缩放"),
+        "appearance.dot_use_app_theme" to listOf("跟随应用主题", "跟随主题"),
+        "appearance.dot_tint" to listOf("光点配色"),
+        "appearance.dot_custom_color" to listOf("光点自定义颜色"),
+        "appearance.dot_image_shape" to listOf("光点图片形状", "图片形状"),
+        "appearance.dot_image_ring" to listOf("光点图片描边", "图片描边"),
+        "appearance.user_bubble_color" to listOf("用户气泡颜色"),
+        "appearance.ai_bubble_color" to listOf("AI气泡颜色", "AI 气泡颜色"),
+        "appearance.bubble_text_mode" to listOf("气泡文字颜色模式"),
+        "appearance.bubble_text_color" to listOf("气泡文字颜色"),
+        "appearance.dot_accent_color" to listOf("光点强调色"),
+        "appearance.dot_glow" to listOf("光点发光强度"),
+        "appearance.dot_motion" to listOf("光点运动强度"),
+        "appearance.dot_core_scale" to listOf("光点核心缩放")
+    )
     val idAddressedSetting = selfSettingDefinitions.firstOrNull { definition ->
         definition.controller == "self_setting" && raw.contains(definition.id)
+    } ?: settingAliases.entries.firstNotNullOfOrNull { (id, aliases) ->
+        if (aliases.any { raw.contains(it) })
+            selfSettingDefinitions.firstOrNull { it.id == id && it.controller == "self_setting" }
+        else null
     }
-    val idAddressedValue = idAddressedSetting?.let { raw.substringAfter(it.id)
-        .trim().removePrefix("=").removePrefix(":").removePrefix("设为")
-        .removePrefix("改为").removePrefix("为").trim() }
+    val idAddressedValue = idAddressedSetting?.let { definition ->
+        val tail = if (raw.contains(definition.id)) raw.substringAfter(definition.id)
+            else raw.substringAfter(settingAliases[definition.id]?.firstOrNull { raw.contains(it) }.orEmpty())
+        tail.trim().removePrefix("=").removePrefix(":").removePrefix("设为")
+            .removePrefix("改为").removePrefix("改成").removePrefix("调到")
+            .removePrefix("调整到").removePrefix("调整为").removePrefix("为").trim()
+    }
     when {
         idAddressedSetting != null -> idAddressedSetting.apply(ctx, idAddressedValue.orEmpty())
         "思考强度" in raw && thinking.isNotBlank() -> {
