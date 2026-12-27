@@ -1241,7 +1241,8 @@ private fun selfManageTool() = Ap1Tool(
                 append("；页面：").append(browser.pageTitle.take(80))
             }
             if (browser.pageUrl.isNotBlank()) {
-                append("；网址：").append(BrowserAutomation.redactUrl(browser.pageUrl).take(160))
+                append("；网址：").append(BrowserAutomation.redactUrl(browser.pageUrl)
+                    .substringBefore('?').substringBefore('#').take(160))
             }
             if (browser.needUser && browser.needUserReason.isNotBlank()) {
                 append("；等待用户处理：").append(browser.needUserReason.take(100))
