@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.BrowserAutomation
 import com.xlm.aperiolite.core.BrowserAutomation.TaskStatus
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +148,7 @@ fun WebTaskCard(
         }
         onDispose {
             runCatching { ctx.unregisterReceiver(receiver) }
+                .onFailure { AppLog.swallowed("注销浏览器状态广播", it) }
         }
     }
 
