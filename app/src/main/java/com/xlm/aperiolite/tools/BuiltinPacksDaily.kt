@@ -46,8 +46,8 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
         listOf("搜索", "搜一下", "网上查", "联网查", "帮我搜",
             "查天气", "看天气", "查股价", "查汇率", "查新闻",
             "看热搜", "查比分", "查路况"),
-        Risk.SAFE) { _, t ->
-        // 实时查询先清洗搜索词（剥口头壳、留地点时间主题）
+        Risk.SAFE) { ctx, t ->
+        // 三级漏斗：直连(天气/汇率/币价)->搜+深抓->后台浏览器兜底
         var q = com.xlm.aperiolite.core.RealtimeFacts
             .directSearchQuery(t) ?: t.trim()
         listOf("帮我搜索", "帮我搜一下", "帮我搜", "联网搜索",
@@ -56,51 +56,10 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
             "看看", "看一下", "今天有什么", "有什么")
             .forEach { q = q.replace(it, "") }
         q = q.trim().trim('：', ':', ' ')
-        val cached = searchCache?.takeIf { it.first == q &&
-            System.currentTimeMillis() - it.second.first < 60_000 }
-            ?.second?.second
-        if (q.isEmpty()) ToolResult(false, "没搜：还没说搜什么，告诉我关键词就搜")
-        else if (cached != null) ToolResult(true, cached)
-        else try {
-            val client = sharedHttp
-            val req = Request.Builder()
-                .url("https://www.bing.com/search?format=rss&q=" +
-                    URLEncoder.encode(q, "UTF-8"))
-                .header("User-Agent", "Mozilla/5.0 Aperio").build()
-            var httpCode = 0
-            val body = client.newCall(req).execute().use {
-                httpCode = it.code
-                if (!it.isSuccessful) "" else SharedHttp.limitedTruncate(it, 512 * 1024) }
-            if (httpCode !in 200..299) ToolResult(false,
-                "搜索服务返回错误（HTTP " + httpCode +
-                    "），这次没搜成，不代表没有结果，稍后再试")
-            else {
-            fun clean(x: String) = x.replace(cachedRegexBuiltinPlugins37, "")
-                .replace("&amp;", "&").replace("&lt;", "<")
-                .replace("&gt;", ">").replace("&quot;", "\"")
-                .replace("&#39;", "'").trim()
-            val items = cachedRegexBuiltinPlugins38
-                .findAll(body).take(6).map { m ->
-                    val desc = clean(m.groupValues[3])
-                    clean(m.groupValues[1]) + "\n" +
-                        desc.take(160) +
-                        (if (desc.length > 160) "…" else "") + "\n" +
-                        clean(m.groupValues[2])
-                }.toList()
-            if (items.isEmpty())
-                ToolResult(false, "没搜到「$q」")
-            else {
-                val out = "搜索「$q」：\n" +
-                    items.take(5).joinToString("\n\n") +
-                    if (items.size > 5) "\n\n（只列前5条，还有更多）"
-                    else ""
-                searchCache = q to (System.currentTimeMillis() to out)
-                ToolResult(true, out)
-            }
-            }
-        } catch (_: Exception) {
-            ToolResult(false, "搜索失败，检查网络")
-        } }, SimpleTool("GitHub 今日热门", "github_trending",
+        // 刷新词保留给漏斗做强制重试标记
+        if ("刷新" in t && "刷新" !in q) q = "$q 刷新"
+        WebRetrieval.search(ctx, q)
+        }, SimpleTool("GitHub 今日热门", "github_trending",
             "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
             listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
             Risk.SAFE) { _, arg ->
