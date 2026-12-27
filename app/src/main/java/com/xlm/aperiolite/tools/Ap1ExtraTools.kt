@@ -1215,8 +1215,10 @@ private fun selfManifestTool() = Ap1Tool(
                 .append(entry.manifest.id).append(" | ").append(entry.manifest.name)
         }
         append("\n[核心默认工具]")
-        coreTools.sortedBy { it.nameEn }.forEach {
-            append("\n").append(it.nameEn).append(" | ").append(it.name)
+        coreTools.sortedBy { it.nameEn }.forEach { tool ->
+            val runtimeReady = runCatching { tool.available() }.getOrDefault(false)
+            append("\n").append(if (runtimeReady) "核心已接入·当前可用" else "核心已接入·当前不可用/需检查")
+                .append(" | ").append(tool.nameEn).append(" | ").append(tool.name)
         }
         append("\n\n[插件与工具]")
         pluginEntries.sortedBy { it.manifest.name }.forEach { entry ->

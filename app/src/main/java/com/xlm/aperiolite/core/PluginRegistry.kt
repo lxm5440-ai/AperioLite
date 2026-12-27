@@ -136,13 +136,27 @@ object PluginRegistry {
     @Synchronized fun declaredManifests(): List<PluginManifest> = declared.values.toList()
     @Synchronized fun declaredHostVersionCode(): Int = declaredHostVersionCode
 
+    /** 用户代码插件增删改后，只替换代码来源项，保留内置构建目录。 */
+    @Synchronized fun replaceDeclaredCodeManifests(manifests: List<PluginManifest>) {
+        val next = LinkedHashMap<String, PluginManifest>()
+        declared.values.filter { it.source == "内置" }
+            .forEach { next[it.id] = it }
+        manifests.forEach { manifest ->
+            if (manifest.id.isNotBlank()) next[manifest.id] = manifest
+        }
+        if (next != declared) {
+            declared.clear(); declared.putAll(next)
+            invalidateCapabilityCatalog()
+        }
+    }
+
     /** 判断工具是否来自已注册插件；不把默认核心工具误标为插件。 */
     @Synchronized fun isRegisteredTool(nameEn: String): Boolean = nameEn in registeredNameEn
 
     @Synchronized fun setEnabled(id: String, on: Boolean) {
         val changed = if (on) enabled.add(id) else enabled.remove(id)
-        if (!on) onDemandEligible -= id
-        if (changed) {
+        val eligibilityChanged = if (!on) onDemandEligible.remove(id) else false
+        if (changed || eligibilityChanged) {
             activeCache = null
             invalidateCapabilityCatalog()
         }

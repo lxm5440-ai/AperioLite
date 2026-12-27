@@ -221,8 +221,13 @@ class StabilityBatchTest {
             assertEquals(221, PluginRegistry.declaredHostVersionCode())
             assertEquals(manifest, PluginRegistry.declaredManifests().single())
             assertTrue(PluginRefreshSignal.tick > initialTick)
-
+            val updatedManifest = manifest.copy(version = "2.0.0")
             var tick = PluginRefreshSignal.tick
+            PluginRegistry.replaceDeclaredCodeManifests(listOf(updatedManifest))
+            assertEquals("2.0.0", PluginRegistry.declaredManifests().single().version)
+            assertTrue(PluginRefreshSignal.tick > tick)
+
+            tick = PluginRefreshSignal.tick
             assertTrue(PluginRegistry.register(manifest, plugin, 221).ok)
             assertTrue(PluginRefreshSignal.tick > tick)
             tick = PluginRefreshSignal.tick

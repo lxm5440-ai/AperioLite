@@ -74,6 +74,8 @@ object BuiltinPlugins {
 
     fun saveCodePlugins(store: Store, list: List<CodePlugin>) {
         store.saveCodePluginsJson(CodePluginStore.toJson(list))
+        // 插件新增/编辑/删除无需等下次启动才反映到自我认知目录。
+        PluginRegistry.replaceDeclaredCodeManifests(list.map { codePack(it).first })
     }
 
     fun registerAll(ctx: Context, hostVersionCode: Int) {
