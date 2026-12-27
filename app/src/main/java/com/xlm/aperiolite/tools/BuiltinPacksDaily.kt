@@ -60,36 +60,32 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
         if ("刷新" in t && "刷新" !in q) q = "$q 刷新"
         WebRetrieval.search(ctx, q)
         }, SimpleTool("自主学习记录", "self_learn",
-            "把纠错、偏好或工具成败经验记进长期记忆，下次同类事自动参考。" +
+            "把纠错、偏好或工具成败经验记进 AP 独立本地学习库，不进入普通记忆。" +
             "参数：经验原文，或 工具名|成功/失败|细节",
             listOf("记住这个经验", "记下教训", "以后注意"),
             Risk.SAFE) { ctx, t ->
             val parts = t.split("|").map { it.trim() }
-            val lesson = if (parts.size >= 3)
-                com.xlm.aperiolite.data.SelfLearning.lessonFromOutcome(
-                    parts[0], parts[1] in listOf("成功", "ok", "true"),
+            val learning = com.xlm.aperiolite.data.LearningStore(ctx)
+            val saved = if (parts.size >= 3)
+                learning.recordOutcome(parts[0],
+                    parts[1] in listOf("成功", "ok", "true"),
                     parts.drop(2).joinToString("|"))
-            else com.xlm.aperiolite.data.SelfLearning
-                .extractCorrection(t)?.let {
-                    com.xlm.aperiolite.data.SelfLearning.lessonFromText(it)
-                } ?: com.xlm.aperiolite.data.SelfLearning.lessonFromText(t)
-            if (lesson == null) ToolResult(false,
-                "没记上：内容太短或含敏感信息")
-            else {
-                Store(ctx).addMemories(listOf(lesson), true)
-                ToolResult(true, "已记下经验，下次同类事会参考：" + lesson)
-            }
+            else learning.recordManual(
+                com.xlm.aperiolite.data.SelfLearning.extractCorrection(t) ?: t)
+            if (saved == null) ToolResult(false,
+                "没记上：学习已关闭，或内容太短/含敏感信息")
+            else ToolResult(true, "已写入 AP 独立学习库，不会进入普通记忆：" + saved.content)
         }, SimpleTool("经验召回", "learn_recall",
-            "查与当前话题相关的过往经验和记忆，办事前先看有没有踩过的坑",
+            "只检索 AP 独立学习库中与当前话题相关的经验，不读取普通记忆",
             listOf("查经验", "以前怎么弄的", "踩过什么坑"),
             Risk.SAFE) { ctx, t ->
-            val mems = Store(ctx).loadMemories()
-            val hits = com.xlm.aperiolite.data.SelfLearning
-                .recall(t, mems)
+            val hits = com.xlm.aperiolite.data.LearningStore(ctx).recall(t)
             if (hits.isEmpty()) ToolResult(true,
-                "没有相关经验记录，按正常方法办")
-            else ToolResult(true, "相关经验/记忆：\n" +
-                hits.joinToString("\n") { "- " + it.text })
+                "独立学习库没有相关经验，按正常方法办")
+            else ToolResult(true, "AP 独立学习经验：\\n" +
+                hits.joinToString("\\n") {
+                    "- [${(it.confidence * 100).toInt()}%] ${it.topic}：${it.content}"
+                })
         }, SimpleTool("GitHub 今日热门", "github_trending",
             "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
             listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
