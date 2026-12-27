@@ -693,6 +693,7 @@ class BrowserHostService : Service() {
             } else {
                 stopPeriodicScreenshots()
             }
+            Unit
         }
 
         if (BrowserAutomation.isCancelled(this, cmd.id)) {
