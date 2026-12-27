@@ -172,6 +172,10 @@ class ModelLoopExecutionTest {
             "github_trending" to "language:go"))
         assertFalse(com.xlm.aperiolite.tools.toolLoopItemWarned(
             entry, otherLanguage))
+        val ordinaryRead = toolLoopSignature(listOf(
+            "read_file" to "path:/docs/guide.md"))
+        assertFalse(com.xlm.aperiolite.tools.toolLoopItemWarned(
+            entry, ordinaryRead))
         com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
     }
 
