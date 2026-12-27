@@ -12439,6 +12439,8 @@ class MainActivity : ComponentActivity() {
         toolPolicyOverride: String = "",
         // 限定词范围：通话传 VOICE，其余按 heavy 分工作/聊天
         qualifierScope: QualifierScope? = null,
+        // 内部防循环标记：一次请求最多自动切换到健康备用模型 1 次
+        fallbackUsed: Boolean = false,
         onChunk: (String) -> Unit, onDone: () -> Unit, onErr: (String) -> Unit,
         // 模型一次返回的全部 tool_calls：(工具名, 参数JSON) 列表，
         // 调用方逐个真执行（队列封顶），不许只执行第一个
@@ -12762,6 +12764,45 @@ class MainActivity : ComponentActivity() {
                 r.text
         }
         val effectiveModel = modelOverride.ifBlank { effModel }
+        // 主模型故障/超时/限流时的安全自动切换（仅在未输出任何文本且未产生工具调用时触发一次）
+        fun tryFallbackModel(reason: String, emittedChunk: Boolean, hasToolCalls: Boolean): Boolean {
+            if (fallbackUsed || Stop.stopped || gen != streamGen) return false
+            if (!com.xlm.aperiolite.core.ModelRouter.canSafeFallback(emittedChunk, hasToolCalls)) return false
+            val containsPrivate = contextHint.isNotBlank() || qualifierHint.isNotBlank()
+            val candidate = com.xlm.aperiolite.core.ModelRouter.pickHealthyFallback(
+                primaryBaseUrl = effBase,
+                primaryModel = effectiveModel,
+                candidates = store.profiles(),
+                hasApiKey = { p -> store.profileHasKey(p.id) },
+                containsPrivateContext = containsPrivate,
+                userApprovedFallback = false
+            ) ?: return false
+            AppLog.log(
+                "ModelRouter",
+                "主模型异常（$reason），安全切换备用模型：${candidate.name}"
+            )
+            streamChat(
+                store = store,
+                tools = tools,
+                history = history,
+                heavy = heavy,
+                contextHint = contextHint,
+                imageDataUri = imageDataUri,
+                modelOverride = "",
+                chatProfile = AutoToolRouter.Resolved(candidate),
+                internalTextOnly = internalTextOnly,
+                hasToolObservation = hasToolObservation,
+                toolLedgerHistory = toolLedgerHistory,
+                toolPolicyOverride = toolPolicyOverride,
+                qualifierScope = qualifierScope,
+                fallbackUsed = true,
+                onChunk = onChunk,
+                onDone = onDone,
+                onErr = onErr,
+                onToolCall = onToolCall
+            )
+            return true
+        }
         val nativeGemini = GeminiNative.isNative(
             effBase, effKey, effectiveModel)
         val nativeAnthropic = !nativeGemini &&
@@ -12940,6 +12981,10 @@ class MainActivity : ComponentActivity() {
                 com.xlm.aperiolite.core.ModelRouter.recordFailure(
                     effBase, effectiveModel, e.javaClass.simpleName
                 )
+                // 优先无感切换到健康备用模型（仅在未输出内容前切换 1 次）
+                if (tryFallbackModel(e.javaClass.simpleName, emittedChunk = false, hasToolCalls = false)) {
+                    return
+                }
                 // 连接失败/超时：还没输出过任何内容，退避 2 秒重试一次
                 if (!transientRetryDone) {
                     scheduleTransientRetry(2_000L)
@@ -12991,6 +13036,9 @@ class MainActivity : ComponentActivity() {
                         com.xlm.aperiolite.core.ModelRouter.recordFailure(
                             effBase, effectiveModel, "HTTP ${r.code}", hintMs
                         )
+                        if (tryFallbackModel("HTTP ${r.code}", emittedChunk = false, hasToolCalls = false)) {
+                            return
+                        }
                     }
                     // 限流/超时且尚未输出：退避重试一次，
                     // Retry-After 秒数封顶 10 秒、下限 2 秒

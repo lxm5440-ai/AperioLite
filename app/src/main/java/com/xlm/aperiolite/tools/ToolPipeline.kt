@@ -202,6 +202,117 @@ object ToolPipeline {
         }
     }
 
+    /**
+     * 严格只读安全工具白名单前缀/名：
+     * 仅允许确定无副作用、无 UI/设备状态冲突的查询类工具参与并发，
+     * 任何写/删/发/打开应用/浏览器点击操作一律保持串行。
+     */
+    private val PARALLEL_SAFE_READ_EXACT = setOf(
+        "web_search", "read_url", "get_time", "get_date", "get_weather",
+        "get_battery", "device_status", "list_reminders", "list_notes",
+        "list_files", "search_files", "search_memory", "search_contacts"
+    )
+    private val PARALLEL_SAFE_READ_PREFIXES = listOf(
+        "search_", "read_url", "fetch_", "lookup_", "query_"
+    )
+
+    /** 判断单个队列项是否可安全参与同批只读并行。 */
+    fun isParallelSafeReadItem(item: ToolQueueItem): Boolean {
+        val run = item as? ToolQueueItem.Run ?: return false
+        val safe = run.tool.safe()
+        if (safe.risk != Risk.SAFE) return false
+        val name = safe.nameEn.trim().lowercase()
+        if (name.isEmpty()) return false
+        return name in PARALLEL_SAFE_READ_EXACT ||
+            PARALLEL_SAFE_READ_PREFIXES.any { name.startsWith(it) }
+    }
+
+    /**
+     * 安全只读并行队列执行：
+     * - 仅当入队项 >= 2 且全部满足 [isParallelSafeReadItem] 时并发执行（上限 4）；
+     * - 只要包含任意非只读/写操作/需确认项，立即无缝回退到原 [runQueue] 严格串行；
+     * - 所有结果严格按原顺序返回，并在结束后按原口径记录状态。
+     */
+    fun runQueueReadParallel(
+        ctx: Context,
+        items: List<ToolQueueItem>,
+        token: Long = Stop.token(),
+        confirmedFirst: Boolean = false,
+        userText: String = "",
+        priorResults: List<ToolQueueResult> = emptyList(),
+        isAborted: () -> Boolean = { Stop.stopped },
+        onProgress: (Tool, String, Int, Int) -> Unit = { _, _, _, _ -> },
+        onEach: (Tool, String, ToolResult) -> Unit = { _, _, _ -> },
+        priorTypedResults: List<ToolOutcome> = emptyList(),
+        entry: ToolLoopEntry = ToolLoopEntry.WAKE,
+        loopBrake: Boolean = true,
+        round: Int = 1,
+        maxParallel: Int = 4,
+        onNeedConfirm: (ToolQueueItem.Run, List<ToolQueueItem>,
+                        List<ToolQueueResult>, String) -> Unit
+    ): ToolQueueOutcome {
+        val canParallel = items.size in 2..maxParallel.coerceIn(2, 6) &&
+            priorResults.isEmpty() &&
+            !confirmedFirst &&
+            items.all { isParallelSafeReadItem(it) }
+        if (!canParallel) {
+            return runQueue(
+                ctx, items, token, confirmedFirst, userText, priorResults,
+                isAborted, onProgress, onEach, priorTypedResults, entry,
+                loopBrake, round, onNeedConfirm
+            )
+        }
+        val runs = items.map { it as ToolQueueItem.Run }
+        val total = runs.size
+        runs.forEachIndexed { idx, r ->
+            runCatching { onProgress(r.tool, r.arg, idx + 1, total) }
+                .onFailure { AppLog.swallowed("ToolPipeline.parallelProgress", it) }
+        }
+        val futures = runs.map { run ->
+            val call = ToolCallRequest(
+                run.tool.safe().nameEn, run.typedArgs, run.arg, token
+            )
+            AppExecutors.io.submit(java.util.concurrent.Callable {
+                if (isAborted() || Stop.isStopped(token)) {
+                    ToolOutcome.Cancelled("已停止，「" + run.tool.safe().name + "」未执行")
+                } else {
+                    runSingleTyped(ctx, run.tool, call, token)
+                }
+            })
+        }
+        val results = ArrayList<ToolQueueResult>(total)
+        val typed = ArrayList<ToolOutcome>(total)
+        var aborted = false
+        for (idx in runs.indices) {
+            val run = runs[idx]
+            val outcome = try {
+                futures[idx].get(45_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                futures[idx].cancel(true)
+                ToolOutcome.Failure("工具「" + run.tool.safe().name + "」执行超时")
+            } catch (e: InterruptedException) {
+                futures[idx].cancel(true)
+                Thread.currentThread().interrupt()
+                aborted = true
+                ToolOutcome.Cancelled("已中断，「" + run.tool.safe().name + "」未完成")
+            } catch (e: Exception) {
+                ToolOutcome.Failure("工具「" + run.tool.safe().name + "」执行异常")
+            }
+            val legacy = outcome.toLegacy()
+            if (outcome is ToolOutcome.Cancelled) aborted = true
+            typed += outcome
+            results += Triple(run.tool.safe().name, legacy.ok, legacy.text)
+            runCatching { onEach(run.tool, run.arg, legacy) }
+                .onFailure { AppLog.swallowed("ToolPipeline.parallelEach", it) }
+        }
+        return ToolQueueOutcome(
+            results = results,
+            paused = false,
+            aborted = aborted,
+            typedResults = typed
+        )
+    }
+
     /** 可测转发芯：全部参数原样交给执行层，不增删不重排。 */
     internal fun runQueue(
         items: List<ToolQueueItem>,
