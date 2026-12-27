@@ -1,6 +1,9 @@
 package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.AppLog
+import com.xlm.aperiolite.core.BrowserAutomation
+import com.xlm.aperiolite.core.ConnectorRegistry
+import com.xlm.aperiolite.data.LearningStore
 
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -902,7 +905,7 @@ internal fun isMp4File(file: File): Boolean = runCatching {
 
 private fun selfManageTool() = Ap1Tool(
     "自我管理", "self_manage",
-    "查看 Aperio 自身状态：插件/模型/模式开关/MCP/Skill 数量（只读）。" +
+    "查看 Aperio 自身状态：模型/思考强度/插件/自主学习/朗读/浏览器/连接器/MCP/Skill（只读）。" +
         "例：查看自身状态",
     listOf("自身状态", "自我管理", "你的状态"),
     Risk.SAFE
@@ -912,14 +915,21 @@ private fun selfManageTool() = Ap1Tool(
     val enabled = manifests.count { PluginRegistry.isEnabled(it.id) }
     val profiles = runCatching { store.profiles() }
         .getOrDefault(emptyList())
+    val learning = LearningStore(ctx)
+    val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }
+        .getOrDefault(emptyList())
+    val connectorHealth = ConnectorRegistry.summarizeHealth(connectors)
+    val browser = runCatching { BrowserAutomation.loadTaskState(ctx) }
+        .getOrNull()
     ToolResult(true, buildString {
-        append("Aperio 自身状态：\n")
+        append("Aperio 自身状态：\\n")
         append("- 插件包：").append(manifests.size).append(" 个，启用 ")
-            .append(enabled).append(" 个\n")
+            .append(enabled).append(" 个\\n")
         append("- 当前模型：").append(store.model.ifBlank { "未填" })
-            .append("（共 ").append(profiles.size).append(" 份配置）\n")
+            .append("（共 ").append(profiles.size).append(" 份配置）；思考强度：")
+            .append(store.thinkingLevel).append("\\n")
         append("- 目标：").append(
-            Ap1State.goal(ctx).ifBlank { "未设定" }).append("\n")
+            Ap1State.goal(ctx).ifBlank { "未设定" }).append("\\n")
         append("- 计划模式：").append(
             if (Ap1State.planMode(ctx)) "开" else "关")
             .append("；编程模式：").append(
@@ -927,7 +937,20 @@ private fun selfManageTool() = Ap1Tool(
             .append("；上下文限层：").append(
                 Ap1State.contextLayers(ctx).let {
                     if (it > 0) it.toString() + "轮" else "不限"
-                }).append("\n")
+                }).append("\\n")
+        append("- 自主学习：").append(if (learning.enabled) "记录开" else "记录关")
+            .append(" / ").append(if (learning.applyEnabled) "注入开" else "注入关")
+            .append("；经验 ").append(learning.count()).append(" 条\\n")
+        append("- 朗读：语速 ").append(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f))
+            .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
+            .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
+            .append("\\n")
+        append("- 连接器：").append(connectorHealth.summaryLine).append("\\n")
+        append("- 浏览器任务：").append(browser?.taskStatus?.name ?: "状态不可读")
+        if (browser != null && browser.currentStep.isNotBlank()) {
+            append("；当前步骤：").append(browser.currentStep.take(100))
+        }
+        append("\\n")
         append("- Skill：").append(
             Ap1State.jsonArray(ctx, "ap1_skills").length())
             .append(" 个；知识条目：").append(
@@ -941,13 +964,12 @@ private fun selfManageTool() = Ap1Tool(
                             ctx, "ap2_mcp_stdio_servers", "")
                             .orEmpty()).size
                 }.getOrDefault(0))
-            .append(" 个本地\n")
+            .append(" 个本地\\n")
         append("- 主动消息：").append(
             if (ProactiveMessages.enabled(ctx)) "开" else "关")
-        append("\n开关在脚本与包/设置里改，这里只查看不乱动")
+        append("\\n以上是可读取的本机快照；系统权限仍以 Android 实际授权状态为准")
     })
 }
-
 
 private fun referenceImageTool() = Ap1Tool(
     "参考图生图", "generate_image_ref",
