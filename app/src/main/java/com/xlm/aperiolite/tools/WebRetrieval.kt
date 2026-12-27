@@ -193,7 +193,7 @@ object WebRetrieval {
         }
     }
 
-    private fun runCached(
+    internal fun runCached(
         key: String, intent: String, forceRefresh: Boolean,
         totalTimeoutMs: Long, block: (Long) -> Outcome
     ): Outcome {

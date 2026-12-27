@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class WebRetrievalTest {
     @Test fun longTextWithLoginWordIsNotRestricted() {
@@ -43,4 +46,49 @@ class WebRetrievalTest {
             .contains("3 个不同来源"))
         assertTrue(WebRetrieval.ANSWER_GUIDE.contains("[1]"))
     }
+    @Test fun inFlightRequestIsStartedOnlyOnceAndWaiterTimeoutDoesNotCancelOwner() {
+        val key = "coalesce-test-" + System.nanoTime()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        var ownerResult: WebRetrieval.Outcome? = null
+        var waiterResult: WebRetrieval.Outcome? = null
+
+        val owner = Thread {
+            ownerResult = WebRetrieval.runCached(key, "web", false, 2_000L) {
+                calls.incrementAndGet()
+                started.countDown()
+                release.await(1_500L, TimeUnit.MILLISECONDS)
+                WebRetrieval.Outcome(true, "shared", WebRetrieval.Code.OK, 1)
+            }
+        }
+        owner.start()
+        assertTrue(started.await(1_000L, TimeUnit.MILLISECONDS))
+
+        val waiter = Thread {
+            waiterResult = WebRetrieval.runCached(key, "web", false, 40L) {
+                calls.incrementAndGet()
+                WebRetrieval.Outcome(true, "duplicate", WebRetrieval.Code.OK, 1)
+            }
+        }
+        waiter.start()
+        waiter.join(1_000L)
+        assertFalse(waiter.isAlive)
+        assertEquals(WebRetrieval.Code.TIMEOUT, waiterResult?.code)
+
+        release.countDown()
+        owner.join(1_500L)
+        assertFalse(owner.isAlive)
+        assertTrue(ownerResult?.ok == true)
+        assertEquals(1, calls.get())
+
+        val cached = WebRetrieval.runCached(key, "web", false, 500L) {
+            calls.incrementAndGet()
+            WebRetrieval.Outcome(true, "unexpected", WebRetrieval.Code.OK, 1)
+        }
+        assertTrue(cached.cached)
+        assertEquals("shared", cached.text)
+        assertEquals(1, calls.get())
+    }
+
 }
