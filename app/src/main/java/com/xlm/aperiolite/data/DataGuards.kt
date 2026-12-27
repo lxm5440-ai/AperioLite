@@ -177,23 +177,17 @@ fun historyForModel(
             val sb = StringBuilder("【早期对话压缩摘要（共折叠 ").append(droppedCount).append(" 条）】")
             val firstUser = dropped.firstOrNull { it.role == "user" }
             if (firstUser != null) {
-                sb.append("
-最初目标：").append(capText(firstUser.text.replace('
-', ' '), 180))
+                sb.append("\n最初目标：").append(capText(firstUser.text.replace('\n', ' '), 180))
             }
             val recentDroppedUsers = dropped.filter { it.role == "user" && it !== firstUser }.takeLast(3)
             for (u in recentDroppedUsers) {
-                val line = "
-早先要求：" + capText(u.text.replace('
-', ' '), 140)
+                val line = "\n早先要求：" + capText(u.text.replace('\n', ' '), 140)
                 if (sb.length + line.length > minOf(anchorBudget, remaining)) break
                 sb.append(line)
             }
             val lastDroppedAssist = dropped.lastOrNull { it.role == "assistant" }
             if (lastDroppedAssist != null) {
-                val line = "
-早先结论：" + capText(lastDroppedAssist.text.replace('
-', ' '), 180)
+                val line = "\n早先结论：" + capText(lastDroppedAssist.text.replace('\n', ' '), 180)
                 if (sb.length + line.length <= minOf(anchorBudget, remaining)) {
                     sb.append(line)
                 }
