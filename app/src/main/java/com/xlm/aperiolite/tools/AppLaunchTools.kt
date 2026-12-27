@@ -615,7 +615,10 @@ class AppOperateTool : Tool {
                         "「${conn.label}」没到前台（现在是 $shellPkg），" +
                             "没办，怕滑错应用")
                 foregroundVerified = shellPkg == conn.pkg
-                if (!foregroundVerified) Thread.sleep(900)
+                if (!foregroundVerified) {
+                    return ToolResult(false,
+                        "读不到已接入应用「${conn.label}」的前台状态，无法确认操作目标；为防误操作其他应用，未发送手势。请开启无障碍后重试")
+                }
             }
         }
         if (Stop.stopped) return ToolResult(false, "已停止，没办")
