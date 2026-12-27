@@ -369,17 +369,21 @@ private fun ttsSettingsTool() = Ap1Tool(
             val previousPitch = Store.liteFloat(ctx, "ap1_tts_pitch", 1f)
             val previousVolume = Store.liteFloat(ctx, "ap1_tts_volume", 1f)
             val previousVoice = Store.liteString(ctx, "ap1_tts_voice", null)
+            val previousCustomVoice = Store.liteString(ctx, "custom_voice_current", "")
+                .orEmpty()
             val saved = Store.editSync(ctx) { ed ->
                 ed.remove("ap1_tts_rate")
                     .remove("ap1_tts_pitch")
                     .remove("ap1_tts_volume")
                     .remove("ap1_tts_voice")
+                    .remove("custom_voice_current")
             }
             val verified = saved &&
                 kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - 1.15f) < 0.001f &&
                 kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - 1f) < 0.001f &&
                 kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - 1f) < 0.001f &&
-                Store.liteString(ctx, "ap1_tts_voice", null) == null
+                Store.liteString(ctx, "ap1_tts_voice", null) == null &&
+                Store.liteString(ctx, "custom_voice_current", "").orEmpty().isEmpty()
             if (verified) ToolResult(true,
                 "已恢复默认（语速 1.15，音调 1.0，音量 1.0，系统默认声），回读确认")
             else {
@@ -389,12 +393,15 @@ private fun ttsSettingsTool() = Ap1Tool(
                         .putFloat("ap1_tts_volume", previousVolume)
                     if (previousVoice == null) ed.remove("ap1_tts_voice")
                     else ed.putString("ap1_tts_voice", previousVoice)
+                    if (previousCustomVoice.isEmpty()) ed.remove("custom_voice_current")
+                    else ed.putString("custom_voice_current", previousCustomVoice)
                 }
                 val rollbackVerified = rollbackSaved &&
                     kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f) - previousRate) < 0.001f &&
                     kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_pitch", 1f) - previousPitch) < 0.001f &&
                     kotlin.math.abs(Store.liteFloat(ctx, "ap1_tts_volume", 1f) - previousVolume) < 0.001f &&
-                    Store.liteString(ctx, "ap1_tts_voice", null) == previousVoice
+                    Store.liteString(ctx, "ap1_tts_voice", null) == previousVoice &&
+                    Store.liteString(ctx, "custom_voice_current", "").orEmpty() == previousCustomVoice
                 ToolResult(false, if (rollbackVerified)
                     "恢复默认未通过完整回读，已恢复原语音设置"
                 else "恢复默认未通过回读，且原设置恢复也未能确认；请检查朗读设置")
