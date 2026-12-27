@@ -78,11 +78,34 @@ internal object GitHubTrending {
                      limit: Int = 15): List<Repo> =
         repos.filterNot { it.url in seenUrls }.take(limit)
 
-    fun fetch(ctx: Context, range: String = "daily",
+    data class QueryFilter(val range: String, val language: String)
+
+    /** 换批时只覆盖用户明确改变的维度，未提到的周期/语言沿用上一查询。 */
+    fun resolveFilter(range: String, language: String,
+                      previousRange: String, previousLanguage: String,
+                      excludePreviouslyShown: Boolean): QueryFilter {
+        val effectiveRange = range.ifBlank {
+            if (excludePreviouslyShown) previousRange else "daily"
+        }.lowercase(Locale.ROOT).let {
+            if (it in setOf("daily", "weekly", "monthly")) it else "daily"
+        }
+        val effectiveLanguage = language.ifBlank {
+            if (excludePreviouslyShown) previousLanguage else ""
+        }.trim().lowercase(Locale.ROOT)
+        return QueryFilter(effectiveRange, effectiveLanguage)
+    }
+
+    fun fetch(ctx: Context, range: String = "",
               language: String = "",
               excludePreviouslyShown: Boolean = false): ToolResult = try {
+        val prefs = ctx.getSharedPreferences(
+            "github_trending_history", Context.MODE_PRIVATE)
+        val filter = resolveFilter(range, language,
+            prefs.getString("last_range", "daily") ?: "daily",
+            prefs.getString("last_language", "") ?: "",
+            excludePreviouslyShown)
         SharedHttp.client(connectSec = 10, readSec = 20, writeSec = 10, callSec = 30)
-            .newCall(request(range, language)).execute().use { response ->
+            .newCall(request(filter.range, filter.language)).execute().use { response ->
                 if (!response.isSuccessful) ToolResult(false,
                     "GitHub Trending 请求失败（HTTP ${response.code}），稍后重试。")
                 else {
@@ -91,9 +114,11 @@ internal object GitHubTrending {
                     if (allRepos.isEmpty()) ToolResult(false,
                         "GitHub Trending 页面结构暂时无法识别，未编造榜单。")
                     else {
-                        val prefs = ctx.getSharedPreferences(
-                            "github_trending_history", Context.MODE_PRIVATE)
-                        val key = historyKey(range, language)
+                        val key = historyKey(filter.range, filter.language)
+                        prefs.edit()
+                            .putString("last_range", filter.range)
+                            .putString("last_language", filter.language)
+                            .commit()
                         val seen = runCatching {
                             val array = JSONArray(prefs.getString(key, "[]"))
                             (0 until array.length()).mapNotNull {
@@ -111,7 +136,7 @@ internal object GitHubTrending {
                                 .toList().takeLast(150)
                             prefs.edit().putString(key,
                                 JSONArray(updated).toString()).commit()
-                            ToolResult(true, render(selected, when (range) {
+                            ToolResult(true, render(selected, when (filter.range) {
                                 "weekly" -> "本周"; "monthly" -> "本月"; else -> "今日"
                             }, excludePreviouslyShown))
                         }

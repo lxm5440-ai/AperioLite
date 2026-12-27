@@ -27,6 +27,29 @@ class GitHubTrendingTest {
         assertTrue(GitHubTrending.render(parsed, "今日").contains("owner / project"))
     }
 
+    @Test fun changeBatchInheritsUnspecifiedPeriodAndLanguage() {
+        val inherited = GitHubTrending.resolveFilter(
+            range = "", language = "go",
+            previousRange = "weekly", previousLanguage = "typescript",
+            excludePreviouslyShown = true)
+        assertEquals("weekly", inherited.range)
+        assertEquals("go", inherited.language)
+
+        val bothInherited = GitHubTrending.resolveFilter(
+            range = "", language = "",
+            previousRange = "monthly", previousLanguage = "python",
+            excludePreviouslyShown = true)
+        assertEquals("monthly", bothInherited.range)
+        assertEquals("python", bothInherited.language)
+
+        val freshQuery = GitHubTrending.resolveFilter(
+            range = "", language = "",
+            previousRange = "weekly", previousLanguage = "python",
+            excludePreviouslyShown = false)
+        assertEquals("daily", freshQuery.range)
+        assertEquals("", freshQuery.language)
+    }
+
     @Test fun filtersPreviouslyShownRepositoriesWithoutChangingOrder() {
         val html = """
             <article class="Box-row"><h2><a href="/owner/one">owner / one</a></h2></article>

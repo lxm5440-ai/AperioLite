@@ -89,14 +89,15 @@ internal fun builtinPackWeb(): Pair<PluginManifest, Plugin> =
                     "- [${(it.confidence * 100).toInt()}%] ${it.topic}：${it.content}"
                 })
         }, SimpleTool("GitHub 今日热门", "github_trending",
-            "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、今日新增 Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。",
+            "读取 GitHub 官方 Trending 榜单，直接返回项目名称、用途、Star 和仓库地址。参数可选 daily/weekly/monthly；语言筛选请写 language:python。用户说换一批/没推荐过时必须保留上一查询未改变的周期和语言条件；本地排除此前展示的仓库，不要重复推荐或擅自改变周期。",
             listOf("GitHub热门", "GitHub今日热门", "GitHub Trending", "GitHub趋势项目", "GitHub热门项目"),
             Risk.SAFE) { ctx, arg ->
             val value = arg.trim().lowercase(Locale.ROOT)
             val range = when {
                 "weekly" in value || "本周" in value -> "weekly"
                 "monthly" in value || "本月" in value -> "monthly"
-                else -> "daily"
+                "daily" in value || "今日" in value || "今天" in value -> "daily"
+                else -> ""
             }
             val lang = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
                 RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1).orEmpty()
