@@ -988,6 +988,9 @@ private data class SelfSettingDefinition(
     val risk: Risk,
     val readCurrent: (Context) -> String
 ) {
+    val category: String
+        get() = id.substringBefore('.').ifBlank { "other" }
+
     val controlMode: String
         get() = when (controller) {
             "self_setting" -> "自然语言可修改"
@@ -996,10 +999,17 @@ private data class SelfSettingDefinition(
             else -> if ("仅设置页" in controller) "仅设置页可修改" else "只读"
         }
 
+    val writeGuarantee: String
+        get() = when (controller) {
+            "self_setting", "tts_settings" -> "同步保存、回读验证、失败尝试回滚"
+            "self_appearance" -> "用户选择并确认后保存；取消不写入"
+            else -> "未接入 AP 写入；只读报告"
+        }
+
     fun describe(ctx: Context): String {
         val current = runCatching { readCurrent(ctx) }
             .getOrElse { "读取失败：${it.message ?: "未知错误"}" }
-        return "$id | 来源：$source | 可选值：$allowedValues | 控制方式：$controlMode | 控制器：$controller | 当前值：$current | 风险：$risk"
+        return "$id | 分类：$category | 来源：$source | 可选值：$allowedValues | 控制方式：$controlMode | 写入保障：$writeGuarantee | 控制器：$controller | 当前值：$current | 风险：$risk"
     }
 }
 
