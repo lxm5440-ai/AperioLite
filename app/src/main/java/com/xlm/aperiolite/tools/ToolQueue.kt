@@ -1578,7 +1578,7 @@ internal fun normalizeLoopObservation(text: String): String {
 }
 
 /** 无进展时并入观察的明说：停止重复执行，不自动换工具。 */
-const TOOL_LOOP_NO_PROGRESS_HINT =
+const val TOOL_LOOP_NO_PROGRESS_HINT =
     "\n注意：刚才与上一轮是完全相同的工具调用、结果也" +
         "完全相同，原样重复没有进展。不要再次调用，也不要" +
         "自动换用其他工具或方法；向用户说明当前结果和卡点，" +
