@@ -1020,6 +1020,18 @@ private data class SelfSettingDefinition(
             else -> "未接入 AP 写入；只读报告"
         }
 
+    /** 控制覆盖判断集中在定义上，避免清单统计散落字符串判断。 */
+    val isDirectlyWritable: Boolean
+        get() = risk == Risk.SAFE && controller in setOf("self_setting", "tts_settings")
+
+    val requiresUserAction: Boolean
+        get() = controller == "self_appearance"
+
+    val isUiOnly: Boolean
+        get() = "仅设置页" in controller
+
+    fun read(ctx: Context): Result<String> = runCatching { readCurrent(ctx) }
+
     /** 设置目录自身提供写入入口；只允许显式登记为 self_setting 的低风险项目。 */
     fun apply(ctx: Context, value: String): ToolResult {
         if (controller != "self_setting" || risk != Risk.SAFE)
@@ -1101,16 +1113,19 @@ private fun selfManifestTool() = Ap1Tool(
     val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }.getOrNull()
     val connectorHealth = connectors?.let { ConnectorRegistry.summarizeHealth(it) }
     val browserState = runCatching { BrowserAutomation.loadTaskState(ctx) }.getOrNull()
-    val settings = selfSettingDefinitions.map { it.describe(ctx) }
-    val directlyWritable = selfSettingDefinitions.count {
-        it.controller == "self_setting" || it.controller == "tts_settings"
+    val settingReads = selfSettingDefinitions.map { definition ->
+        definition to definition.read(ctx)
     }
-    val userAssisted = selfSettingDefinitions.count {
-        it.controller == "self_appearance"
+    val settings = settingReads.map { (definition, result) ->
+        val current = result.getOrElse { "读取失败：${it.message ?: "未知错误"}" }
+        "${definition.id} | 分类：${definition.category} | 来源：${definition.source} | 可选值：${definition.allowedValues} | 控制方式：${definition.controlMode} | 写入保障：${definition.writeGuarantee} | 控制器：${definition.controller} | 当前值：$current | 风险：${definition.risk}"
     }
-    val uiOnly = selfSettingDefinitions.count {
-        "仅设置页" in it.controller
-    }
+    val directlyWritable = selfSettingDefinitions.count { it.isDirectlyWritable }
+    val userAssisted = selfSettingDefinitions.count { it.requiresUserAction }
+    val uiOnly = selfSettingDefinitions.count { it.isUiOnly }
+    val unreadableSettings = settingReads.count { it.second.isFailure }
+    val settingsByCategory = selfSettingDefinitions.groupingBy { it.category }.eachCount()
+    val settingsByController = selfSettingDefinitions.groupingBy { it.controlMode }.eachCount()
     val appVersion = runCatching {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         "${info.versionName.orEmpty()} (${info.versionCode})"
@@ -1158,6 +1173,11 @@ private fun selfManifestTool() = Ap1Tool(
             .append("；自然语言/独立工具可写：").append(directlyWritable)
             .append("；需用户参与：").append(userAssisted)
             .append("；仅设置页：").append(uiOnly)
+        append("；读取异常：").append(unreadableSettings).append(" 项")
+        append("\n按类别：").append(settingsByCategory.entries
+            .sortedBy { it.key }.joinToString("、") { "${it.key} ${it.value}" })
+        append("\n按控制方式：").append(settingsByController.entries
+            .sortedBy { it.key }.joinToString("；") { "${it.key} ${it.value}" })
         append("\n注意：计数仅表示已登记控制入口，不代表系统权限可由 AP 授予。")
         append("\n\n[统一设置目录（元数据与实时值）]")
         settings.forEach { append("\n").append(it) }
