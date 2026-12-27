@@ -472,7 +472,6 @@ class BrowserHostService : Service() {
                 put("capturedAtMs", System.currentTimeMillis())
                 put("javascript", settings.javaScriptEnabled)
                 put("domStorage", settings.domStorageEnabled)
-                @Suppress("DEPRECATION")
                 put("database", settings.databaseEnabled)
                 put("fileAccess", settings.allowFileAccess)
                 put("contentAccess", settings.allowContentAccess)
