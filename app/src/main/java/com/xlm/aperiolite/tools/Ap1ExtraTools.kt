@@ -984,8 +984,19 @@ private data class SelfSettingDefinition(
     val risk: Risk,
     val readCurrent: (Context) -> String
 ) {
-    fun describe(ctx: Context): String =
-        "$id | $source | $allowedValues | $controller | 当前值：${readCurrent(ctx)} | 风险：$risk"
+    val controlMode: String
+        get() = when (controller) {
+            "self_setting" -> "自然语言可修改"
+            "tts_settings" -> "独立工具可修改"
+            "self_appearance" -> "需要用户选图并确认"
+            else -> if ("仅设置页" in controller) "仅设置页可修改" else "只读"
+        }
+
+    fun describe(ctx: Context): String {
+        val current = runCatching { readCurrent(ctx) }
+            .getOrElse { "读取失败：${it.message ?: "未知错误"}" }
+        return "$id | 来源：$source | 可选值：$allowedValues | 控制方式：$controlMode | 控制器：$controller | 当前值：$current | 风险：$risk"
+    }
 }
 
 /**
@@ -1039,6 +1050,15 @@ private fun selfManifestTool() = Ap1Tool(
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
     val settings = selfSettingDefinitions.map { it.describe(ctx) }
+    val directlyWritable = selfSettingDefinitions.count {
+        it.controller == "self_setting" || it.controller == "tts_settings"
+    }
+    val userAssisted = selfSettingDefinitions.count {
+        it.controller == "self_appearance"
+    }
+    val uiOnly = selfSettingDefinitions.count {
+        "仅设置页" in it.controller
+    }
     val appVersion = runCatching {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         "${info.versionName.orEmpty()} (${info.versionCode})"
@@ -1081,6 +1101,12 @@ private fun selfManifestTool() = Ap1Tool(
                 append("\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
             }
         }
+        append("\n\n[设置控制覆盖]")
+        append("\n目录项：").append(selfSettingDefinitions.size)
+            .append("；自然语言/独立工具可写：").append(directlyWritable)
+            .append("；需用户参与：").append(userAssisted)
+            .append("；仅设置页：").append(uiOnly)
+        append("\n注意：计数仅表示已登记控制入口，不代表系统权限可由 AP 授予。")
         append("\n\n[统一设置目录（元数据与实时值）]")
         settings.forEach { append("\n").append(it) }
         append("\n\n[Android 权限实测]")
@@ -1112,6 +1138,16 @@ private fun selfManageTool() = Ap1Tool(
     val profiles = runCatching { store.profiles() }
         .getOrDefault(emptyList())
     val learning = LearningStore(ctx)
+    val persistedSchema = runCatching { store.persistedSchemaVersion() }.getOrDefault(-1)
+    val currentSchema = Store.CURRENT_SCHEMA_VERSION
+    val selectedCustomVoiceId = runCatching { store.selectedCustomVoiceId() }.getOrDefault("")
+    val selectedCustomVoice = runCatching { store.selectedCustomVoice() }.getOrNull()
+    val voiceSummary = when {
+        selectedCustomVoice != null -> "自定义「${selectedCustomVoice.name}」"
+        selectedCustomVoiceId.isNotBlank() -> "选择记录失效，当前回退系统声"
+        store.ttsVoiceName.isNotBlank() -> "本机「${store.ttsVoiceName}」"
+        else -> "系统默认声"
+    }
     val connectorSnapshots = runCatching { ConnectorRegistry.snapshots(ctx) }
         .getOrNull()
     val connectorHealth = connectorSnapshots?.let {
@@ -1134,10 +1170,14 @@ private fun selfManageTool() = Ap1Tool(
     ToolResult(true, buildString {
         append("Aperio 自身状态：\n")
         append("- 应用版本：").append(packageVersion)
-            .append("；数据结构：已落盘 ").append(store.persistedSchemaVersion())
-            .append(" / 当前 ").append(Store.CURRENT_SCHEMA_VERSION)
-            .append(if (store.persistedSchemaVersion() < Store.CURRENT_SCHEMA_VERSION) "（迁移待完成/进行中）" else "（已匹配）")
-            .append("\n")
+            .append("；数据结构：已落盘 ").append(persistedSchema)
+            .append(" / 当前 ").append(currentSchema)
+            .append(when {
+                persistedSchema < 0 -> "（读取失败）"
+                persistedSchema < currentSchema -> "（迁移待完成/进行中）"
+                persistedSchema == currentSchema -> "（版本匹配）"
+                else -> "（数据版本高于当前代码，需检查兼容性）"
+            }).append("\n")
         append("- 工具清单：内置 ").append(builtinToolCount)
             .append(" 个；启用插件工具 ").append(pluginToolCount)
             .append(" 个；可路由总数约 ").append(builtinToolCount + pluginToolCount).append(" 个\n")
@@ -1176,6 +1216,7 @@ private fun selfManageTool() = Ap1Tool(
         append("- 朗读：语速 ").append(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f))
             .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
             .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
+            .append("；声音：").append(voiceSummary)
             .append("\n")
         append("- 权限实测：")
         if (permissions == null) {
