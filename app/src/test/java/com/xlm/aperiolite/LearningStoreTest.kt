@@ -72,7 +72,7 @@ class LearningStoreTest {
         val learning = LearningStore(context)
         learning.clear()
         learning.enabled = true
-        assertNotNull(learning.observeCorrection("不对，先检查实际源码再修改"))
+        assertTrue(learning.observeUserText("不对，先检查实际源码再修改").any { it.category == "correction" })
         assertNotNull(learning.recordOutcome("web_search", true, "搜索成功"))
         assertNotNull(learning.recordOutcome("web_search", false, "搜索超时"))
         assertEquals(2, learning.entries().size)
