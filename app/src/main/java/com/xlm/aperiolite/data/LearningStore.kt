@@ -55,16 +55,30 @@ class LearningStore(context: Context) {
 
     fun count(): Int = entries().size
 
-    /** 只观察明确纠错；不把普通事实写进学习库或普通记忆。 */
-    fun observeCorrection(userText: String): LearningEntry? {
-        if (!enabled) return null
-        val correction = SelfLearning.extractCorrection(userText) ?: return null
-        return record(
-            category = "correction",
-            topic = "用户纠错",
-            content = correction,
-            positive = true
+    /** 从用户原话提取明确纠错与长期行为偏好；不收集普通个人档案事实。 */
+    fun observeUserText(userText: String): List<LearningEntry> {
+        if (!enabled || userText.isBlank()) return emptyList()
+        val out = mutableListOf<LearningEntry>()
+        SelfLearning.extractCorrection(userText)?.let { correction ->
+            record("correction", "用户纠错", correction, positive = true)
+                ?.let { out += it }
+        }
+        val preferenceSignals = listOf(
+            "习惯", "偏好", "喜欢", "不喜欢", "以后", "今后", "每次",
+            "总是", "回复", "回答", "尽量", "直接", "先", "不要", "别"
         )
+        val profileSignals = listOf(
+            "我叫", "住在", "家在", "生日", "身高", "体重", "手机号",
+            "手机是", "公司是", "女儿", "儿子", "老婆", "老公"
+        )
+        if (profileSignals.none { it in userText } &&
+            preferenceSignals.any { it in userText }) {
+            AutoMemory.extract(userText).forEach { candidate ->
+                record("preference", topicOf(candidate), candidate, positive = true)
+                    ?.let { out += it }
+            }
+        }
+        return out.distinctBy { it.id }
     }
 
     fun recordManual(content: String, category: String = "strategy"): LearningEntry? {
