@@ -187,6 +187,12 @@
             android:exported="false"
             android:process=":browser_general"
             android:foregroundServiceType="dataSync"/>
+        <!-- Non-exported memory-only bridge; same process as the browser Activity. -->
+        <provider android:name=".core.BrowserSecretProvider"
+            android:authorities="${applicationId}.browsersecrets"
+            android:exported="false"
+            android:process=":browser_general"
+            android:grantUriPermissions="false"/>
         <receiver android:name=".tools.WorkflowReceiver" android:exported="false"/>
         <receiver android:name=".tools.WorkflowBootReceiver" android:exported="true">
             <intent-filter>
