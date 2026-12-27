@@ -71,6 +71,7 @@ object WebRetrieval {
     internal fun domainOf(url: String): String = try {
         URI(url).host?.lowercase()?.removePrefix("www.").orEmpty()
     } catch (e: Exception) {
+        // 非法 URL 的 host 为空是可恢复输入错误，但不能静默吞异常。
         AppLog.swallowed("WebRetrieval.domain", e)
         ""
     }
