@@ -69,7 +69,7 @@ object BrowserAutomation {
         }.onFailure { AppLog.swallowed("BrowserAutomation.lease.open", it) }.getOrNull() ?: return null
         val lock = runCatching { channel.tryLock() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.acquire", it) }.getOrNull()
         if (lock == null) {
-            runCatching { channel.close() }
+            runCatching { channel.close() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.acquire.close", it) }
             return null
         }
         return HostLease(channel, lock)
@@ -81,9 +81,9 @@ object BrowserAutomation {
         val channel = runCatching {
             FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
         }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe", it) }.getOrNull() ?: return false
-        val lock = runCatching { channel.tryLock() }.getOrNull()
+        val lock = runCatching { channel.tryLock() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe.acquire", it) }.getOrNull()
         if (lock == null) {
-            runCatching { channel.close() }
+            runCatching { channel.close() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe.closeBusy", it) }
             return true
         }
         runCatching { lock.release() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe.release", it) }
