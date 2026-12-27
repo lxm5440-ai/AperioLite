@@ -24,6 +24,10 @@ import com.xlm.aperiolite.core.OneShotChat
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.PluginRefreshSignal
+import com.xlm.aperiolite.core.CapabilityHub
+import com.xlm.aperiolite.core.syncFromPluginRegistry
+import com.xlm.aperiolite.core.CapabilityScanner
 import com.xlm.aperiolite.core.PermissionGuard
 import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.SharedHttp
@@ -1006,6 +1010,66 @@ private fun selfManageTool() = Ap1Tool(
 }
 
 
+/** 插件状态与开关：只操作已注册插件，禁止关闭承载本工具的自我管理包。 */
+private fun selfPluginControlTool() = Ap1Tool(
+    "插件管理", "self_plugin_control",
+    "查看插件状态，或在用户明确要求并确认后启用/关闭插件。例：查看插件状态；启用插件 浏览器深度；关闭插件 xxx。不能关闭承载自身管理工具的 ap1_self。",
+    listOf("查看插件状态", "插件状态", "启用插件", "开启插件", "关闭插件", "禁用插件"),
+    Risk.CONFIRM
+) { ctx, text ->
+    val raw = text.trim()
+    val store = Store(ctx)
+    val manifests = PluginRegistry.manifests()
+    val wantsOn = listOf("启用", "开启").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
+    val wantsOff = listOf("关闭", "禁用").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
+    if (!wantsOn && !wantsOff) {
+        if (manifests.isEmpty()) return@Ap1Tool ToolResult(false, "插件注册表当前为空，无法读取插件状态")
+        return@Ap1Tool ToolResult(true, buildString {
+            append("插件状态（").append(manifests.size).append(" 个）：\\n")
+            manifests.sortedBy { it.name }.forEach { item ->
+                append(if (PluginRegistry.isEnabled(item.id)) "已启用" else "已关闭")
+                    .append(" · ").append(item.name).append("（").append(item.id).append("）")
+                    .append(if (item.essential) " · 必要" else "").append("\\n")
+            }
+        })
+    }
+    val targetText = raw.replaceFirst(Regex("^(启用|开启|关闭|禁用)\\\\s*插件?\\\\s*"), "").trim()
+        .trim('：', ':', '。', '！', '!')
+    if (targetText.isBlank()) return@Ap1Tool ToolResult(false, "没有识别到插件名称或编号，未修改")
+    val matches = manifests.filter { item ->
+        item.id.equals(targetText, true) || item.name.equals(targetText, true) ||
+            item.name.contains(targetText, true) || targetText.contains(item.name, true)
+    }
+    if (matches.size != 1) return@Ap1Tool ToolResult(false,
+        if (matches.isEmpty()) "没有找到已注册的插件「" + targetText + "」，未修改"
+        else "插件名称不唯一：" + matches.joinToString("、") { it.name + "（" + it.id + "）" } + "；请用完整名称或编号")
+    val target = matches.single()
+    if (!wantsOn && target.id == "ap1_self")
+        return@Ap1Tool ToolResult(false, "为防止 AP 失去自我管理能力，不能通过自身工具关闭 ap1_self")
+    val enable = wantsOn
+    if (PluginRegistry.isEnabled(target.id) == enable)
+        return@Ap1Tool ToolResult(true, "插件「" + target.name + "」本来就是" + if (enable) "启用" else "关闭" + "状态，无需修改")
+    return@Ap1Tool runCatching {
+        PluginRegistry.setEnabled(target.id, enable)
+        store.setPluginDisabled(target.id, !enable)
+        store.setPluginForceEnabled(target.id, enable)
+        val persisted = if (enable) target.id !in store.pluginDisabled() && target.id in store.pluginForceEnabled()
+            else target.id in store.pluginDisabled()
+        if (!persisted) {
+            PluginRegistry.setEnabled(target.id, !enable)
+            store.setPluginDisabled(target.id, !enable)
+            store.setPluginForceEnabled(target.id, !enable)
+            return@Ap1Tool ToolResult(false, "插件开关保存回读失败，已尝试恢复原状态")
+        }
+        CapabilityHub.syncFromPluginRegistry()
+        CapabilityScanner.invalidate()
+        PluginRefreshSignal.tick++
+        ToolResult(true, "插件「" + target.name + "」已" + if (enable) "启用" else "关闭" + "；本机配置已回读确认，工具清单与能力索引已请求刷新")
+    }.getOrElse { err ->
+        ToolResult(false, "插件开关修改失败：" + (err.message ?: "未知错误").take(120))
+    }
+}
+
 /** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
@@ -1188,7 +1252,7 @@ object Ap1ExtraTools {
         ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
-            listOf(selfManageTool(), selfSettingTool()),
+            listOf(selfManageTool(), selfSettingTool(), selfPluginControlTool()),
             "AP1自我状态读取与低风险设置控制"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
