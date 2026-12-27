@@ -1002,6 +1002,11 @@ private val selfSettingDefinitions = listOf(
     SelfSettingDefinition("speech.rate", "lite.ap1_tts_rate", "0.7–1.8", "tts_settings", Risk.SAFE) { Store.liteFloat(it, "ap1_tts_rate", 1.15f).toString() },
     SelfSettingDefinition("speech.pitch", "lite.ap1_tts_pitch", "0.7–1.4", "tts_settings", Risk.SAFE) { Store.liteFloat(it, "ap1_tts_pitch", 1f).toString() },
     SelfSettingDefinition("speech.volume", "lite.ap1_tts_volume", "0.2–1.0", "tts_settings", Risk.SAFE) { Store.liteFloat(it, "ap1_tts_volume", 1f).toString() },
+    SelfSettingDefinition("speech.voice", "Store.ttsVoiceName / Store.selectedCustomVoice", "系统默认声/本机中文声音/自定义声音", "settings_ui（仅设置页可修改，未接入自然语言写入）", Risk.SAFE) {
+        val store = Store(it)
+        store.selectedCustomVoice()?.let { voice -> "自定义：${voice.name}" }
+            ?: store.ttsVoiceName.ifBlank { "系统默认声" }
+    },
     SelfSettingDefinition("appearance.theme", "Store.theme", "sky/cream/mint/pink", "self_setting", Risk.SAFE) { Store(it).theme },
     SelfSettingDefinition("appearance.bubble_style", "Store.bubbleStyle", "rounded/capsule/glass/outline/minimal", "self_setting", Risk.SAFE) { Store(it).bubbleStyle },
     SelfSettingDefinition("appearance.bubble_opacity", "Store.bubbleOpacity", "0–1", "self_setting", Risk.SAFE) { Store(it).bubbleOpacity.toString() },
