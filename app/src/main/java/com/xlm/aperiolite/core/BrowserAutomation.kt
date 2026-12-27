@@ -254,12 +254,10 @@ object BrowserAutomation {
             .putExtra(EXTRA_CMD_ID, id)
             .putExtra(EXTRA_BACKGROUND, true)
         if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
-        // 默认后台执行，不再强跳全屏打断聊天；仅当用户主动点「打开浏览器」时才拉到前台
-        val launched = if (isManualTakeover(ctx)) {
-            true
-        } else {
-            runCatching { ctx.startActivity(launch) }.isSuccess
-        }
+        // 当前版本尚无独立 WebView 后台宿主。必须启动现有浏览器 Activity
+        // 才有进程消费命令；不能假装后台执行后让命令一直等到超时。
+        // 真正的无打断后台宿主需迁移 WebView 与执行器，不能只跳过启动。
+        val launched = runCatching { ctx.startActivity(launch) }.isSuccess
         if (!launched) {
             File(dir, "cmd_$id.json").delete()
             return Outcome(false, "通用浏览器打不开，未执行")
