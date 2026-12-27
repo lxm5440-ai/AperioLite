@@ -455,7 +455,7 @@ class MainActivity : ComponentActivity() {
         // 核心工具 + 已启用插件工具一起进路由/模型清单，能力扫描报的和真能用的保持一致
         // 流式每片都会重组界面，工具清单只在能力变化/回前台时重建，不逐片重造
         val tools by derivedStateOf {
-            capabilityTick; resumeTick
+            capabilityTick; resumeTick; PluginRefreshSignal.tick
             defaultTools() + PluginRegistry.activeTools()
         }
         var msgs by mutableStateOf(store.loadHistory())
