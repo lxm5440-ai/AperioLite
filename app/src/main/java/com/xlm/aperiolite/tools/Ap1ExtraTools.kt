@@ -1212,6 +1212,10 @@ private fun selfPluginControlTool() = Ap1Tool(
     Risk.CONFIRM
 ) { ctx, text ->
     val raw = text.trim()
+    val wantsEnable = listOf("开启", "打开", "启用").any { it in raw } ||
+        raw.startsWith("开")
+    val wantsDisable = listOf("关闭", "关掉", "停用", "禁用").any { it in raw } ||
+        raw.startsWith("关")
     val store = Store(ctx)
     val manifests = PluginRegistry.manifests()
     val wantsOn = listOf("启用", "开启").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
@@ -1313,7 +1317,7 @@ private fun selfSettingTool() = Ap1Tool(
         "思考强度" in raw -> ToolResult(false,
             "未修改。思考强度只接受：自动、快速、标准、深入")
         ("自主学习记录" in raw || "学习记录" in raw) &&
-            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            wantsEnable -> {
             val previous = learning.enabled
             learning.enabled = true
             if (learning.enabled) ToolResult(true, "自主学习记录已开启，已回读确认")
@@ -1323,7 +1327,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("自主学习记录" in raw || "学习记录" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
+            wantsDisable -> {
             val previous = learning.enabled
             learning.enabled = false
             if (!learning.enabled) ToolResult(true, "自主学习记录已关闭，已回读确认")
@@ -1333,7 +1337,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
-            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            wantsEnable -> {
             val previous = learning.applyEnabled
             learning.applyEnabled = true
             if (learning.applyEnabled) ToolResult(true, "经验注入已开启，已回读确认")
@@ -1343,7 +1347,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
+            wantsDisable -> {
             val previous = learning.applyEnabled
             learning.applyEnabled = false
             if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
@@ -1353,7 +1357,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         "自动记忆" in raw &&
-            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            wantsEnable -> {
             val previous = store.autoMemory
             store.autoMemory = true
             if (store.autoMemory) ToolResult(true, "自动记忆已开启，已回读确认")
@@ -1363,7 +1367,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         "自动记忆" in raw &&
-            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
+            wantsDisable -> {
             val previous = store.autoMemory
             store.autoMemory = false
             if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
@@ -1546,8 +1550,8 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         "气泡描边" in raw -> {
-            val enabled = listOf("开启", "打开", "启用", "开").any { it in raw }
-            val disabled = listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw }
+            val enabled = wantsEnable
+            val disabled = wantsDisable
             if (!enabled && !disabled) ToolResult(false, "请明确说开启或关闭气泡描边")
             else {
                 val previous = store.bubbleBorderEnabled
@@ -1561,7 +1565,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
-            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            wantsEnable -> {
             val previous = store.autoRead
             store.autoRead = true
             if (store.autoRead) ToolResult(true, "自动朗读已开启，已回读确认")
@@ -1571,7 +1575,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
+            wantsDisable -> {
             val previous = store.autoRead
             store.autoRead = false
             if (!store.autoRead) ToolResult(true, "自动朗读已关闭，已回读确认")
