@@ -508,7 +508,10 @@ object DeferredMemoryExtractor {
             (0 until a.length()).mapNotNull {
                 (a.opt(it) as? String)?.takeIf { t -> t.isNotBlank() }
             }
-        } catch (_: Exception) { emptyList() }
+        } catch (e: Exception) {
+            com.xlm.aperiolite.core.AppLog.swallowed("MemoryQueue", e)
+            emptyList()
+        }
 
     private fun saveQueue(ctx: android.content.Context,
                           queue: List<String>): Boolean =
