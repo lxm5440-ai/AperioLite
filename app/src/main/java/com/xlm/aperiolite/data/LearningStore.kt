@@ -92,8 +92,9 @@ class LearningStore(context: Context) {
         val safeTool = tool.trim().take(40)
         val clean = AutoMemory.cleanText(detail)?.take(160) ?: return null
         if (safeTool.isBlank()) return null
+        // 同一工具的成功/失败合并统计，避免拆成两条互不关联的记录。
         return record(
-            category = if (ok) "success" else "failure",
+            category = "tool_outcome",
             topic = safeTool,
             content = clean,
             positive = ok
