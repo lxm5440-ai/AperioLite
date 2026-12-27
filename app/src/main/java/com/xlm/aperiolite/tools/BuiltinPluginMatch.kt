@@ -359,17 +359,23 @@ internal class SimpleTool(
 
 internal fun openUrl(ctx: Context, url: String, ok: String,
                     fail: String = "打不开，没办成"): ToolResult = try {
-    // 协议白名单：intent:/file:/content:/javascript: 等不许
-    // 借 ACTION_VIEW 唤起任意组件或读本机文件
     val uri = Uri.parse(url)
-    val scheme = uri.scheme?.lowercase()
-    if (scheme !in setOf("http", "https", "tel", "smsto", "sms",
-            "mailto", "geo"))
-        ToolResult(false, fail)
-    else {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        ToolResult(true, ok)
+    when (uri.scheme?.lowercase()) {
+        // 网页链接必须交给 AP 自己的后台 WebView，绝不 ACTION_VIEW
+        // 否则 Android 会把链接分发给手机默认浏览器。
+        "http", "https" -> {
+            val out = com.xlm.aperiolite.core.BrowserAutomation.execute(
+                ctx, "open", url = url, timeoutMs = 30_000L)
+            if (out.ok) ToolResult(true, ok)
+            else ToolResult(false, out.text.ifBlank { fail })
+        }
+        // 仅电话/短信/邮件/地图保留系统应用跳转
+        "tel", "smsto", "sms", "mailto", "geo" -> {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ToolResult(true, ok)
+        }
+        else -> ToolResult(false, fail)
     }
 } catch (_: Exception) { ToolResult(false, fail) }
 
