@@ -571,22 +571,9 @@ class GeneralBrowserActivity : ComponentActivity(), BrowserHostService.HostUiLis
  * 等直接拒。返回 null = 不打开。
  */
 internal fun safeExternalIntent(ctx: Context, url: String): Intent? {
-    if (url.startsWith("intent://")) {
-        val intent = runCatching {
-            Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-        }.getOrNull() ?: return null
-        if (intent.component != null) return null
-        if (intent.`package` == ctx.packageName) return null
-        intent.selector = null
-        intent.removeFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-        )
-        intent.addCategory(Intent.CATEGORY_BROWSABLE)
-        return intent
-    }
+    // intent:// 常带 browser_fallback_url / package，ACTION_VIEW 会越过
+    // AP 内置 WebView 唤起手机浏览器或其他应用；内置浏览器一律拒绝。
+    if (url.startsWith("intent://", ignoreCase = true)) return null
     val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
     if (uri.scheme?.lowercase() !in setOf("tel", "sms", "smsto", "mailto", "geo", "market"))
         return null
