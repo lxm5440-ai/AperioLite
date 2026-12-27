@@ -211,7 +211,8 @@ object ToolAntiLoop {
         return "\n【失败恢复】这件没办成（" + err.code +
             (if (err.verifyBeforeRetry) "，重试前先核对" else "") +
             "）：" + err.modelHint +
-            "；向用户明说没办成和卡在哪，禁止声称已完成。"
+            "；本次失败后不要自动换用其他工具/方法，也不要重复调用；" +
+            "向用户如实说明失败原因并等待下一步指示，禁止声称已完成。"
     }
 }
 
@@ -657,8 +658,8 @@ fun runToolQueueSequential(
                             "「" + tool.name + "」刚才已原样" +
                                 "调用过且结果相同、没有进展，" +
                                 "已停下不再重复执行，未执行。" +
-                                "换个方法、改参数，或补充一句" +
-                                "我再接着办"),
+                                "不会自动换用其他工具或方法；请先" +
+                                "查看失败原因，再决定下一步"),
                             itemSignature = itemSignature)
                         doneCount++
                     }
@@ -688,12 +689,12 @@ fun runToolQueueSequential(
                             safeItem.arg)) &&
                         !firstConfirmed -> {
                         // 同工具同类调用连续失败2次熔断：
-                        // 不再真执行、不弹确认，明说换方法
+                        // 不再真执行、不弹确认、不自动换方法
                         record(tool.name, ToolOutcome.Refused(
                             "「" + tool.name +
                                 "」连续失败2次，已停下不再" +
-                                "重复调用，未执行。换个方法" +
-                                "或补充一句再办"))
+                                "重复调用，未执行。不会自动" +
+                                "换用其他工具或方法；请先检查原因"))
                         doneCount++
                     }
                     (gate == GateDecision.NEED_CONFIRM ||
@@ -1576,12 +1577,12 @@ internal fun normalizeLoopObservation(text: String): String {
         "#").trimEnd()
 }
 
-/** 无进展时并入观察的明说（仍带工具回模型，不终局）。 */
-const val TOOL_LOOP_NO_PROGRESS_HINT =
+/** 无进展时并入观察的明说：停止重复执行，不自动换工具。 */
+const TOOL_LOOP_NO_PROGRESS_HINT =
     "\n注意：刚才与上一轮是完全相同的工具调用、结果也" +
-        "完全相同，原样重复没有进展。不要再原样调用同一" +
-        "批工具：换方法、改参数，或直接向用户说明卡在" +
-        "哪、还差什么。"
+        "完全相同，原样重复没有进展。不要再次调用，也不要" +
+        "自动换用其他工具或方法；向用户说明当前结果和卡点，" +
+        "等待用户下一步指示。"
 
 /** 全部回退（没进队列）时的回模型计划：观察+原则。
  *  本轮没真执行不入账，但前面几轮本入口账本历史/
