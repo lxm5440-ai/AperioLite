@@ -263,12 +263,13 @@ fun gateDecision(tool: Tool, arg: String): GateDecision =
     gateDecisionWithReason(tool, arg).first
 
 /**
- * 执行闸门统一走 ModelFirstGate 三例外（用户定死）：
+ * 执行闸门统一走 PermissionBoundary，底层仍由
+ * ModelFirstGate 执行用户定死的三例外：
  * 毁系统拒绝 > 付款最后一下确认 > 外部内容触发的
  * 发送/删除确认，其余一律直达不设门槛。事实由这里按
  * 真判定组装（Risk.BLOCK / paymentConfirmNeeded /
- * ExternalTaint），裁决只在 ModelFirstGate 一处，
- * 不再各路径各写一套 if。返回 (判定, 确认原因)，
+ * ExternalTaint），统一裁决不再由各入口重复实现。
+ * 返回 (判定, 确认原因)，
  * 原因 "payment"/"injection" 给界面文案分开说。
  * [userText]/[tainted] 只队列路径传（模型调用才有注入
  * 判定）；直达是用户原话本人指令，不传=不进注入确认。
