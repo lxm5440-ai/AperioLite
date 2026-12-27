@@ -1196,8 +1196,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                             terminal = listOf(fallback,
                                 "连续相同工具调用得到相同" +
                                     "结果，没有进展，已停" +
-                                    "下。补充一句我换方法" +
-                                    "接着办。")
+                                    "下，不会自动换工具。" +
+                                    "如需继续，请补充信息或明确要求重试。")
                                 .filter { it.isNotBlank() }
                                 .joinToString("\n\n"),
                             speakProfileId = speakProfileId)
@@ -1317,8 +1317,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                                 terminal = listOf(fallback,
                                     "连续相同工具调用得到" +
                                         "相同结果，没有进" +
-                                        "展，已停下。补充一" +
-                                        "句我换方法接着办。")
+                                        "展，已停下，不会自动换工具。" +
+                                        "如需继续，请补充信息或明确要求重试。")
                                     .filter { it.isNotBlank() }
                                     .joinToString("\n\n"),
                                 speakProfileId =
