@@ -35,6 +35,8 @@ import com.xlm.aperiolite.core.Stop
 import com.xlm.aperiolite.core.onceFinisher
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.theme
+import com.xlm.aperiolite.data.bubbleStyle
 import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
