@@ -1413,7 +1413,7 @@ private fun selfSettingTool() = Ap1Tool(
                 store.thinkingLevel, thinking,
                 store::setThinkingLevelSync
             ).let { result ->
-                if (result.success) ToolResult(true, result.message + "；下一次请求生效")
+                if (result.ok) ToolResult(true, result.text + "；下一次请求生效")
                 else result
             }
         }
