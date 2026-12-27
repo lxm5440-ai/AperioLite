@@ -1408,41 +1408,41 @@ private fun selfSettingTool() = Ap1Tool(
         ("自主学习记录" in raw || "学习记录" in raw) &&
             wantsEnable -> {
             val previous = learning.enabled
-            learning.enabled = true
-            if (learning.enabled) ToolResult(true, "自主学习记录已开启，已回读确认")
+            if (learning.setEnabledSync(true)) ToolResult(true, "自主学习记录已开启，已同步落盘并回读确认")
             else {
-                learning.enabled = previous
-                ToolResult(false, "自主学习记录开启失败，已尝试恢复原值")
+                val restored = learning.setEnabledSync(previous)
+                ToolResult(false, if (restored) "自主学习记录开启失败，原值已恢复并确认"
+                    else "自主学习记录开启及回滚均未能确认，请检查学习设置")
             }
         }
         ("自主学习记录" in raw || "学习记录" in raw) &&
             wantsDisable -> {
             val previous = learning.enabled
-            learning.enabled = false
-            if (!learning.enabled) ToolResult(true, "自主学习记录已关闭，已回读确认")
+            if (learning.setEnabledSync(false)) ToolResult(true, "自主学习记录已关闭，已同步落盘并回读确认")
             else {
-                learning.enabled = previous
-                ToolResult(false, "自主学习记录关闭失败，已尝试恢复原值")
+                val restored = learning.setEnabledSync(previous)
+                ToolResult(false, if (restored) "自主学习记录关闭失败，原值已恢复并确认"
+                    else "自主学习记录关闭及回滚均未能确认，请检查学习设置")
             }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
             wantsEnable -> {
             val previous = learning.applyEnabled
-            learning.applyEnabled = true
-            if (learning.applyEnabled) ToolResult(true, "经验注入已开启，已回读确认")
+            if (learning.setApplyEnabledSync(true)) ToolResult(true, "经验注入已开启，已同步落盘并回读确认")
             else {
-                learning.applyEnabled = previous
-                ToolResult(false, "经验注入开启失败，已尝试恢复原值")
+                val restored = learning.setApplyEnabledSync(previous)
+                ToolResult(false, if (restored) "经验注入开启失败，原值已恢复并确认"
+                    else "经验注入开启及回滚均未能确认，请检查学习设置")
             }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
             wantsDisable -> {
             val previous = learning.applyEnabled
-            learning.applyEnabled = false
-            if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
+            if (learning.setApplyEnabledSync(false)) ToolResult(true, "经验注入已关闭，已同步落盘并回读确认")
             else {
-                learning.applyEnabled = previous
-                ToolResult(false, "经验注入关闭失败，已尝试恢复原值")
+                val restored = learning.setApplyEnabledSync(previous)
+                ToolResult(false, if (restored) "经验注入关闭失败，原值已恢复并确认"
+                    else "经验注入关闭及回滚均未能确认，请检查学习设置")
             }
         }
         "自动记忆" in raw &&
