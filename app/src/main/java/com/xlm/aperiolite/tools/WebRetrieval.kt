@@ -241,8 +241,6 @@ object WebRetrieval {
         } catch (e: Exception) {
             AppLog.swallowed("WebRetrieval", e)
             Outcome(false, "联网失败，检查网络", Code.NETWORK, 0)
-        } finally {
-            if (owner) inflight.remove(key, future)
         }
         // 等待者超时只结束自己的等待，不把仍在运行的共享任务
         // 写入负缓存；否则后续请求会被错误的短时熔断挡住。
@@ -258,6 +256,9 @@ object WebRetrieval {
                 System.currentTimeMillis() + NEGATIVE_TTL_MS)
             trimBounded(negative, MAX_NEGATIVE)
         }
+        // 先发布成功/负缓存，再移除 in-flight；避免新调用恰好落在
+        // 两者之间，缓存未见、共享任务已消失，从而又启动一次抓取。
+        if (owner) inflight.remove(key, future)
         return outcome
     }
 
