@@ -5,7 +5,7 @@ import android.graphics.Color
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.SelfieSegmenterOptions
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
