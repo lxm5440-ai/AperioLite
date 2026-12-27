@@ -60,9 +60,13 @@ class LearningStoreTest {
         learning.clear()
         learning.enabled = true
         assertNotNull(learning.observeCorrection("不对，先检查实际源码再修改"))
-        val outcome = learning.recordOutcome("web_search", false, "空正文时不要原样重复请求")
-        assertNotNull(outcome)
+        assertNotNull(learning.recordOutcome("web_search", true, "工具执行结果"))
+        assertNotNull(learning.recordOutcome("web_search", false, "工具执行结果"))
         assertEquals(2, learning.entries().size)
-        assertTrue(learning.recall("空正文重复请求").isNotEmpty())
+        val stats = learning.entries().first { it.category == "tool_outcome" }
+        assertEquals(2, stats.observations)
+        assertEquals(1, stats.successes)
+        assertEquals(1, stats.failures)
+        assertTrue(learning.recall("web_search").isNotEmpty())
     }
 }
