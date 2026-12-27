@@ -30,11 +30,18 @@ class BrowserSecretProvider : ContentProvider() {
             METHOD_PUT -> {
                 val value = extras?.getString(KEY_VALUE) ?: return Bundle()
                 if (value.length > MAX_VALUE_LENGTH) return Bundle()
-                secrets[id] = value
+                val now = System.currentTimeMillis()
+                secrets.entries.removeIf { now - it.value.createdAt > SECRET_TTL_MS }
+                if (secrets.size >= MAX_PENDING_SECRETS && !secrets.containsKey(id))
+                    return Bundle()
+                secrets[id] = Secret(value, now)
                 Bundle().apply { putBoolean(KEY_OK, true) }
             }
             METHOD_TAKE -> {
-                val value = secrets.remove(id)
+                val entry = secrets.remove(id)
+                val value = entry?.takeIf {
+                    System.currentTimeMillis() - it.createdAt <= SECRET_TTL_MS
+                }?.value
                 Bundle().apply {
                     if (value != null) putString(KEY_VALUE, value)
                 }
@@ -55,7 +62,10 @@ class BrowserSecretProvider : ContentProvider() {
         private const val KEY_VALUE = "secret_value"
         private const val KEY_OK = "ok"
         private const val MAX_VALUE_LENGTH = 4000
-        private val secrets = ConcurrentHashMap<String, String>()
+        private const val MAX_PENDING_SECRETS = 32
+        private const val SECRET_TTL_MS = 60_000L
+        private data class Secret(val value: String, val createdAt: Long)
+        private val secrets = ConcurrentHashMap<String, Secret>()
 
         fun put(context: android.content.Context, id: String, value: String): Boolean =
             runCatching {
