@@ -216,6 +216,10 @@ object Ap1State {
                     ?.let { parts += it }
             }
         }
+        // AP 独立学习库：与 AutoMemory 完全分离，按当前话题相关性召回。
+        if (com.xlm.aperiolite.data.LearningStore(ctx).applyEnabled)
+            com.xlm.aperiolite.data.LearningStore(ctx).hintForModel(query)
+                .takeIf { it.isNotBlank() }?.let { parts += it }
         // Freefall：操作模式规矩+每应用说明（只注入命中的）
         parts += FreefallState.hintForModel(ctx, query)
         if (codingMode(ctx)) parts += codingHint(ctx)
