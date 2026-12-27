@@ -527,6 +527,220 @@ object ToolOrchestrator {
         return null
     }
 
+    /** 判断步骤是否可安全参与同批只读并行（严格排除写操作、需确认及高风险工具）。 */
+    fun isParallelSafeReadStep(step: PlanStep): Boolean =
+        step.risk == Risk.SAFE && !step.requiresConfirmation
+
+    /**
+     * 按依赖图与风险等级把计划拆成可执行的有序批次：
+     * - 同一批内无相互依赖且均为只读安全的步骤可并行执行；
+     * - 写入、外部修改、需要确认或有未完成依赖的步骤单独成批严格串行。
+     */
+    fun groupParallelBatches(steps: List<PlanStep>, maxBatchSize: Int = 4): List<List<PlanStep>> {
+        if (steps.isEmpty()) return emptyList()
+        val cap = maxBatchSize.coerceIn(1, 8)
+        val batches = ArrayList<List<PlanStep>>()
+        val remaining = steps.toMutableList()
+        val placedIds = HashSet<String>()
+
+        while (remaining.isNotEmpty()) {
+            val ready = remaining.filter { step ->
+                step.dependsOn.all { it in placedIds }
+            }
+            if (ready.isEmpty()) {
+                // 异常/循环依赖兜底：按原序逐个串行，交给 executePlan 的校验拦截
+                val first = remaining.removeAt(0)
+                batches += listOf(first)
+                placedIds += first.id
+                continue
+            }
+            val first = ready.first()
+            if (!isParallelSafeReadStep(first)) {
+                remaining.remove(first)
+                batches += listOf(first)
+                placedIds += first.id
+            } else {
+                val parallel = ready.filter { isParallelSafeReadStep(it) }.take(cap)
+                remaining.removeAll(parallel)
+                batches += parallel
+                parallel.forEach { placedIds += it.id }
+            }
+        }
+        return batches
+    }
+
+    /**
+     * 支持只读无依赖步骤安全并行的计划执行器：
+     * 写操作、外部修改与确认步骤仍严格串行；同批并行完成后按原顺序写入 outcomes。
+     */
+    fun executePlanParallel(
+        plan: ExecutionPlan,
+        maxBatchSize: Int = 4,
+        permissionApprover: (PlanStep) -> Boolean = {
+            !it.requiresConfirmation && it.risk != Risk.CONFIRM
+        },
+        isCancelled: () -> Boolean = { Stop.shouldAbort() },
+        executor: (toolName: String, input: String) -> ToolResult
+    ): PlanReport {
+        val startAll = System.currentTimeMillis()
+        val invalidPlanReason = validatePlan(plan)
+        if (invalidPlanReason != null) {
+            return executePlan(plan, permissionApprover, isCancelled, executor)
+        }
+        val batches = groupParallelBatches(plan.steps, maxBatchSize)
+        if (batches.all { it.size <= 1 }) {
+            return executePlan(plan, permissionApprover, isCancelled, executor)
+        }
+        val guard = LoopGuard()
+        val completed = LinkedHashMap<String, StepOutcome>()
+        val outcomes = ArrayList<StepOutcome>()
+        var aborted = false
+
+        for (batch in batches) {
+            if (isCancelled() || Thread.currentThread().isInterrupted) {
+                aborted = true
+                for (step in batch) {
+                    outcomes += StepOutcome(
+                        stepId = step.id,
+                        executedTool = step.toolName,
+                        ok = false,
+                        verifyStatus = VerifyStatus.FAILURE,
+                        output = "任务已取消",
+                        attempts = 0,
+                        latencyMs = 0L,
+                        blockedReason = "cancelled"
+                    )
+                }
+                break
+            }
+            if (batch.size == 1) {
+                val singleReport = executePlan(
+                    plan.copy(steps = batch.map { it.copy(dependsOn = emptyList()) }),
+                    permissionApprover,
+                    isCancelled,
+                    executor
+                )
+                // 先检查原依赖是否满足
+                val step = batch[0]
+                val unmet = step.dependsOn.filter {
+                    completed[it]?.verifyStatus != VerifyStatus.VERIFIED_SUCCESS
+                }
+                val outcome = if (unmet.isNotEmpty()) {
+                    StepOutcome(
+                        stepId = step.id, executedTool = step.toolName,
+                        ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                        output = "前置步骤未验证成功，已跳过本步骤：" + unmet.joinToString("、"),
+                        attempts = 0, latencyMs = 0L,
+                        blockedReason = "dependency_failed"
+                    )
+                } else {
+                    singleReport.outcomes.first()
+                }
+                outcomes += outcome
+                completed[step.id] = outcome
+                if (singleReport.aborted && unmet.isEmpty()) {
+                    aborted = true
+                    break
+                }
+                continue
+            }
+
+            // 多步骤只读安全并行批次
+            val futures = batch.map { step ->
+                val unmet = step.dependsOn.filter {
+                    completed[it]?.verifyStatus != VerifyStatus.VERIFIED_SUCCESS
+                }
+                val (allowed, guardMsg) = if (unmet.isEmpty()) {
+                    guard.allow(step.toolName, step.input)
+                } else true to ""
+                val future = AppExecutors.io.submit(Callable {
+                    if (unmet.isNotEmpty()) {
+                        return@Callable StepOutcome(
+                            stepId = step.id, executedTool = step.toolName,
+                            ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                            output = "前置步骤未验证成功，已跳过本步骤：" + unmet.joinToString("、"),
+                            attempts = 0, latencyMs = 0L,
+                            blockedReason = "dependency_failed"
+                        )
+                    }
+                    if (!allowed) {
+                        return@Callable StepOutcome(
+                            stepId = step.id, executedTool = step.toolName,
+                            ok = false, verifyStatus = VerifyStatus.FAILURE,
+                            output = guardMsg, attempts = 0, latencyMs = 0L,
+                            blockedReason = "loop_guard"
+                        )
+                    }
+                    val t0 = System.currentTimeMillis()
+                    val res = runWithTimeout(step.timeoutMs) { executor(step.toolName, step.input) }
+                    val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+                    val status = verifyResult(res)
+                    SelfEvolutionEngine.observe(
+                        toolName = step.toolName,
+                        domain = step.domain,
+                        ok = res.ok,
+                        verified = status == VerifyStatus.VERIFIED_SUCCESS,
+                        latencyMs = elapsed
+                    )
+                    StepOutcome(
+                        stepId = step.id,
+                        executedTool = step.toolName,
+                        ok = res.ok,
+                        verifyStatus = status,
+                        output = res.text,
+                        attempts = 1,
+                        latencyMs = elapsed
+                    )
+                })
+                step to future
+            }
+
+            for ((step, future) in futures) {
+                val outcome = try {
+                    future.get((step.timeoutMs + 2_000L).coerceAtMost(125_000L), TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    future.cancel(true)
+                    StepOutcome(
+                        stepId = step.id, executedTool = step.toolName,
+                        ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                        output = "并行工具执行超时，执行状态需核实",
+                        attempts = 1, latencyMs = step.timeoutMs
+                    )
+                } catch (e: InterruptedException) {
+                    future.cancel(true)
+                    Thread.currentThread().interrupt()
+                    aborted = true
+                    StepOutcome(
+                        stepId = step.id, executedTool = step.toolName,
+                        ok = false, verifyStatus = VerifyStatus.FAILURE,
+                        output = "任务已取消", attempts = 1, latencyMs = 0L,
+                        blockedReason = "cancelled"
+                    )
+                } catch (e: Exception) {
+                    StepOutcome(
+                        stepId = step.id, executedTool = step.toolName,
+                        ok = false, verifyStatus = VerifyStatus.FAILURE,
+                        output = "并行工具执行异常：${ErrorText.of(e, "未知错误")}",
+                        attempts = 1, latencyMs = 0L
+                    )
+                }
+                outcomes += outcome
+                completed[step.id] = outcome
+            }
+            if (aborted) break
+        }
+
+        val totalMs = (System.currentTimeMillis() - startAll).coerceAtLeast(0L)
+        return PlanReport(
+            plan = plan,
+            outcomes = outcomes,
+            allVerified = outcomes.isNotEmpty() &&
+                outcomes.all { it.verifyStatus == VerifyStatus.VERIFIED_SUCCESS },
+            aborted = aborted,
+            totalLatencyMs = totalMs
+        )
+    }
+
     private fun runWithTimeout(timeoutMs: Long, block: () -> ToolResult): ToolResult {
         val safeTimeout = timeoutMs.coerceIn(500L, 120_000L)
         val pool = AppExecutors.newSerial("tool-orch")

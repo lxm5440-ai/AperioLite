@@ -91,10 +91,10 @@ object SharedHttp {
     val base: OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(tagOrigin)
         .addNetworkInterceptor(guardRedirect)
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 8
+            maxRequests = 40
+            maxRequestsPerHost = 10
         })
         // 长流式回复时定期探活，死连接早发现早断，不傻等 readTimeout
         .pingInterval(30, TimeUnit.SECONDS)
@@ -130,6 +130,8 @@ object SharedHttp {
     object Timeouts {
         /** 普通模型聊天/流式：慢模型首字慢也不断。 */
         val CHAT = longArrayOf(15, 120, 30, 0)
+        /** 快失败聊天/首字探测：缩短连接与读超时，便于配合 ModelRouter 冷却切换。 */
+        val CHAT_FAST_FAIL = longArrayOf(8, 30, 20, 45)
         /** 选工具小模型短请求：挂聊天路径，最多等 12 秒。 */
         val ROUTER = longArrayOf(8, 12, 10, 12)
         /** 能力检测小请求。 */
@@ -199,4 +201,10 @@ object SharedHttp {
     /** 限长读并截断（脚本/搜索这类只要前一段的场景）。 */
     fun limitedTruncate(resp: Response, maxBytes: Long): String =
         resp.peekBody(maxBytes).string()
+
+    /** 当前共享连接池状态：(总连接数, 空闲可复用连接数)。 */
+    fun connectionStats(): Pair<Int, Int> {
+        val pool = base.connectionPool
+        return pool.connectionCount() to pool.idleConnectionCount()
+    }
 }

@@ -15,6 +15,10 @@ import java.io.IOException
 object Prewarm {
     /** 同一来源的最短间隔；服务端常在一分钟左右回收空闲连接。 */
     private const val MIN_GAP_MS = 45_000L
+    /** 预热记录上限，防止长运行进程无限积累来源键。 */
+    private const val MAX_TRACKED_ORIGINS = 24
+    /** 单次批量预热上限，避免回前台瞬间发过多探测。 */
+    private const val MAX_BATCH_WARM = 3
     private val last = HashMap<String, Long>()
 
     /** 只保留 scheme://host:port/，路径和查询参数（可能含密钥）一律丢掉。 */
@@ -28,10 +32,28 @@ object Prewarm {
 
     @Synchronized
     private fun due(origin: String, now: Long): Boolean {
+        if (last.size > MAX_TRACKED_ORIGINS) {
+            val it = last.entries.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().value >= MIN_GAP_MS) it.remove()
+            }
+        }
         val prev = last[origin]
         if (prev != null && now - prev < MIN_GAP_MS) return false
         last[origin] = now
         return true
+    }
+
+    /** 批量去重预热多个模型接口（如主模型 + 备用候选），自动限流。 */
+    fun warmAll(baseUrls: Collection<String>) {
+        val seen = LinkedHashSet<String>()
+        for (url in baseUrls) {
+            val origin = originOf(url) ?: continue
+            if (seen.add(origin)) {
+                warm(origin)
+                if (seen.size >= MAX_BATCH_WARM) break
+            }
+        }
     }
 
     fun warm(baseUrl: String) {
@@ -39,7 +61,13 @@ object Prewarm {
         if (!due(origin, System.currentTimeMillis())) return
         val client = SharedHttp.client(
             connectSec = 8, readSec = 8, writeSec = 8, callSec = 10)
-        client.newCall(Request.Builder().url(origin).head().build())
+        client.newCall(
+            Request.Builder()
+                .url(origin)
+                .header("Connection", "keep-alive")
+                .head()
+                .build()
+        )
             .enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     AppLog.log("Prewarm", "预热失败：" + e.javaClass.simpleName)

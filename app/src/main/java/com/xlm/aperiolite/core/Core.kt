@@ -29,6 +29,14 @@ object CapabilityScanner {
 
     fun invalidate() { cachedAt = 0L; cachedKey = 0 }
 
+    /** 仅当缓存超过 [maxAgeMs] 时失效：短时间切回前台复用高频扫描结果，权限变更仍走 [invalidate]。 */
+    fun invalidateIfOlderThan(maxAgeMs: Long = 60_000L) {
+        val now = System.currentTimeMillis()
+        if (cachedAt == 0L || now - cachedAt >= maxAgeMs.coerceAtLeast(0L)) {
+            invalidate()
+        }
+    }
+
     @Synchronized
     fun scan(
         ctx: Context,

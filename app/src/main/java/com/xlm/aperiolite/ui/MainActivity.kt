@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         DisplayRefresh.applyTo(this) // 回前台重申高刷，防系统切回60
-        CapabilityScanner.invalidate()
+        CapabilityScanner.invalidateIfOlderThan(60_000L)
         resumeTick++
         warmModel()
         // 权限守护：回前台真检测，root/悬浮窗/小窗掉了自动补，
@@ -304,11 +304,19 @@ class MainActivity : ComponentActivity() {
         FloatingDotService.setAppForeground(this, true)
     }
 
-    /** 回前台/开始输入时预热当前模型接口的连接。 */
+    /** 回前台/开始输入时预热当前主模型与候选备用模型接口的连接。 */
     private fun warmModel() {
         AppExecutors.launch("model-prewarm") {
             try {
-                Prewarm.warm(Store(this).currentProfile().baseUrl)
+                val st = Store(this)
+                val cur = st.currentProfile()
+                val urls = ArrayList<String>(3)
+                urls += cur.baseUrl
+                st.profiles()
+                    .filter { it.baseUrl.isNotBlank() && it.baseUrl != cur.baseUrl }
+                    .take(2)
+                    .forEach { urls += it.baseUrl }
+                Prewarm.warmAll(urls)
             } catch (e: Exception) {
                 AppLog.swallowed("MainActivity", e)
             }
@@ -12929,6 +12937,9 @@ class MainActivity : ComponentActivity() {
         call.enqueue(object : Callback {
             override fun onFailure(c: Call, e: IOException) {
                 if (gen != streamGen || Stop.stopped || c.isCanceled()) return
+                com.xlm.aperiolite.core.ModelRouter.recordFailure(
+                    effBase, effectiveModel, e.javaClass.simpleName
+                )
                 // 连接失败/超时：还没输出过任何内容，退避 2 秒重试一次
                 if (!transientRetryDone) {
                     scheduleTransientRetry(2_000L)
@@ -12974,6 +12985,13 @@ class MainActivity : ComponentActivity() {
                 if (!r.isSuccessful) {
                     val detail = try { SharedHttp.limitedTruncate(r, 8192).take(500) } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr); null }
                     if (gen != streamGen) return
+                    if (com.xlm.aperiolite.core.ModelRouter.isRetryableStatus(r.code)) {
+                        val hintMs = r.header("Retry-After")?.trim()?.toLongOrNull()
+                            ?.let { it * 1000L }
+                        com.xlm.aperiolite.core.ModelRouter.recordFailure(
+                            effBase, effectiveModel, "HTTP ${r.code}", hintMs
+                        )
+                    }
                     // 限流/超时且尚未输出：退避重试一次，
                     // Retry-After 秒数封顶 10 秒、下限 2 秒
                     if ((r.code == 429 || r.code == 408) &&
@@ -13405,17 +13423,15 @@ class MainActivity : ComponentActivity() {
                                                 .maybeRefusalPrefix(
                                                     fullReply.toString()) &&
                                             (fullReply.length >= 240 ||
-                                                // 带 tools 时前言可能
-                                                // 预先假报完成，扣到
-                                                // 第一句说完查过再放行；
-                                                // 无 tools 攒够 12 字且
-                                                // 不是标注开头就放行
-                                                (!withTools &&
-                                                    fullReply.length >= 12 &&
-                                                    !fullReply.startsWith("【")) ||
-                                                (fullReply.length >= 30 &&
+                                                // 降低首字扣留延迟：非【标注开头且非疑似拒绝前缀时，
+                                                // 无工具 6 字、带工具 12 字（或首段遇标点）即立刻放行；
+                                                // 结束时的全量假调用/拒绝核查兜底保持不变。
+                                                (!fullReply.startsWith("【") &&
+                                                    ((!withTools && fullReply.length >= 6) ||
+                                                        (withTools && fullReply.length >= 12))) ||
+                                                (fullReply.length >= 20 &&
                                                     content.any {
-                                                        it in "。！？\n"
+                                                        it in "。！？，；\n"
                                                     })))
                                             holdInitialChunk = false
                                         // 时间+字数双门槛节流（见
@@ -13530,10 +13546,17 @@ class MainActivity : ComponentActivity() {
                         scheduleTransientRetry(2_000L)
                         return
                     }
+                    com.xlm.aperiolite.core.ModelRouter.recordFailure(
+                        effBase, effectiveModel, "stream_interrupted"
+                    )
                     if (!fakeToolText) flushChunk()
                     if (gen == streamGen && !Stop.stopped && !c.isCanceled()) {
                         runOnUiThread {
-                            if (gen == streamGen) onErr("读取回复失败：网络中断，稍后再试")
+                            if (gen == streamGen) onErr(
+                                if (emittedChunk)
+                                    "回复在中途中断，已保留以上内容（未重复请求备用模型）"
+                                else "读取回复失败：网络中断，稍后再试"
+                            )
                         }
                     }
                     return
@@ -13584,6 +13607,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                // 流式完成即解除该模型的历史冷却状态
+                com.xlm.aperiolite.core.ModelRouter.recordSuccess(effBase, effectiveModel)
                 // 流读完记一次账（截断/超限 break 到这里也记，
                 // 已消耗的词元是真的；断线异常路径不记，见上）
                 recordUsage(streamUsage)

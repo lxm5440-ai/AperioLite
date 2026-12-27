@@ -89,7 +89,12 @@ internal fun compactToolHistory(text: String): String {
         "\n…（工具原始输出已折叠，只保留摘要；完整结果在对话记录里）"
 }
 
-fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000): List<Msg> {
+fun historyForModel(
+    list: List<Msg>,
+    maxMsgs: Int = 400,
+    maxChars: Int = 120_000,
+    autoCompactDropped: Boolean = true
+): List<Msg> {
     if (maxMsgs <= 0 || maxChars <= 0) return emptyList()
     // 一次倒扫同时取前导和最近 maxMsgs 条有效消息：以前全量
     // filter 两遍（前导一遍、有效消息一遍）再 takeLast，对话
@@ -162,7 +167,41 @@ fun historyForModel(list: List<Msg>, maxMsgs: Int = 400, maxChars: Int = 120_000
     // 只剩助手消息（续写场景）就保留
     while (picked.size > 1 && picked.first().role == "assistant")
         picked.removeFirst()
-    return preamble + picked
+    // 若没有显式前导且超额丢掉了较早的对话，在本地零延迟压缩一条轻量锚点，
+    // 保留最初目标与近期被挤掉的关键要求，避免静默丢失长对话脉络。
+    val autoAnchor = if (autoCompactDropped && preamble.isEmpty() && picked.size < merged.size) {
+        val droppedCount = merged.size - picked.size
+        val anchorBudget = (maxChars / 5).coerceIn(240, 1_200)
+        if (droppedCount >= 2 && remaining >= 120) {
+            val dropped = merged.subList(0, droppedCount)
+            val sb = StringBuilder("【早期对话压缩摘要（共折叠 ").append(droppedCount).append(" 条）】")
+            val firstUser = dropped.firstOrNull { it.role == "user" }
+            if (firstUser != null) {
+                sb.append("
+最初目标：").append(capText(firstUser.text.replace('
+', ' '), 180))
+            }
+            val recentDroppedUsers = dropped.filter { it.role == "user" && it !== firstUser }.takeLast(3)
+            for (u in recentDroppedUsers) {
+                val line = "
+早先要求：" + capText(u.text.replace('
+', ' '), 140)
+                if (sb.length + line.length > minOf(anchorBudget, remaining)) break
+                sb.append(line)
+            }
+            val lastDroppedAssist = dropped.lastOrNull { it.role == "assistant" }
+            if (lastDroppedAssist != null) {
+                val line = "
+早先结论：" + capText(lastDroppedAssist.text.replace('
+', ' '), 180)
+                if (sb.length + line.length <= minOf(anchorBudget, remaining)) {
+                    sb.append(line)
+                }
+            }
+            if (sb.length > 36) listOf(Msg("user", sb.toString())) else emptyList()
+        } else emptyList()
+    } else emptyList()
+    return preamble + autoAnchor + picked
 }
 
 
