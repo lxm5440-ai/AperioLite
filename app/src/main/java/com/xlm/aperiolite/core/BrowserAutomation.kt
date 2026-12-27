@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -53,8 +55,8 @@ object BrowserAutomation {
         private val lock: java.nio.channels.FileLock
     ) : AutoCloseable {
         override fun close() {
-            runCatching { lock.release() }
-            runCatching { channel.close() }
+            runCatching { lock.release() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.release", it) }
+            runCatching { channel.close() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.close", it) }
         }
     }
 
@@ -64,8 +66,8 @@ object BrowserAutomation {
         if (!parent.exists() && !parent.mkdirs()) return null
         val channel = runCatching {
             FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-        }.getOrNull() ?: return null
-        val lock = runCatching { channel.tryLock() }.getOrNull()
+        }.onFailure { AppLog.swallowed("BrowserAutomation.lease.open", it) }.getOrNull() ?: return null
+        val lock = runCatching { channel.tryLock() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.acquire", it) }.getOrNull()
         if (lock == null) {
             runCatching { channel.close() }
             return null
@@ -78,14 +80,14 @@ object BrowserAutomation {
         val file = File(dir(ctx), HOST_LOCK_FILE)
         val channel = runCatching {
             FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-        }.getOrNull() ?: return false
+        }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe", it) }.getOrNull() ?: return false
         val lock = runCatching { channel.tryLock() }.getOrNull()
         if (lock == null) {
             runCatching { channel.close() }
             return true
         }
-        runCatching { lock.release() }
-        runCatching { channel.close() }
+        runCatching { lock.release() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe.release", it) }
+        runCatching { channel.close() }.onFailure { AppLog.swallowed("BrowserAutomation.lease.probe.close", it) }
         return false
     }
 
@@ -172,7 +174,7 @@ object BrowserAutomation {
     }
 
     fun clearNeedUser(ctx: Context) {
-        runCatching { File(dir(ctx), NEED_USER_FILE).delete() }
+        runCatching { File(dir(ctx), NEED_USER_FILE).delete() }.onFailure { AppLog.swallowed("BrowserAutomation.needUser.clear", it) }
     }
 
     fun loadNeedUser(ctx: Context): String? {
