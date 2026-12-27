@@ -957,6 +957,8 @@ private fun selfManageTool() = Ap1Tool(
         append("- 自主学习：").append(if (learning.enabled) "记录开" else "记录关")
             .append(" / ").append(if (learning.applyEnabled) "注入开" else "注入关")
             .append("；经验 ").append(learning.count()).append(" 条\n")
+        append("- 应用主题：").append(store.theme)
+            .append("；气泡样式：").append(store.bubbleStyle).append("\n")
         append("- 自动记忆：").append(if (store.autoMemory) "开" else "关")
             .append("；自动朗读：").append(if (store.autoRead) "开" else "关")
             .append("\n")
@@ -1007,9 +1009,9 @@ private fun selfManageTool() = Ap1Tool(
 /** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
-    "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关。" +
-        "例：修改自身设置 思考强度 深入；关闭自主学习记录；开启经验注入；关闭自动记忆；开启自动朗读。",
-    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报"),
+    "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；应用主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约。" +
+        "例：修改自身设置 思考强度 深入；关闭自动记忆；把主题改成薄荷；气泡样式设为毛玻璃。",
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "气泡样式"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1074,6 +1076,49 @@ private fun selfSettingTool() = Ap1Tool(
             store.autoMemory = false
             if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
             else ToolResult(false, "自动记忆关闭失败，回读未生效")
+        }
+        ("应用主题" in raw || "主题改成" in raw || "主题设为" in raw) -> {
+            val themeValue = when {
+                "浅蓝" in raw || "天蓝" in raw || "sky" in raw -> "sky"
+                "奶油" in raw || "米色" in raw || "cream" in raw -> "cream"
+                "薄荷" in raw || "mint" in raw -> "mint"
+                "粉" in raw || "pink" in raw -> "pink"
+                else -> ""
+            }
+            if (themeValue.isBlank()) ToolResult(false,
+                "主题未修改。只支持：浅蓝、奶油、薄荷、粉")
+            else {
+                val previous = store.theme
+                store.theme = themeValue
+                if (store.theme == themeValue) ToolResult(true,
+                    "应用主题已设为「" + mapOf("sky" to "浅蓝", "cream" to "奶油", "mint" to "薄荷", "pink" to "粉")[themeValue] + "」，已回读确认")
+                else {
+                    store.theme = previous
+                    ToolResult(false, "主题写入失败，已尝试恢复原主题")
+                }
+            }
+        }
+        "气泡样式" in raw -> {
+            val style = when {
+                "圆角" in raw || "rounded" in raw -> "rounded"
+                "胶囊" in raw || "capsule" in raw -> "capsule"
+                "毛玻璃" in raw || "玻璃" in raw || "glass" in raw -> "glass"
+                "描边" in raw || "outline" in raw -> "outline"
+                "简约" in raw || "无框" in raw || "minimal" in raw -> "minimal"
+                else -> ""
+            }
+            if (style.isBlank()) ToolResult(false,
+                "气泡样式未修改。只支持：圆角、胶囊、毛玻璃、描边、简约")
+            else {
+                val previous = store.bubbleStyle
+                store.bubbleStyle = style
+                if (store.bubbleStyle == style) ToolResult(true,
+                    "气泡样式已设为「" + mapOf("rounded" to "圆角", "capsule" to "胶囊", "glass" to "毛玻璃", "outline" to "描边", "minimal" to "简约")[style] + "」，已回读确认")
+                else {
+                    store.bubbleStyle = previous
+                    ToolResult(false, "气泡样式写入失败，已尝试恢复原样式")
+                }
+            }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
             listOf("开启", "打开", "启用", "开").any { it in raw } -> {
