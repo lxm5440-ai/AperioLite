@@ -281,7 +281,7 @@ object BrowserAutomation {
             .put("id", id).put("action", action).put("url", cleanUrl)
             .put("targetText", targetText.trim().take(MAX_TARGET_LEN))
             .put("selector", selector.trim().take(MAX_TARGET_LEN))
-            // 敏感值不落盘：命令文件里只留标记，真值走 Intent 内存
+            // 敏感值不落盘：命令文件里只留标记，真值走浏览器进程内存 Provider。
             .put("value", if (sensitive) "" else value)
             .put("sensitive", sensitive).put("submit", submit)
             .put("direction", direction).put("amount", amount)
@@ -290,10 +290,15 @@ object BrowserAutomation {
         val dir = dir(ctx)
         if (!writeAtomic(File(dir, "cmd_$id.json"), cmd.toString()))
             return Outcome(false, "命令写不进去，未执行，稍后再试")
-        // 已打开的浏览器 Activity 持有跨进程文件锁，并在后台持续轮询队列。
-        // 普通命令直接入队，不再为了每一步把浏览器切到前台。
-        // 敏感值目前仍只经 Intent 进入浏览器进程内存，因此敏感命令暂保留旧路径。
-        val hostAlreadyRunning = !sensitive && isHostRunning(ctx)
+        // Provider 位于 :browser_general 进程且不导出；值只驻留内存，
+        // 通过同 UID Binder 调用交付，不写命令文件、不放进 Intent。
+        if (sensitive && !BrowserSecretProvider.put(ctx, id, value)) {
+            File(dir, "cmd_$id.json").delete()
+            return Outcome(false, "敏感值安全交付失败，命令未执行")
+        }
+        // 已打开的浏览器 Activity 持有跨进程文件锁，普通/敏感命令
+        // 都只入队，不为了每一步切到前台。
+        val hostAlreadyRunning = isHostRunning(ctx)
         val launch = Intent(ctx,
             com.xlm.aperiolite.ui.GeneralBrowserActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -302,11 +307,11 @@ object BrowserAutomation {
                 Intent.FLAG_ACTIVITY_NO_ANIMATION)
             .putExtra(EXTRA_CMD_ID, id)
             .putExtra(EXTRA_BACKGROUND, true)
-        if (sensitive) launch.putExtra(EXTRA_SENSITIVE_VALUE, value)
         val launched = hostAlreadyRunning ||
             runCatching { ctx.startActivity(launch) }.isSuccess
         if (!launched) {
             File(dir, "cmd_$id.json").delete()
+            if (sensitive) BrowserSecretProvider.clear(ctx, id)
             return Outcome(false, "通用浏览器打不开，未执行")
         }
         val resultFile = File(dir, "result_$id.json")
@@ -416,6 +421,7 @@ object BrowserAutomation {
     private fun cancel(ctx: Context, id: String) {
         val dir = dir(ctx)
         File(dir, "cmd_$id.json").delete()
+        BrowserSecretProvider.clear(ctx, id)
         writeAtomic(File(dir, "cancel_$id"), "1")
     }
 
