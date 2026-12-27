@@ -244,12 +244,14 @@ fun toolQueueItemsFromCalls(
 ): List<ToolQueueItem> {
     // 一批调用共用一个工具索引，不再每条调用全表扫三遍
     val index = ToolIndex(tools)
-    // 同批完全相同的工具+归一参数只执行一次，防模型一次
-    // tool_calls 重复塞入相同动作。不同参数/不同工具保留原顺序。
+    // 相同调用默认合并，避免模型重复提交非幂等动作；
+    // 媒体切歌/应用滑动属于可重复动作，重复次数本身有意义，必须逐次执行。
+    val repeatableTools = setOf("media_control", "app_operate")
     val seenCalls = HashSet<String>()
     var duplicateCount = 0
     val distinctCalls = calls.filter { (name, args) ->
         val normalizedName = normalizeLoopToolName(name)
+        if (normalizedName in repeatableTools) return@filter true
         val signature = normalizedName + "\u0002" +
             normalizeLoopArgs(normalizedName, args)
         if (seenCalls.add(signature)) true
@@ -257,7 +259,7 @@ fun toolQueueItemsFromCalls(
     }
     if (duplicateCount > 0) {
         com.xlm.aperiolite.core.ToolProgress.report(
-            "检测到本轮重复工具调用，已合并 $duplicateCount 项；相同动作只执行一次")
+            "检测到本轮重复工具调用，已合并 $duplicateCount 项；相同非重复动作只执行一次")
     }
     // 元工具误调转回原任务：任务句被模型调成能力清单/
     // 找文件搜原话/查同名应用时，拦截那几件，换成原话
