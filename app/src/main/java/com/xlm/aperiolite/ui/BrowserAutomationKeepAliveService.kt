@@ -78,7 +78,7 @@ class BrowserAutomationKeepAliveService : Service() {
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
             else context.startService(intent)
             true
-        }.getOrDefault(false)
+        }.onFailure { AppLog.swallowed("BrowserAutomationKeepAliveService.start", it) }.getOrDefault(false)
 
         fun stop(context: Context) {
             runCatching {
