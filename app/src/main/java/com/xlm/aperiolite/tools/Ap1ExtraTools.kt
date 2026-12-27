@@ -1290,12 +1290,16 @@ private fun selfSettingTool() = Ap1Tool(
     }
     when {
         "思考强度" in raw && thinking.isNotBlank() -> {
+            val previous = store.thinkingLevel
             store.thinkingLevel = thinking
             val actual = store.thinkingLevel
             if (actual == thinking) ToolResult(true,
                 "思考强度已设为「" + ThinkingLevel.label(actual) +
                     "」，下一次请求生效")
-            else ToolResult(false, "思考强度写入后回读不一致，未确认生效")
+            else {
+                store.thinkingLevel = previous
+                ToolResult(false, "思考强度写入失败，已尝试恢复原值")
+            }
         }
         "思考强度" in raw -> ToolResult(false,
             "未修改。思考强度只接受：自动、快速、标准、深入")
@@ -1426,6 +1430,8 @@ private fun selfSettingTool() = Ap1Tool(
             if (number == null) ToolResult(false, "请提供光点尺寸数值，范围 40–112")
             else if (number !in 40f..112f) {
                 ToolResult(false, "尺寸超出范围 40–112，未修改")
+            } else if (number % 1f != 0f) {
+                ToolResult(false, "尺寸必须是整数，范围 40–112，未修改")
             } else {
                 val requested = number.toInt()
                 val previous = store.dotSize
@@ -1465,10 +1471,14 @@ private fun selfSettingTool() = Ap1Tool(
                 if (normalized !in 0f..1f) ToolResult(false,
                     "气泡透明度超出范围 0–1 或 0–100%，未修改")
                 else {
+                    val previous = store.bubbleOpacity
                     store.bubbleOpacity = normalized
                     if (kotlin.math.abs(store.bubbleOpacity - normalized) < 0.001f)
                         ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
-                    else ToolResult(false, "气泡透明度写入后回读失败")
+                    else {
+                        store.bubbleOpacity = previous
+                        ToolResult(false, "气泡透明度写入失败，已尝试恢复原值")
+                    }
                 }
             }
         }
