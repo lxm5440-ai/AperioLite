@@ -1352,6 +1352,7 @@ private fun selfManageTool() = Ap1Tool(
     }
     val browser = runCatching { BrowserAutomation.loadTaskState(ctx) }
         .getOrNull()
+    val browserRuntime = BrowserHostService.readRuntimeDiagnostics(ctx)
     val permissionDiagnostics = runCatching { PermissionGuard.diagnostics(ctx) }
         .getOrNull()
     val permissions = permissionDiagnostics?.states?.associate { it.key to it.granted }
@@ -1486,6 +1487,28 @@ private fun selfManageTool() = Ap1Tool(
                     .coerceAtLeast(0L)) / 1000L
                 append("；状态更新于 ").append(ageSeconds).append(" 秒前")
             }
+        }
+        if (browserRuntime == null) {
+            append("- 浏览器配置：暂无跨进程运行快照（宿主未启动或尚未写入）\n")
+        } else {
+            val capturedAt = browserRuntime.optLong("capturedAtMs", 0L)
+            val age = if (capturedAt > 0L)
+                ((System.currentTimeMillis() - capturedAt).coerceAtLeast(0L)) / 1000L
+            else -1L
+            append("- 浏览器真实配置：JS=")
+                .append(if (browserRuntime.optBoolean("javascript", false)) "开" else "关")
+                .append("；DOM=")
+                .append(if (browserRuntime.optBoolean("domStorage", false)) "开" else "关")
+                .append("；Cookie=")
+                .append(if (browserRuntime.optBoolean("acceptCookies", false)) "开" else "关")
+                .append("；第三方 Cookie=")
+                .append(if (browserRuntime.optBoolean("acceptThirdPartyCookies", false)) "开" else "关")
+                .append("；文件访问=")
+                .append(if (browserRuntime.optBoolean("fileAccess", false)) "开" else "关")
+                .append("；Content 访问=")
+                .append(if (browserRuntime.optBoolean("contentAccess", false)) "开" else "关")
+                .append(if (age >= 0L) "；快照 " + age + " 秒前" else "；时间未知")
+                .append("\n")
         }
         append("\n")
         append("- Skill：").append(
