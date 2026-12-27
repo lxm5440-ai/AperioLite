@@ -959,7 +959,7 @@ private fun selfManageTool() = Ap1Tool(
             .append("；经验 ").append(learning.count()).append(" 条\n")
         append("- 自动记忆：").append(if (store.autoMemory) "开" else "关")
             .append("；自动朗读：").append(if (store.autoRead) "开" else "关")
-            .append("\\n")
+            .append("\n")
         append("- 朗读：语速 ").append(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f))
             .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
             .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
