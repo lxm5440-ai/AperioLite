@@ -34,6 +34,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.util.AtomicFile
 import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
 import com.xlm.aperiolite.browser.BrowserHistory
@@ -46,6 +47,8 @@ import com.xlm.aperiolite.core.SafeWebView
 import com.xlm.aperiolite.core.ServiceGuard
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.FileOutputStream
+import java.io.File
 
 /**
  * 独立后台 WebView 宿主服务（运行在 :browser_general 进程）。
@@ -486,7 +489,18 @@ class BrowserHostService : Service() {
                 put("downloadListener", true)
                 put("permissionRequests", "deny")
             }
-            prefs.edit().putString(KEY_RUNTIME_DIAGNOSTICS, snapshot.toString()).commit()
+            val atomic = AtomicFile(File(filesDir, RUNTIME_DIAGNOSTICS_FILE))
+            var output: FileOutputStream? = null
+            try {
+                output = atomic.startWrite()
+                output.write(snapshot.toString().toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+                atomic.finishWrite(output)
+                output = null
+            } catch (error: Throwable) {
+                output?.let { atomic.failWrite(it) }
+                throw error
+            }
         }.onFailure { AppLog.swallowed("BrowserHostService.diagnostics", it) }
     }
 
@@ -1106,14 +1120,15 @@ class BrowserHostService : Service() {
         const val HOME_URL = "https://www.bing.com/"
         const val KEY_LAST_URL = "last_url"
         const val KEY_BROWSER_STATE = "browser_state"
-        const val KEY_RUNTIME_DIAGNOSTICS = "runtime_diagnostics"
+        private const val RUNTIME_DIAGNOSTICS_FILE = "browser_runtime_diagnostics.json"
 
-        /** 从浏览器独立进程写入的只读快照；不存在表示宿主尚未初始化。 */
+        /** 从浏览器独立进程原子文件读取只读快照，避免跨进程 SharedPreferences 缓存不一致。 */
         fun readRuntimeDiagnostics(ctx: Context): JSONObject? = runCatching {
-            val raw = ctx.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_RUNTIME_DIAGNOSTICS, null)
-            if (raw.isNullOrBlank()) null else JSONObject(raw)
+            val atomic = AtomicFile(File(
+                ctx.applicationContext.filesDir, RUNTIME_DIAGNOSTICS_FILE))
+            atomic.openRead().bufferedReader(Charsets.UTF_8).use {
+                JSONObject(it.readText())
+            }
         }.getOrNull()
 
         private const val CHANNEL_ID = "browser_host_channel"
