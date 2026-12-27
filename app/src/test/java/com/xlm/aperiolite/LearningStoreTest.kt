@@ -50,6 +50,7 @@ class LearningStoreTest {
         val saved = learning.observeUserText("记住：以后回复请用简体中文，先给结论")
         assertTrue(saved.isNotEmpty())
         assertTrue(saved.any { it.category == "preference" })
+        assertTrue(saved.all { it.successes == 0 && it.failures == 0 })
         assertTrue(Store(context).loadMemories().none {
             it.text.contains("以后回复请用简体中文")
         })
