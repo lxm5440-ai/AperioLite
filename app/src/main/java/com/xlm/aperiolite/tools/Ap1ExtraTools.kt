@@ -952,7 +952,10 @@ private fun selfManageTool() = Ap1Tool(
     ToolResult(true, buildString {
         append("Aperio 自身状态：\n")
         append("- 应用版本：").append(packageVersion)
-            .append("；数据结构版本：").append(Store.CURRENT_SCHEMA_VERSION).append("\n")
+            .append("；数据结构：已落盘 ").append(store.persistedSchemaVersion())
+            .append(" / 当前 ").append(Store.CURRENT_SCHEMA_VERSION)
+            .append(if (store.persistedSchemaVersion() < Store.CURRENT_SCHEMA_VERSION) "（迁移待完成/进行中）" else "（已匹配）")
+            .append("\n")
         append("- 工具清单：内置 ").append(builtinToolCount)
             .append(" 个；启用插件工具 ").append(pluginToolCount)
             .append(" 个；可路由总数约 ").append(builtinToolCount + pluginToolCount).append(" 个\n")
