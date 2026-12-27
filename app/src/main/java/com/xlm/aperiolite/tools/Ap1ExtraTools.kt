@@ -1396,10 +1396,13 @@ private fun selfSettingTool() = Ap1Tool(
         ("光点尺寸" in raw || "悬浮球尺寸" in raw) -> {
             val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
             if (number == null) ToolResult(false, "请提供光点尺寸数值，范围 40–112")
-            else {
-                store.dotSize = number.toInt().coerceIn(40, 112)
-                if (store.dotSize == number.toInt().coerceIn(40, 112))
-                    ToolResult(true, "悬浮光点尺寸已设为 ${store.dotSize}，已回读确认（范围 40–112）")
+            else if (number !in 40f..112f) {
+                ToolResult(false, "尺寸超出范围 40–112，未修改")
+            } else {
+                val requested = number.toInt()
+                store.dotSize = requested
+                if (store.dotSize == requested)
+                    ToolResult(true, "悬浮光点尺寸已设为 ${store.dotSize}，已回读确认")
                 else ToolResult(false, "悬浮光点尺寸写入后回读失败")
             }
         }
@@ -1408,10 +1411,14 @@ private fun selfSettingTool() = Ap1Tool(
             if (number == null) ToolResult(false, "请提供透明度数值，范围 0.55–1.0")
             else {
                 val normalized = if (number > 1f) number / 100f else number
-                store.dotOpacity = normalized.coerceIn(0.55f, 1f)
-                if (kotlin.math.abs(store.dotOpacity - normalized.coerceIn(0.55f, 1f)) < 0.001f)
-                    ToolResult(true, "悬浮光点透明度已设为 ${store.dotOpacity}，已回读确认")
-                else ToolResult(false, "悬浮光点透明度写入后回读失败")
+                if (normalized !in 0.55f..1f) ToolResult(false,
+                    "透明度超出范围 0.55–1 或 55–100%，未修改")
+                else {
+                    store.dotOpacity = normalized
+                    if (kotlin.math.abs(store.dotOpacity - normalized) < 0.001f)
+                        ToolResult(true, "悬浮光点透明度已设为 ${store.dotOpacity}，已回读确认")
+                    else ToolResult(false, "悬浮光点透明度写入后回读失败")
+                }
             }
         }
         "气泡透明度" in raw -> {
@@ -1419,10 +1426,14 @@ private fun selfSettingTool() = Ap1Tool(
             if (number == null) ToolResult(false, "请提供气泡透明度数值，范围 0–1 或 0–100")
             else {
                 val normalized = if (number > 1f) number / 100f else number
-                store.bubbleOpacity = normalized.coerceIn(0f, 1f)
-                if (kotlin.math.abs(store.bubbleOpacity - normalized.coerceIn(0f, 1f)) < 0.001f)
-                    ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
-                else ToolResult(false, "气泡透明度写入后回读失败")
+                if (normalized !in 0f..1f) ToolResult(false,
+                    "气泡透明度超出范围 0–1 或 0–100%，未修改")
+                else {
+                    store.bubbleOpacity = normalized
+                    if (kotlin.math.abs(store.bubbleOpacity - normalized) < 0.001f)
+                        ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
+                    else ToolResult(false, "气泡透明度写入后回读失败")
+                }
             }
         }
         "壁纸模式" in raw -> {
@@ -1443,20 +1454,28 @@ private fun selfSettingTool() = Ap1Tool(
             val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
             if (number == null) ToolResult(false, "请提供壁纸模糊数值，范围 0–24")
             else {
-                store.wallpaperBlur = number.coerceIn(0f, 24f)
-                if (kotlin.math.abs(store.wallpaperBlur - number.coerceIn(0f, 24f)) < 0.001f)
-                    ToolResult(true, "壁纸模糊已设为 ${store.wallpaperBlur}，已回读确认")
-                else ToolResult(false, "壁纸模糊修改失败，回读不一致")
+                if (number !in 0f..24f) ToolResult(false,
+                    "壁纸模糊超出范围 0–24，未修改")
+                else {
+                    store.wallpaperBlur = number
+                    if (kotlin.math.abs(store.wallpaperBlur - number) < 0.001f)
+                        ToolResult(true, "壁纸模糊已设为 ${store.wallpaperBlur}，已回读确认")
+                    else ToolResult(false, "壁纸模糊修改失败，回读不一致")
+                }
             }
         }
         "壁纸压暗" in raw -> {
             val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
             if (number == null) ToolResult(false, "请提供壁纸压暗数值，范围 0–0.65")
             else {
-                store.wallpaperDim = number.coerceIn(0f, 0.65f)
-                if (kotlin.math.abs(store.wallpaperDim - number.coerceIn(0f, 0.65f)) < 0.001f)
-                    ToolResult(true, "壁纸压暗已设为 ${store.wallpaperDim}，已回读确认")
-                else ToolResult(false, "壁纸压暗修改失败，回读不一致")
+                if (number !in 0f..0.65f) ToolResult(false,
+                    "壁纸压暗超出范围 0–0.65，未修改")
+                else {
+                    store.wallpaperDim = number
+                    if (kotlin.math.abs(store.wallpaperDim - number) < 0.001f)
+                        ToolResult(true, "壁纸压暗已设为 ${store.wallpaperDim}，已回读确认")
+                    else ToolResult(false, "壁纸压暗修改失败，回读不一致")
+                }
             }
         }
         "气泡描边" in raw -> {
