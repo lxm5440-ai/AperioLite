@@ -822,6 +822,12 @@ abstract class BaseBrowserActivity : ComponentActivity() {
             val secret = sensitiveValues[cmd.id]
             val safeText = if (cmd.sensitive && !secret.isNullOrEmpty())
                 text.replace(secret, "***") else text
+            val humanGate = listOf("验证码", "人机验证", "安全验证", "登录后", "请登录", "扫码登录", "身份验证", "访问受限", "captcha", "verify you are human", "sign in to continue")
+                .any { safeText.contains(it, ignoreCase = true) }
+            if (humanGate) BrowserAutomation.setNeedUser(this,
+                "网页要求登录或验证")
+            else if (cmd.action == "read" && ok)
+                BrowserAutomation.clearNeedUser(this)
             BrowserAutomation.writeResult(this, cmd.id, ok, safeText,
                 url, title)
             BrowserAutomation.finishClaim(this, cmd.id)
