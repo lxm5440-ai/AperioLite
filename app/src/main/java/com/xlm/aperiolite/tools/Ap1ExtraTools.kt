@@ -1006,33 +1006,33 @@ private fun selfManifestTool() = Ap1Tool(
         "appearance.user_avatar | Store.saveAppearanceImage | 系统选图+用户确认保存 | self_appearance"
     )
     ToolResult(true, buildString {
-        append("AP 自身能力清单（运行时快照）\\n")
+        append("AP 自身能力清单（运行时快照）\n")
         append("内置工具：").append(builtins.size).append(" 个；插件包：")
             .append(pluginEntries.size).append(" 个；插件工具：")
             .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
-            .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\\n")
-        append("\\n[内置工具]")
+            .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\n")
+        append("\n[内置工具]")
         builtins.sortedBy { it.nameEn }.forEach {
-            append("\\n").append(it.nameEn).append(" | ").append(it.name)
+            append("\n").append(it.nameEn).append(" | ").append(it.name)
         }
-        append("\\n\\n[插件与工具]")
+        append("\n\n[插件与工具]")
         pluginEntries.sortedBy { it.manifest.name }.forEach { entry ->
-            append("\\n").append(if (entry.enabled) "启用" else "停用")
+            append("\n").append(if (entry.enabled) "启用" else "停用")
                 .append(" | ").append(entry.manifest.id).append(" | ")
                 .append(entry.manifest.name)
             entry.tools.sortedBy { it.nameEn }.forEach { tool ->
-                append("\\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
+                append("\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
             }
         }
-        append("\\n\\n[已接入自然语言控制的设置]")
-        settings.forEach { append("\\n").append(it) }
-        append("\\n\\n[Android 权限实测]")
-        if (permissions == null) append("\\n状态读取失败")
+        append("\n\n[已接入自然语言控制的设置]")
+        settings.forEach { append("\n").append(it) }
+        append("\n\n[Android 权限实测]")
+        if (permissions == null) append("\n状态读取失败")
         else permissions.forEach { (key, granted) ->
-            append("\\n").append(permissionLabels[key] ?: key)
+            append("\n").append(permissionLabels[key] ?: key)
                 .append(" | ").append(if (granted) "已授权" else "未授权")
         }
-        append("\\n\\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予。")
+        append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予。")
     }.take(14000))
 }
 
