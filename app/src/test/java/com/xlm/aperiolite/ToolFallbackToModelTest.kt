@@ -72,6 +72,29 @@ class ToolFallbackToModelTest {
         return items.single() as ToolQueueItem.Failed
     }
 
+    @Test fun identicalCallsInOneModelBatchExecuteOnlyOnce() {
+        val same = """{"direction":"down","amount":300}"""
+        val items = toolQueueItemsFromCalls(
+            listOf(scrollTool),
+            listOf(
+                "browser_scroll" to same,
+                "browser_scroll" to same
+            ),
+            "向下滚动页面")
+        assertEquals(1, items.size)
+        assertTrue(items.single() is ToolQueueItem.Run)
+
+        // 参数或工具不同不是重复，必须保留。
+        val different = toolQueueItemsFromCalls(
+            listOf(scrollTool),
+            listOf(
+                "browser_scroll" to """{"direction":"down"}""",
+                "browser_scroll" to """{"direction":"up"}"""
+            ),
+            "先向下再向上滚动")
+        assertEquals(2, different.size)
+    }
+
     @Test fun unknownToolFallsBackToModel() {
         val items = toolQueueItemsFromCalls(
             listOf(capability, openApp),
