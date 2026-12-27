@@ -160,6 +160,12 @@ fun Store.setSelfAppearanceStringSync(key: String, value: String): Boolean {
         "bubble_style" -> value in setOf("rounded", "capsule", "glass", "outline", "minimal")
         "dot_style" -> value in setOf("core", "halo", "spark", "image")
         "wallpaper_mode" -> value in setOf("unified", "separate")
+        "dot_tint" -> value in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white", "custom")
+        "dot_custom_color" -> value.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))
+        "dot_image_shape" -> value in setOf("circle", "squircle", "square")
+        "user_bubble_color", "ai_bubble_color", "bubble_text_color", "dot_accent_color" ->
+            value.matches(Regex("#[0-9A-Fa-f]{6}"))
+        "bubble_text_mode" -> value in setOf("auto", "light", "dark", "custom")
         else -> false
     }
     if (!valid) return false
@@ -170,6 +176,14 @@ fun Store.setSelfAppearanceStringSync(key: String, value: String): Boolean {
                 "bubble_style" -> bubbleStyle == value
                 "dot_style" -> dotStyle == value
                 "wallpaper_mode" -> wallpaperMode == value
+                "dot_tint" -> dotTint == value
+                "dot_custom_color" -> dotCustomColor.equals(value, ignoreCase = true)
+                "dot_image_shape" -> dotImageShape == value
+                "user_bubble_color" -> userBubbleColor.equals(value, ignoreCase = true)
+                "ai_bubble_color" -> aiBubbleColor.equals(value, ignoreCase = true)
+                "bubble_text_color" -> bubbleTextColor.equals(value, ignoreCase = true)
+                "dot_accent_color" -> dotAccentColor.equals(value, ignoreCase = true)
+                "bubble_text_mode" -> bubbleTextMode == value
                 else -> false
             }
     }.getOrDefault(false)
@@ -181,6 +195,10 @@ fun Store.setSelfAppearanceFloatSync(key: String, value: Float): Boolean {
         "dot_opacity" -> 0.55f..1f
         "wallpaper_blur" -> 0f..24f
         "wallpaper_dim" -> 0f..0.65f
+        "chat_font_scale" -> 0.8f..1.6f
+        "dot_glow" -> 0f..1f
+        "dot_motion" -> 0f..2f
+        "dot_core_scale" -> 0.65f..1.35f
         else -> return false
     }
     if (!value.isFinite() || value !in range) return false
@@ -191,6 +209,10 @@ fun Store.setSelfAppearanceFloatSync(key: String, value: Float): Boolean {
                 "dot_opacity" -> kotlin.math.abs(dotOpacity - value) < 0.001f
                 "wallpaper_blur" -> kotlin.math.abs(wallpaperBlur - value) < 0.001f
                 "wallpaper_dim" -> kotlin.math.abs(wallpaperDim - value) < 0.001f
+                "chat_font_scale" -> kotlin.math.abs(chatFontScale - value) < 0.001f
+                "dot_glow" -> kotlin.math.abs(dotGlow - value) < 0.001f
+                "dot_motion" -> kotlin.math.abs(dotMotion - value) < 0.001f
+                "dot_core_scale" -> kotlin.math.abs(dotCoreScale - value) < 0.001f
                 else -> false
             }
     }.getOrDefault(false)
@@ -204,8 +226,14 @@ fun Store.setSelfAppearanceIntSync(key: String, value: Int): Boolean {
 }
 
 fun Store.setSelfAppearanceBooleanSync(key: String, value: Boolean): Boolean {
-    if (key != "bubble_border_enabled") return false
+    if (key !in setOf("bubble_border_enabled", "dot_use_app_theme", "dot_image_ring")) return false
     return runCatching {
-        sp.edit().putBoolean(key, value).commit() && bubbleBorderEnabled == value
+        sp.edit().putBoolean(key, value).commit() &&
+            when (key) {
+                "bubble_border_enabled" -> bubbleBorderEnabled == value
+                "dot_use_app_theme" -> dotUseAppTheme == value
+                "dot_image_ring" -> dotImageRing == value
+                else -> false
+            }
     }.getOrDefault(false)
 }
