@@ -1109,7 +1109,9 @@ private fun selfManifestTool() = Ap1Tool(
         .getOrElse { return@Ap1Tool ToolResult(false, "核心默认工具清单读取失败：" + (it.message ?: "未知错误")) }
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
-    val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
+    val permissionDiagnostics = runCatching { PermissionGuard.diagnostics(ctx) }.getOrNull()
+    val permissions = permissionDiagnostics?.states?.associate { it.key to it.granted }
+        ?: runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
     val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }.getOrNull()
     val connectorHealth = connectors?.let { ConnectorRegistry.summarizeHealth(it) }
     val browserState = runCatching { BrowserAutomation.loadTaskState(ctx) }.getOrNull()
@@ -1181,11 +1183,28 @@ private fun selfManifestTool() = Ap1Tool(
         append("\n注意：计数仅表示已登记控制入口，不代表系统权限可由 AP 授予。")
         append("\n\n[统一设置目录（元数据与实时值）]")
         settings.forEach { append("\n").append(it) }
-        append("\n\n[Android 权限实测]")
-        if (permissions == null) append("\n状态读取失败")
-        else permissions.forEach { (key, granted) ->
-            append("\n").append(permissionLabels[key] ?: key)
-                .append(" | ").append(if (granted) "已授权" else "未授权")
+        append("\n\n[Android 权限实测与目标状态]")
+        if (permissionDiagnostics == null) {
+            if (permissions == null) append("\n状态读取失败")
+            else permissions.forEach { (key, granted) ->
+                append("\n").append(permissionLabels[key] ?: key)
+                    .append(" | ").append(if (granted) "已授权" else "未授权")
+            }
+        } else {
+            append("\n权限守护：").append(if (permissionDiagnostics.guardEnabled) "开启" else "关闭")
+            if (permissionDiagnostics.checkedAt > 0L) {
+                val age = ((System.currentTimeMillis() - permissionDiagnostics.checkedAt)
+                    .coerceAtLeast(0L)) / 1000L
+                append("；上次检测：").append(age).append(" 秒前")
+            } else append("；尚无检测记录")
+            permissionDiagnostics.states.forEach { state ->
+                append("\n").append(state.label)
+                    .append(" | 实测：").append(if (state.granted) "已授权" else "未授权")
+                    .append(" | 目标：").append(if (state.desired) "需要" else "未记录需要")
+                    .append(if (state.desired && !state.granted) " | 需用户处理" else "")
+            }
+            if (permissionDiagnostics.lastSummary.isNotBlank())
+                append("\n最近检测结果：").append(permissionDiagnostics.lastSummary.take(240))
         }
         append("\n\n[连接器运行状态]")
         if (connectors == null) append("\n状态读取失败")
@@ -1252,8 +1271,10 @@ private fun selfManageTool() = Ap1Tool(
     }
     val browser = runCatching { BrowserAutomation.loadTaskState(ctx) }
         .getOrNull()
-    val permissions = runCatching { PermissionGuard.snapshot(ctx) }
+    val permissionDiagnostics = runCatching { PermissionGuard.diagnostics(ctx) }
         .getOrNull()
+    val permissions = permissionDiagnostics?.states?.associate { it.key to it.granted }
+        ?: runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
     val permissionLabels = mapOf(
         "root" to "Root", "overlay" to "悬浮窗",
         "accessibility" to "无障碍", "notification_listener" to "通知读取",
@@ -1323,6 +1344,17 @@ private fun selfManageTool() = Ap1Tool(
                 .append(permissions.size).append(" 项已开")
             if (missingPermissions.isNotEmpty()) {
                 append("；未开：").append(missingPermissions.joinToString("、"))
+            }
+        }
+        if (permissionDiagnostics != null) {
+            append("；守护：").append(if (permissionDiagnostics.guardEnabled) "开" else "关")
+            val pending = permissionDiagnostics.desiredButMissing
+            if (pending.isNotEmpty()) append("；曾需要但当前缺失：")
+                .append(pending.joinToString("、") { it.label })
+            if (permissionDiagnostics.checkedAt > 0L) {
+                val age = ((System.currentTimeMillis() - permissionDiagnostics.checkedAt)
+                    .coerceAtLeast(0L)) / 1000L
+                append("；上次检测 ").append(age).append(" 秒前")
             }
         }
         append("\n")
