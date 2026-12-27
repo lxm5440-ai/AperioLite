@@ -70,7 +70,10 @@ object WebRetrieval {
     // ---------- 搜索回答口径：多源核实 + 编号引用 + 简短（模型仍是主，只给证据结构） ----------
     internal fun domainOf(url: String): String = try {
         URI(url).host?.lowercase()?.removePrefix("www.").orEmpty()
-    } catch (e: Exception) { "" }
+    } catch (e: Exception) {
+        AppLog.swallowed("WebRetrieval.domainOf", e)
+        ""
+    }
 
     /** 不同域名数决定核实强度；同站多条不算多源。 */
     internal fun corroborationNote(urls: List<String>): String {
