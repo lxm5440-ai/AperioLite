@@ -153,6 +153,28 @@ class ModelLoopExecutionTest {
             .isReadOnly("github_trending", "language:typescript"))
     }
 
+    @Test fun successfulTrendingQueryIsBlockedBeforeSecondNetworkCall() {
+        val entry = com.xlm.aperiolite.tools.ToolLoopEntry.MAIN
+        com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
+        val signature = toolLoopSignature(listOf(
+            "github_trending" to "language:typescript"))
+        val text = "GitHub Trending · 今日\\nowner/project"
+        val outcome = ToolQueueOutcome(
+            results = listOf(Triple("GitHub热门", true, text)),
+            typedResults = listOf(
+                com.xlm.aperiolite.tools.ToolOutcome.Success(text)),
+            itemSignatures = listOf(signature))
+        planToolLoopNext(outcome, round = 1,
+            signature = signature, entry = entry)
+        assertTrue(com.xlm.aperiolite.tools.toolLoopItemWarned(
+            entry, signature))
+        val otherLanguage = toolLoopSignature(listOf(
+            "github_trending" to "language:go"))
+        assertFalse(com.xlm.aperiolite.tools.toolLoopItemWarned(
+            entry, otherLanguage))
+        com.xlm.aperiolite.tools.resetToolLoopLedger(entry)
+    }
+
     @Test fun successfulTrendingQueryKeepsToolAvailableForOtherLanguages() {
         val trending = FakeTool("GitHub热门", "github_trending")
         val status = FakeTool("系统状态", "system_status")

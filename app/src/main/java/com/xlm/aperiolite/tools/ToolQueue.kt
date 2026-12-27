@@ -1048,7 +1048,6 @@ fun planToolLoopNext(outcome: ToolQueueOutcome,
     // 只读逐件签名记账：同工具不同参数（查北京后
     // 查上海）是新查询不警告，只有同一件原样成功
     // 过又成功才记警告
-    val readOnlyItemsBefore = session.readOnlyItemSnapshot()
     val ledgerEntry = session.ledger.append(
         round, signature, outcome.results,
         outcome.typedResults, fallbackObservation)
@@ -1061,8 +1060,10 @@ fun planToolLoopNext(outcome: ToolQueueOutcome,
     val readOnlyItems = outcome.itemSignatures.filter {
         it.isNotBlank() && ReadOnlySuccessClosure
             .signatureTools(it).firstOrNull() in readOnlyNames }
-    readOnlyItems.filter { it in readOnlyItemsBefore }
-        .forEach { session.warnItem(it) }
+    // 首次成功后就标记该参数化查询：同一任务下一轮
+    // 再请求相同周期+语言时，队列在联网前直接拦截；
+    // 不必等它重复执行第二次才发现无进展。
+    readOnlyItems.forEach { session.warnItem(it) }
     session.recordReadOnlyItems(readOnlyItems)
     val summary = session.ledger.renderSummary()
     return ToolLoopPlan(ToolLoopNext.RETURN_TO_MODEL,
