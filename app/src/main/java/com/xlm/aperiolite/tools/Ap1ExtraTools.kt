@@ -917,13 +917,15 @@ private fun selfManageTool() = Ap1Tool(
     val profiles = runCatching { store.profiles() }
         .getOrDefault(emptyList())
     val learning = LearningStore(ctx)
-    val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }
-        .getOrDefault(emptyList())
-    val connectorHealth = ConnectorRegistry.summarizeHealth(connectors)
+    val connectorSnapshots = runCatching { ConnectorRegistry.snapshots(ctx) }
+        .getOrNull()
+    val connectorHealth = connectorSnapshots?.let {
+        ConnectorRegistry.summarizeHealth(it)
+    }
     val browser = runCatching { BrowserAutomation.loadTaskState(ctx) }
         .getOrNull()
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }
-        .getOrDefault(emptyMap())
+        .getOrNull()
     val permissionLabels = mapOf(
         "root" to "Root", "overlay" to "悬浮窗",
         "accessibility" to "无障碍", "notification_listener" to "通知读取",
@@ -932,7 +934,7 @@ private fun selfManageTool() = Ap1Tool(
         "notifications" to "通知", "exact_alarm" to "精确闹钟",
         "freeform" to "小窗"
     )
-    val missingPermissions = permissions.filterValues { !it }.keys
+    val missingPermissions = permissions.orEmpty().filterValues { !it }.keys
         .map { permissionLabels[it] ?: it }
     ToolResult(true, buildString {
         append("Aperio 自身状态：\n")
@@ -958,13 +960,20 @@ private fun selfManageTool() = Ap1Tool(
             .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
             .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
             .append("\n")
-        append("- 权限实测：").append(permissions.count { it.value })
-            .append("/").append(permissions.size).append(" 项已开")
-        if (missingPermissions.isNotEmpty()) {
-            append("；未开：").append(missingPermissions.joinToString("、"))
+        append("- 权限实测：")
+        if (permissions == null) {
+            append("状态读取失败")
+        } else {
+            append(permissions.count { it.value }).append("/")
+                .append(permissions.size).append(" 项已开")
+            if (missingPermissions.isNotEmpty()) {
+                append("；未开：").append(missingPermissions.joinToString("、"))
+            }
         }
         append("\n")
-        append("- 连接器：").append(connectorHealth.summaryLine).append("\n")
+        append("- 连接器：").append(
+            connectorHealth?.summaryLine ?: "状态读取失败")
+            .append("\n")
         append("- 浏览器任务：").append(browser?.taskStatus?.name ?: "状态不可读")
         if (browser != null && browser.currentStep.isNotBlank()) {
             append("；当前步骤：").append(browser.currentStep.take(100))
