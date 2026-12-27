@@ -1028,9 +1028,9 @@ private data class SelfSettingDefinition(
 }
 
 /**
- * 单一设置元数据目录：清单输出与自身设置工具说明共用。
- * 写入行为仍由 selfSettingTool 的显式白名单分支执行；
- * 未接入写入的设置不得仅凭目录声明为可控。
+ * 单一设置目录：清单输出、设置 ID 和可控范围共用。
+ * 只有显式标记 self_setting / tts_settings / self_appearance 的项目才报告为已接入；
+ * UI-only 项目保持只读，不能仅凭 Store 存在对应字段就开放写入。
  */
 private val selfSettingDefinitions = listOf(
     SelfSettingDefinition("thinking.level", "Store.thinkingLevel", "自动/快速/标准/深入", "self_setting", Risk.SAFE) { ThinkingLevel.label(Store(it).thinkingLevel) },
@@ -1577,12 +1577,19 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
     "修改 AP 自身已接入的低风险设置，写入后回读确认；失败时尝试恢复旧值。支持思考强度、学习记录、经验注入、自动记忆、自动朗读、主题、气泡样式与透明度/描边、悬浮光点样式/尺寸/透明度、壁纸模式/模糊/压暗。" +
-        "例：修改自身设置 思考强度 深入；关闭自动记忆；把主题改成薄荷；光点尺寸设为 72；壁纸模糊设为 8。" +
+        "例：修改自身设置 思考强度 深入；关闭自动记忆；把主题改成薄荷；光点尺寸设为 72；壁纸模糊设为 8；appearance.dot_tint 为 violet。" +
         selfSettingDefinitions.filter { it.controller == "self_setting" }.joinToString(
             prefix = " 可控设置目录：", separator = "；"
         ) { it.id + "（" + it.allowedValues + "）" } +
         "。头像由 self_appearance 发起系统选图并等待用户确认，不属于本工具的直接写入。",
-    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "主题换成", "主题设成", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边", "壁纸模式", "壁纸模糊", "壁纸压暗"),
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "主题换成", "主题设成", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边", "壁纸模式", "壁纸模糊", "壁纸压暗",
+        "appearance.chat_font_scale", "appearance.dot_use_app_theme",
+        "appearance.dot_tint", "appearance.dot_custom_color",
+        "appearance.dot_image_shape", "appearance.dot_image_ring",
+        "appearance.user_bubble_color", "appearance.ai_bubble_color",
+        "appearance.bubble_text_mode", "appearance.bubble_text_color",
+        "appearance.dot_accent_color", "appearance.dot_glow",
+        "appearance.dot_motion", "appearance.dot_core_scale"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
