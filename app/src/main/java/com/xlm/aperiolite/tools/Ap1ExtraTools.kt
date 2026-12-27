@@ -1142,6 +1142,7 @@ private fun selfManifestTool() = Ap1Tool(
     val coreTools = runCatching { defaultTools().distinctBy { it.nameEn } }
         .getOrElse { return@Ap1Tool ToolResult(false, "核心默认工具清单读取失败：" + (it.message ?: "未知错误")) }
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
+    val declaredPlugins = runCatching { PluginRegistry.declaredManifests() }.getOrDefault(emptyList())
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissionDiagnostics = runCatching { PermissionGuard.diagnostics(ctx) }.getOrNull()
     val permissions = permissionDiagnostics?.states?.associate { it.key to it.granted }
@@ -1188,10 +1189,29 @@ private fun selfManifestTool() = Ap1Tool(
                 persistedSchema == currentSchema -> "（版本匹配）"
                 else -> "（数据版本高于当前代码，需检查兼容性）"
             }).append("\n")
-        append("核心默认工具：").append(coreTools.size).append(" 个；插件包：")
+        append("核心默认工具：").append(coreTools.size).append(" 个；代码声明插件包：")
+            .append(declaredPlugins.size).append(" 个；实际注册插件包：")
             .append(pluginEntries.size).append(" 个；插件工具：")
             .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
             .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\n")
+        val registeredIds = pluginEntries.map { it.manifest.id }.toSet()
+        val enabledIds = pluginEntries.filter { it.enabled }.map { it.manifest.id }.toSet()
+        append("\n[插件包状态分层：代码存在 / 已注册 / 已启用]")
+        declaredPlugins.sortedBy { it.name }.forEach { manifest ->
+            val state = when {
+                manifest.id !in registeredIds -> "代码存在·未注册"
+                manifest.id in enabledIds -> "已注册·已启用"
+                else -> "已注册·未启用"
+            }
+            append("\n").append(state).append(" | ")
+                .append(manifest.id).append(" | ").append(manifest.name)
+                .append(" | 版本 ").append(manifest.version)
+        }
+        val declaredIds = declaredPlugins.map { it.id }.toSet()
+        pluginEntries.filter { it.manifest.id !in declaredIds }.forEach { entry ->
+            append("\n运行时注册·非当前构建声明 | ")
+                .append(entry.manifest.id).append(" | ").append(entry.manifest.name)
+        }
         append("\n[核心默认工具]")
         coreTools.sortedBy { it.nameEn }.forEach {
             append("\n").append(it.nameEn).append(" | ").append(it.name)

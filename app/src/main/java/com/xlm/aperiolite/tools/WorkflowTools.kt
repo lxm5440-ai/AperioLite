@@ -16,6 +16,10 @@ import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.DirectRouter
+import com.xlm.aperiolite.core.PermissionBoundary
+import com.xlm.aperiolite.core.BoundaryDecision
+import com.xlm.aperiolite.core.BoundaryFacts
+import com.xlm.aperiolite.core.RequestSource
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.ServiceGuard
 import com.xlm.aperiolite.core.onceFinisher
@@ -335,13 +339,29 @@ internal val WORKFLOW_UNATTENDED_ALLOW = setOf(
 
 internal fun workflowDangerReason(tool: Tool, cmd: String,
                                   manual: Boolean): String {
-    // 删限制：无人值守白名单/危险词全删，用户自己建的
-    // 工作流到点照跑；只留付款跳过、毁系统拒绝
-    if (needsPaymentConfirm(tool, cmd))
-        return "可能扣费/付款，工作流里没有确认通道，不执行，要用时当面说"
-    if (tool.safe().risk == Risk.BLOCK)
-        return "属于禁止操作，不执行"
-    return ""
+    // 工作流没有本机确认回路：统一走无人值守裁决。
+    // harmless 仅表达旧实现原本允许的范围，避免借收口新增白名单门槛。
+    val payment = needsPaymentConfirm(tool, cmd)
+    val destroys = tool.safe().risk == Risk.BLOCK
+    return when (val decision = PermissionBoundary.decide(
+        RequestSource.UNATTENDED,
+        BoundaryFacts(
+            destroysSystem = destroys,
+            paymentFinalStep = payment,
+            costBearing = payment,
+            harmless = !payment && !destroys
+        )
+    )) {
+        BoundaryDecision.Allow -> ""
+        is BoundaryDecision.Confirm ->
+            "需要确认（" + decision.reason + "），工作流没有确认通道，未执行"
+        is BoundaryDecision.Refuse ->
+            if (decision.reason == PermissionBoundary.REASON_DESTROY)
+                "属于禁止操作，不执行"
+            else if (payment)
+                "可能扣费/付款，工作流里没有确认通道，不执行，要用时当面说"
+            else "统一权限边界拒绝无人值守执行，未执行"
+    }
 }
 
 object WorkflowTools {

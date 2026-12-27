@@ -314,9 +314,13 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
         ExternalTaint.needsConfirm(
             t.nameEn, arg, userText, effectiveTainted)
     val decision = com.xlm.aperiolite.core.PermissionBoundary.decide(
-        source = if (effectiveTainted || mailNeedsConfirm)
-            com.xlm.aperiolite.core.RequestSource.EXTERNAL_CONTENT
-        else com.xlm.aperiolite.core.RequestSource.MODEL,
+        source = when {
+            effectiveTainted || mailNeedsConfirm ->
+                com.xlm.aperiolite.core.RequestSource.EXTERNAL_CONTENT
+            com.xlm.aperiolite.core.PluginRegistry.isRegisteredTool(t.nameEn) ->
+                com.xlm.aperiolite.core.RequestSource.PLUGIN
+            else -> com.xlm.aperiolite.core.RequestSource.MODEL
+        },
         facts = com.xlm.aperiolite.core.BoundaryFacts(
             destroysSystem = t.risk == Risk.BLOCK,
             paymentFinalStep = paymentConfirmNeeded(t, arg),

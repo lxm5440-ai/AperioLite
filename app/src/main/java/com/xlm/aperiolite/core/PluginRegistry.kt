@@ -42,6 +42,8 @@ object PluginRegistry {
         val manifest: PluginManifest, val plugin: Plugin, val tools: List<Tool>
     )
     private val plugins = mutableListOf<Entry>()
+    // 当前构建声明的插件包目录：与运行注册表分离，便于区分代码存在/注册成功/启用。
+    private val declared = LinkedHashMap<String, PluginManifest>()
     private val enabled = mutableSetOf<String>()
     private val nameEnPattern = Regex("[a-zA-Z0-9_-]{1,64}")
     // 注册查重集合随注册/删除增量维护：启动注册几十个包时
@@ -110,6 +112,23 @@ object PluginRegistry {
         activeCache = null
         return ToolResult(true, "插件「${manifest.name}」已注册，启用后可用")
     }
+
+    /** 更新当前构建声明目录；版本/成员变化时请求能力档案重建。 */
+    @Synchronized fun setDeclaredManifests(manifests: List<PluginManifest>) {
+        val next = LinkedHashMap<String, PluginManifest>()
+        manifests.forEach { manifest -> if (manifest.id.isNotBlank()) next[manifest.id] = manifest }
+        val changed = declared != next
+        declared.clear(); declared.putAll(next)
+        if (changed) {
+            CapabilityScanner.invalidate()
+            PluginRefreshSignal.tick++
+        }
+    }
+
+    @Synchronized fun declaredManifests(): List<PluginManifest> = declared.values.toList()
+
+    /** 判断工具是否来自已注册插件；不把默认核心工具误标为插件。 */
+    @Synchronized fun isRegisteredTool(nameEn: String): Boolean = nameEn in registeredNameEn
 
     @Synchronized fun setEnabled(id: String, on: Boolean) {
         val changed = if (on) enabled.add(id) else enabled.remove(id)
