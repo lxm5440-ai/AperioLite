@@ -1233,8 +1233,24 @@ private fun selfManageTool() = Ap1Tool(
             connectorHealth?.summaryLine ?: "状态读取失败")
             .append("\n")
         append("- 浏览器任务：").append(browser?.taskStatus?.name ?: "状态不可读")
-        if (browser != null && browser.currentStep.isNotBlank()) {
-            append("；当前步骤：").append(browser.currentStep.take(100))
+        if (browser != null) {
+            if (browser.currentStep.isNotBlank()) {
+                append("；当前步骤：").append(browser.currentStep.take(100))
+            }
+            if (browser.pageTitle.isNotBlank()) {
+                append("；页面：").append(browser.pageTitle.take(80))
+            }
+            if (browser.pageUrl.isNotBlank()) {
+                append("；网址：").append(BrowserAutomation.redactUrl(browser.pageUrl).take(160))
+            }
+            if (browser.needUser && browser.needUserReason.isNotBlank()) {
+                append("；等待用户处理：").append(browser.needUserReason.take(100))
+            }
+            if (browser.lastUpdated > 0L) {
+                val ageSeconds = ((System.currentTimeMillis() - browser.lastUpdated)
+                    .coerceAtLeast(0L)) / 1000L
+                append("；状态更新于 ").append(ageSeconds).append(" 秒前")
+            }
         }
         append("\n")
         append("- Skill：").append(
@@ -1448,7 +1464,8 @@ private fun selfSettingTool() = Ap1Tool(
                 ToolResult(false, "自动记忆关闭失败，已尝试恢复原值")
             }
         }
-        ("应用主题" in raw || "主题改成" in raw || "主题设为" in raw) -> {
+        ("应用主题" in raw || "主题改成" in raw || "主题设为" in raw ||
+            "主题换成" in raw || "主题设成" in raw) -> {
             val themeValue = when {
                 "浅蓝" in raw || "天蓝" in raw || "sky" in raw -> "sky"
                 "奶油" in raw || "米色" in raw || "cream" in raw -> "cream"
