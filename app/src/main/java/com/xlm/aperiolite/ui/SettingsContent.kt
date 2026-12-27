@@ -156,6 +156,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                 "appearance" -> "外观"
                                 "general" -> "通用"
                                 "memory" -> "记忆"
+                                "learning" -> "自主学习"
                                 "account" -> "连接器"
                                 "backup" -> "备份"
                                 "log" -> "日志"
@@ -182,6 +183,8 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     Triple("general", "通用", ""),
                                     Triple("memory", "记忆",
                                         if (autoMemoryOn) "开" else "关"),
+                                    Triple("learning", "自主学习",
+                                        if (com.xlm.aperiolite.data.LearningStore(this@settingsContent).enabled) "开" else "关"),
                                     Triple("permissions", "权限", "")
                                 ),
                                 // 低频收深处：默认收起，点展开才
@@ -1317,6 +1320,87 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         }
                         }
         }
+
+        // 独立自主学习：与普通记忆分库，切换模型不迁移、不丢失。
+        val settingsLearning: @Composable ColumnScope.() -> Unit = {
+            if (settingsSection == "learning") {
+                val learning = remember { LearningStore(this@settingsContent) }
+                var learningEnabled by remember { mutableStateOf(learning.enabled) }
+                var applyEnabled by remember { mutableStateOf(learning.applyEnabled) }
+                var records by remember { mutableStateOf(learning.entries()) }
+                var confirmClear by remember { mutableStateOf(false) }
+                SectionCard("AP 自主学习", "独立本地学习库 · 不进入普通记忆 · 不训练模型权重",
+                    listOf(Color.White.copy(alpha = 0.94f), Color(0xFFDCEBFF))) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("后台自主学习", color = Ink, fontSize = 15.sp)
+                            Text("从明确纠错和经验记录中持续积累", color = SubInk, fontSize = 12.sp)
+                        }
+                        CompactSwitch(checked = learningEnabled, onCheckedChange = {
+                            learningEnabled = it
+                            learning.enabled = it
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("将学习经验应用到模型", color = Ink, fontSize = 15.sp)
+                            Text("关闭后保留数据，但不注入当前模型", color = SubInk, fontSize = 12.sp)
+                        }
+                        CompactSwitch(checked = applyEnabled, onCheckedChange = {
+                            applyEnabled = it
+                            learning.applyEnabled = it
+                        })
+                    }
+                    Text("学习记录：${records.size} 条 · 独立保存在本机，更换模型仍可继承",
+                        color = SubInk, fontSize = 12.sp)
+                    if (records.isEmpty()) {
+                        Text("暂无学习记录。明确纠错或使用「自主学习记录」工具后会逐步积累。",
+                            color = SubInk, fontSize = 13.sp)
+                    } else {
+                        records.take(80).forEach { entry ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.topic + " · " + entry.content,
+                                        color = Ink, fontSize = 13.sp,
+                                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text("观察 ${entry.observations} 次 · 成功 ${entry.successes} · 失败 ${entry.failures} · 置信度 ${(entry.confidence * 100).toInt()}%",
+                                        color = SubInk, fontSize = 11.sp)
+                                }
+                                Text("删除", color = Coral, fontSize = 13.sp,
+                                    modifier = Modifier.clickable {
+                                        learning.delete(entry.id)
+                                        records = learning.entries()
+                                    }.padding(8.dp))
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { records = learning.entries() }) {
+                            Text("刷新")
+                        }
+                        OutlinedButton(onClick = { confirmClear = true }) {
+                            Text("清空学习库", color = Coral)
+                        }
+                    }
+                }
+                if (confirmClear) {
+                    AlertDialog(
+                        onDismissRequest = { confirmClear = false },
+                        title = { Text("清空自主学习库？") },
+                        text = { Text("只删除独立学习记录，不影响普通记忆和聊天历史。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                if (learning.clear()) records = emptyList()
+                                confirmClear = false
+                            }) { Text("清空", color = Coral) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                        }
+                    )
+                }
+            }
+        }
         // 应用接入分区
         val settingsAppAccess: @Composable ColumnScope.() -> Unit = {
                         if (settingsSection == "appaccess") {
@@ -1577,6 +1661,7 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                         settingsGeneral()
                         settingsWidgetSection(s)
                         settingsMemory()
+                        settingsLearning()
                         settingsAppAccess()
                         settingsMid(this, s)
                         settingsDeviceLink(s)
