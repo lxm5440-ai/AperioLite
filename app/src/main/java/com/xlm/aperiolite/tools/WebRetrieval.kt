@@ -220,6 +220,7 @@ object WebRetrieval {
             try {
                 AppExecutors.io.execute(mine)
             } catch (e: RejectedExecutionException) {
+                mine.cancel(false) // 唤醒已拿到该 FutureTask 的等待者
                 inflight.remove(key, mine)
                 AppLog.log("WebRetrieval", "联网任务队列繁忙，未启动重复请求")
                 return Outcome(false, "联网任务排队繁忙，请稍后重试",
