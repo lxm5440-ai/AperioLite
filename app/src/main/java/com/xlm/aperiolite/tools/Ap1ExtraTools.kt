@@ -1013,10 +1013,28 @@ private fun selfManageTool() = Ap1Tool(
 
 
 /** 插件状态与开关：只操作已注册插件，禁止关闭承载本工具的自我管理包。 */
+private fun selfPluginStatusTool() = Ap1Tool(
+    "插件状态", "self_plugin_status",
+    "只读查询所有已注册插件的启用状态，不修改任何配置。例：查看插件状态。",
+    listOf("查看插件状态", "插件状态", "有哪些插件", "哪些插件已启用"),
+    Risk.SAFE
+) { _, _ ->
+    val manifests = PluginRegistry.manifests()
+    if (manifests.isEmpty()) ToolResult(false, "插件注册表当前为空，无法读取插件状态")
+    else ToolResult(true, buildString {
+        append("插件状态（").append(manifests.size).append(" 个）：\n")
+        manifests.sortedBy { it.name }.forEach { item ->
+            append(if (PluginRegistry.isEnabled(item.id)) "已启用" else "已关闭")
+                .append(" · ").append(item.name).append("（").append(item.id).append("）")
+                .append(if (item.essential) " · 必要" else "").append("\n")
+        }
+    })
+}
+
 private fun selfPluginControlTool() = Ap1Tool(
     "插件管理", "self_plugin_control",
-    "查看插件状态，或在用户明确要求并确认后启用/关闭插件。例：查看插件状态；启用插件 浏览器深度；关闭插件 xxx。不能关闭承载自身管理工具的 ap1_self。",
-    listOf("查看插件状态", "插件状态", "启用插件", "开启插件", "关闭插件", "禁用插件"),
+    "在用户明确要求并确认后启用/关闭已注册插件。例：启用插件 浏览器深度；关闭插件 xxx。不能关闭承载自身管理工具的 ap1_self。",
+    listOf("启用插件", "开启插件", "关闭插件", "禁用插件"),
     Risk.CONFIRM
 ) { ctx, text ->
     val raw = text.trim()
@@ -1024,17 +1042,7 @@ private fun selfPluginControlTool() = Ap1Tool(
     val manifests = PluginRegistry.manifests()
     val wantsOn = listOf("启用", "开启").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
     val wantsOff = listOf("关闭", "禁用").any { raw.startsWith(it + "插件") || raw.startsWith(it) && "插件" in raw }
-    if (!wantsOn && !wantsOff) {
-        if (manifests.isEmpty()) return@Ap1Tool ToolResult(false, "插件注册表当前为空，无法读取插件状态")
-        return@Ap1Tool ToolResult(true, buildString {
-            append("插件状态（").append(manifests.size).append(" 个）：\n")
-            manifests.sortedBy { it.name }.forEach { item ->
-                append(if (PluginRegistry.isEnabled(item.id)) "已启用" else "已关闭")
-                    .append(" · ").append(item.name).append("（").append(item.id).append("）")
-                    .append(if (item.essential) " · 必要" else "").append("\n")
-            }
-        })
-    }
+    if (!wantsOn && !wantsOff) return@Ap1Tool ToolResult(false, "请明确说启用还是关闭插件，未修改")
     val targetText = raw.replaceFirst(Regex("^(启用|开启|关闭|禁用)\\s*插件?\\s*"), "").trim()
         .trim('：', ':', '。', '！', '!')
     if (targetText.isBlank()) return@Ap1Tool ToolResult(false, "没有识别到插件名称或编号，未修改")
@@ -1258,7 +1266,7 @@ object Ap1ExtraTools {
         ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
-            listOf(selfManageTool(), selfSettingTool(), selfPluginControlTool()),
+            listOf(selfManageTool(), selfSettingTool(), selfPluginStatusTool(), selfPluginControlTool()),
             "AP1自我状态读取与低风险设置控制"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
