@@ -1,5 +1,11 @@
 package com.xlm.aperiolite.data
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexDataGuards1 by lazy { Regex("\\[生成(图片|视频)：[^\\]]+\\]") }
+private val cachedOptRegexDataGuards2 by lazy { Regex("[\u200B-\u200D\uFEFF\u2060]") }
+private val cachedOptRegexDataGuards3 by lazy { Regex("\n{3,}") }
+private val cachedOptRegexDataGuards4 by lazy { Regex("[\\s，。！？、,.!?~～]") }
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexDataGuards1 by lazy { Regex("(?m)^\\d+\\. 「[^」]+」") }
 private val cachedRegexDataGuards2 by lazy { Regex("^[\\w.$]+(Exception|Error)(:.*)?$") }
@@ -59,7 +65,7 @@ private val cachedRegexDataGuards40 by lazy { Regex(
  * 同角色连发合并、开头不留没头没尾的助手回复，严格接口也不容易报错。
  */
 private val GENERATED_MEDIA_MARKER_RE =
-    Regex("\\[生成(图片|视频)：[^\\]]+\\]")
+    cachedOptRegexDataGuards1
 
 /**
  * 两区上下文隔离（第一批）：工具原始输出只给用户看、进调试
@@ -602,7 +608,7 @@ object FakeToolCallGuard {
     private val directLabelStrip = Regex(
         "[【\\[〔（(]\\s*直\\s*达\\s*执\\s*行\\s*(失败|有失败)?" +
         "\\s*[·:：|｜\\-—/、,，]?[^】\\]）)]*[】\\]）)]")
-    private val zeroWidth = Regex("[\u200B-\u200D\uFEFF\u2060]")
+    private val zeroWidth = cachedOptRegexDataGuards2
     // 模型曾把核心工具误说成「服务端本轮只给 4 个」，又把其余
     // 插件工具说成不在会话/中转接口里、调不了。实际 tools 参数
     // 给的是核心+已启用插件同一份清单；这类假分层正文要拦，
@@ -842,7 +848,7 @@ object FakeToolCallGuard {
     private val stopTailRe = Regex("\\n?（已停止）\\s*$")
     private val mergeTailRe =
         Regex("\\n?（你中途补充，已合并处理）\\s*$")
-    private val blankLinesRe = Regex("\n{3,}")
+    private val blankLinesRe = cachedOptRegexDataGuards3
 
     fun containsCompletionClaim(text: String, userText: String = ""):
     Boolean {
@@ -1268,7 +1274,7 @@ object RefusalGuard {
 * 系统明说未执行，不许落回模型让它假报。否定（不要全删）不合成。
 */
 object ContextualDelete {
-    private val cleanRe = Regex("[\\s，。！？、,.!?~～]")
+    private val cleanRe = cachedOptRegexDataGuards4
     private val intentRe = Regex(
         "^(好|好的|嗯|行|可以|那就)?(现在就|现在)?(把)?" +
         "(上面那些|上面这些|刚才那些|刚才这些|刚才那个|这些|那些|它们|它|这个|那个)?" +

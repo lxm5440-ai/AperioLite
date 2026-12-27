@@ -14,6 +14,10 @@ import com.xlm.aperiolite.core.Stop
 import java.io.File
 import java.util.Locale
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexBuiltinFileOps1 by lazy { Regex("[-_ ]v?\\d+(?:\\.\\d+)+") }
+private val cachedOptRegexBuiltinFileOps2 by lazy { Regex("[-_ ]v?(\\d+(?:\\.\\d+)+)") }
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexBuiltinFileOps1 by lazy { Regex("\\.([a-zA-Z0-9]{2,5})\\b") }
 private val cachedRegexBuiltinFileOps2 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5]+|" +
@@ -958,7 +962,7 @@ internal fun oldPackageGroupKey(name: String): String? {
     var base = raw.dropLast(ext.length + 1)
     val copy = Regex("\\s*\\(\\d+\\)$").find(base)
     if (copy != null) base = base.dropLast(copy.value.length)
-    val ver = Regex("[-_ ]v?\\d+(?:\\.\\d+)+")
+    val ver = cachedOptRegexBuiltinFileOps1
         .find(base)
     val prefix = if (ver != null) base.substring(0, ver.range.first)
         .trim('-', '_', ' ') else base.trim()
@@ -974,7 +978,7 @@ internal fun isOldPackageCopy(name: String): Boolean =
 
 /** 文件名里的版本号（数值元组）；没版本返回空（副本按最旧）。 */
 internal fun packageVersionOf(name: String): List<Int> {
-    val m = Regex("[-_ ]v?(\\d+(?:\\.\\d+)+)")
+    val m = cachedOptRegexBuiltinFileOps2
         .find(name) ?: return emptyList()
     return m.groupValues[1].split(".").mapNotNull { it.toIntOrNull() }
 }

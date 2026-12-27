@@ -7,6 +7,17 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import java.io.File
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexCodePreviewTools1 by lazy { Regex("^准备(?:逐个)?调用\\s*\\d+\\s*个工具.*") }
+private val cachedOptRegexCodePreviewTools2 by lazy { Regex("^收到你的话[（(](?:语音|打字)[）)].*") }
+private val cachedOptRegexCodePreviewTools3 by lazy { Regex("^[（(]?系统计数[:：].*") }
+private val cachedOptRegexCodePreviewTools4 by lazy { Regex("\\s*[（(]系统计数[:：][^）)]*[）)]") }
+private val cachedOptRegexCodePreviewTools5 by lazy { Regex("^(?:>\\s*|[-*+]\\s+|•\\s*)+") }
+private val cachedOptRegexCodePreviewTools6 by lazy { Regex("^🕐\\s*\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[·|]\\s*") }
+private val cachedOptRegexCodePreviewTools7 by lazy { Regex("^【(?:内部)?过程】\\s*") }
+private val cachedOptRegexCodePreviewTools8 by lazy { Regex("\\s*[（(](?:已收到状态确认|已回读核对)[）)]") }
+private val cachedOptRegexCodePreviewTools9 by lazy { Regex("^\\[工具观察[^\\]]*\\].*") }
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexCodePreviewTools1 by lazy { Regex("```(?:html|javascript|js)?\\s*\\n" +
             "([\\s\\S]*?)```") }
@@ -29,7 +40,7 @@ private val cachedRegexCodePreviewTools9 by lazy { Regex("^工具跑完[:：].*"
 private val cachedRegexCodePreviewTools10 by lazy {
     Regex("^正在调用工具(?:「[^」]+」.*|…|\\.\\.\\.|[（(].*)?$") }
 private val cachedRegexCodePreviewTools11 by lazy {
-    Regex("^准备(?:逐个)?调用\\s*\\d+\\s*个工具.*") }
+    cachedOptRegexCodePreviewTools1 }
 private val cachedRegexCodePreviewTools12 by lazy { Regex("^模型决定调用\\s*\\d+\\s*个工具.*") }
 private val cachedRegexCodePreviewTools13 by lazy {
     Regex("^选工具模型(?:判断[:：].*|没连上[:：].*|" +
@@ -42,7 +53,7 @@ private val cachedRegexCodePreviewTools15 by lazy {
 private val cachedRegexCodePreviewTools16 by lazy {
     Regex("^调用聊天模型(?:（[^）]*）.*|汇总.*|生成回复.*)?$") }
 private val cachedRegexCodePreviewTools17 by lazy {
-    Regex("^收到你的话[（(](?:语音|打字)[）)].*") }
+    cachedOptRegexCodePreviewTools2 }
 private val cachedRegexCodePreviewTools18 by lazy {
     Regex("^这(?:一)?步(?:已|耗时|用时)\\s*[:：]?\\s*" +
         DUR_PATTERN + ".*") }
@@ -61,7 +72,7 @@ private val cachedRegexCodePreviewTools21 by lazy {
 private val cachedRegexCodePreviewTools22 by lazy { Regex("^（\\d+/\\d+）正在.*") }
 private val cachedRegexCodePreviewTools23 by lazy { Regex("^\\(\\d+/\\d+\\)\\s*正在.*") }
 private val cachedRegexCodePreviewTools24 by lazy {
-    Regex("^[（(]?系统计数[:：].*") }
+    cachedOptRegexCodePreviewTools3 }
 private val cachedRegexCodePreviewTools25 by lazy { Regex("\n{3,}") }
 // 工具完成/失败步：带（英文名）才算过程行；不带英文名
 // 的「x」失败：原因 是结果说明，保留（失败原因主体）
@@ -148,14 +159,14 @@ private val cachedRegexCodePreviewTools46 by lazy {
     Regex("^正在[^\\n]{0,40}\\s*[·|]\\s*" + DUR_PATTERN + "$") }
 // 行内系统计数括注：只删括注，保留同行结果
 private val cachedRegexCodePreviewTools47 by lazy {
-    Regex("\\s*[（(]系统计数[:：][^）)]*[）)]") }
+    cachedOptRegexCodePreviewTools4 }
 // 匹配前剥的装饰：列表符/引用/时钟摘要头/过程标签/加粗
 private val cachedRegexCodePreviewTools48 by lazy {
-    Regex("^(?:>\\s*|[-*+]\\s+|•\\s*)+") }
+    cachedOptRegexCodePreviewTools5 }
 private val cachedRegexCodePreviewTools49 by lazy {
-    Regex("^🕐\\s*\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[·|]\\s*") }
+    cachedOptRegexCodePreviewTools6 }
 private val cachedRegexCodePreviewTools50 by lazy {
-    Regex("^【(?:内部)?过程】\\s*") }
+    cachedOptRegexCodePreviewTools7 }
 private val cachedRegexCodePreviewTools51 by lazy {
     Regex("^参数[:：].*$") }
 // 内部判断话术永不上屏（兜底）：疑问/否定判定是路由
@@ -190,7 +201,7 @@ private val cachedRegexCodePreviewTools54 by lazy {
 // 结论不上屏，主体结果保留；括号里还有真信息时
 // 只删尾巴一段（123 字节，已回读核对）->（123 字节）
 private val cachedRegexCodePreviewTools55 by lazy {
-    Regex("\\s*[（(](?:已收到状态确认|已回读核对)[）)]") }
+    cachedOptRegexCodePreviewTools8 }
 private val cachedRegexCodePreviewTools56 by lazy {
     Regex("[，,；;]\\s*(?:已收到状态确认|已回读核对)" +
         "(?=[）)])") }
@@ -206,7 +217,7 @@ private val cachedRegexCodePreviewTools59 by lazy {
     Regex("^[●✓✕✗■]\\s*[^·|]{1,24}[·|]\\s*已用时\\s*" +
         DUR_PATTERN + ".*$") }
 private val cachedRegexCodePreviewTools60 by lazy {
-    Regex("^\\[工具观察[^\\]]*\\].*") }
+    cachedOptRegexCodePreviewTools9 }
 private val cachedRegexCodePreviewTools61 by lazy {
     Regex("^\\[状态\\].*\\bstatus=(?:done|partial|failed|" +
         "refused|cancelled)\\b.*") }

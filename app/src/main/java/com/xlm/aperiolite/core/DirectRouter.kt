@@ -4,6 +4,10 @@ import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.safe
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexDirectRouter1 by lazy { Regex("[；;。\\n，,、]|然后|接着|顺便|还有") }
+private val cachedOptRegexDirectRouter2 by lazy { Regex("[，,。]") }
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexDirectRouter1 by lazy { Regex("角色[：:]") }
 private val cachedRegexDirectRouter2 by lazy { Regex("^(?:来|整|做|拍)(?:一)?段.{2,40}$") }
@@ -63,7 +67,7 @@ object DirectRouter {
         "写个", "保存为", "存成", "填入", "录入", "登记",
         "念一下", "读一下", "朗读", "记账", "记一笔")
     private val PART_SPLIT_RE =
-        Regex("[；;。\\n，,、]|然后|接着|顺便|还有")
+        cachedOptRegexDirectRouter1
     // 概念疑问基础词表（问原理/方式/教程不是办事指令）：
     // 以前 PcControl/Workflow/BuiltinPlugins/FileOffice/
     // ImageEdit/VideoWatermark/Tools 各写一份近同清单，现收
@@ -741,7 +745,7 @@ object DirectRouter {
         if (listOf("然后", "接着", "顺便", "随后", "之后再")
                 .any { it in s }) return true
         if ("；" in s || ";" in s) return true
-        val parts = s.split(Regex("[，,。]"))
+        val parts = s.split(cachedOptRegexDirectRouter2)
             .map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.size > 1 && parts.drop(1).any { p ->
                 SECOND_CLAUSE_HEADS.any { p.startsWith(it) } }) return true

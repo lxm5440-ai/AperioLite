@@ -2534,7 +2534,7 @@ class MainActivity : ComponentActivity() {
                     onProgress = { tool, arg, index, all ->
                         traceStep("（" + index + "/" + all + "）" +
                             toolActionLabel(tool, arg).removeSuffix("…") +
-                            "（" + tool.nameEn + "），参数：" + arg.take(100))
+                            "（" + tool.nameEn + "），参数：" + arg.replace("\\/", "/").take(220))
                         runOnUiThread {
                             if (callActive && gen == callGen) {
                                 activity = "通话中，（" + index + "/" +
@@ -4888,7 +4888,7 @@ class MainActivity : ComponentActivity() {
                 // 不知道进行到哪一步、这步等了多久
                 beginStreaming("assistant", toolProgress = true)
                 traceStep("直达调用工具「" + tool.name + "」（" + tool.nameEn +
-                    "），参数：" + directText.take(100))
+                    "），参数：" + directText.replace("\\/", "/").take(220))
                 // gen 即本任务开始（上面 Stop.reset 后）领的停止
                 // 令牌（Stop.token() 就是当前代次），传给执行层
                 val gen = Stop.token()
@@ -6382,7 +6382,7 @@ class MainActivity : ComponentActivity() {
             val stopToken = Stop.token()
             activity = toolActionLabel(tool, text)
             traceStep(toolActionLabel(tool, text).removeSuffix("…") +
-                "（" + tool.nameEn + "），参数：" + text.take(100))
+                "（" + tool.nameEn + "），参数：" + text.replace("\\/", "/").take(220))
             val gen = toolGen
             val unlisten = ToolProgress.listen { progressText ->
                 traceStep(progressText)
@@ -6583,7 +6583,7 @@ class MainActivity : ComponentActivity() {
                         traceStep("（" + index + "/" + all + "）" +
                             toolActionLabel(tool, arg).removeSuffix("…") +
                             "（" + tool.nameEn + "），参数：" +
-                            arg.take(100))
+                            arg.replace("\\/", "/").take(220))
                         runOnUiThread {
                             if (gen == toolGen) activity =
                                 if (all > 1) "（" + index + "/" + all +

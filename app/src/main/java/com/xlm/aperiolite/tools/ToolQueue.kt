@@ -9,6 +9,15 @@ import com.xlm.aperiolite.data.RestoreGate
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.Lock
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexToolQueue1 by lazy { Regex("([a-z0-9])([A-Z])") }
+private val cachedOptRegexToolQueue2 by lazy { Regex("[\\s\\-]+") }
+private val cachedOptRegexToolQueue3 by lazy { Regex("成功\\s*[1-9][0-9]*\\s*件，失败\\s*0\\s*件") }
+private val cachedOptRegexToolQueue4 by lazy { Regex("\"[a-z_][a-z0-9_]*\"\\s*:") }
+private val cachedOptRegexToolQueue5 by lazy { Regex("[\\s，。；、,.!?！？:：;\"'“”‘’()（）\\[\\]{}<>《》/\\\\|_-]+") }
+private val cachedOptRegexToolQueue6 by lazy { Regex("成功\\s*(\\d+)\\s*件，失败\\s*(\\d+)\\s*件") }
+private val cachedOptRegexToolQueue7 by lazy { Regex("[0-9]+(?:\\.[0-9]+)?\\s*(?:毫秒|秒|分钟|MB|KB|GB|mb|kb|gb|%)") }
+
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexToolQueue1 by lazy { Regex("\\s+") }
 private val cachedRegexToolQueue2 by lazy { Regex("【失败恢复】[^\n]*(\n(?!\\d+\\. 「)[^\n]*)*") }
@@ -1060,8 +1069,8 @@ internal fun normalizeLoopToolName(raw: String): String {
         "读文件" to "read_file", "删文件" to "delete_files",
         "下一首" to "media_next", "上一首" to "media_prev")
     aliases[t]?.let { return it }
-    return t.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2")
-        .replace(Regex("[\\s\\-]+"), "_").lowercase().trim('_')
+    return t.replace(cachedOptRegexToolQueue1, "$1_$2")
+        .replace(cachedOptRegexToolQueue2, "_").lowercase().trim('_')
 }
 
 /**
@@ -1178,7 +1187,7 @@ object ReadOnlySuccessClosure {
     /** 观察头全成功口径（与 toolLoopObservation 同源文案）：
      *  成功件>0 且失败 0。 */
     fun isAllSuccessObservation(observation: String): Boolean =
-        Regex("成功\\s*[1-9][0-9]*\\s*件，失败\\s*0\\s*件")
+        cachedOptRegexToolQueue3
             .containsMatchIn(observation)
 
     /** 只读全成功 = 收口：再原样调只会拿到同一份结果，
@@ -1334,13 +1343,13 @@ internal fun canonicalLoopArgs(args: String): String {
     var t = args.lowercase()
     // JSON 键名不算对象差异：{"query":"天气"} 与
     // {"q":"天气"} 同一件事
-    t = t.replace(Regex("\"[a-z_][a-z0-9_]*\"\\s*:"), " ")
+    t = t.replace(cachedOptRegexToolQueue4, " ")
     for (f in listOf("请帮我", "帮我", "麻烦你", "麻烦", "请",
             "一下", "一下吧", "吧", "呢", "啊", "扫描手机并",
             "扫描手机", "手机存储里", "手机里", "包括",
             "等所有文件夹里的", "所有文件夹里的"))
         t = t.replace(f, "")
-    t = t.replace(Regex("[\\s，。；、,.!?！？:：;\"'“”‘’()（）\\[\\]{}<>《》/\\\\|_-]+"), "")
+    t = t.replace(cachedOptRegexToolQueue5, "")
     return t
 }
 
@@ -1511,7 +1520,7 @@ fun isToolLoopNoProgressWindow(
 internal fun loopObservationMadeProgress(text: String): Boolean {
     if (isZeroDeleteResult(text)) return false
     if (isScanIncomplete(text)) return false
-    val m = Regex("成功\\s*(\\d+)\\s*件，失败\\s*(\\d+)\\s*件")
+    val m = cachedOptRegexToolQueue6
         .find(text)
     if (m != null) {
         val ok = m.groupValues[1].toIntOrNull() ?: 0
@@ -1541,7 +1550,7 @@ internal fun normalizeLoopObservation(text: String): String {
         else t.substring(0, markerAt)
     }
     return t.replace(
-        Regex("[0-9]+(?:\\.[0-9]+)?\\s*(?:毫秒|秒|分钟|MB|KB|GB|mb|kb|gb|%)"),
+        cachedOptRegexToolQueue7,
         "#").trimEnd()
 }
 

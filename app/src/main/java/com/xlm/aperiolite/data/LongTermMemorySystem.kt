@@ -8,6 +8,9 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 
+// 高频常量正则统一缓存（避免函数内重复编译）
+private val cachedOptRegexLongTermMemorySystem1 by lazy { Regex("[。！？!?\\n]+") }
+
 enum class MemoryCategory {
     USER_PREFERENCE,
     PERSONAL_PROFILE,
@@ -308,7 +311,7 @@ class LongTermMemorySystem(
 
     /** 从用户对话句子中本地提取长期偏好或档案（零模型调用，自动过滤敏感串）。 */
     fun extractFromUserUtterance(utterance: String): List<LongTermMemoryEntry> {
-        val sentences = utterance.split(Regex("[。！？!?\\n]+"))
+        val sentences = utterance.split(cachedOptRegexLongTermMemorySystem1)
             .map { it.trim() }
             .filter { it.length in 4..200 }
         val saved = ArrayList<LongTermMemoryEntry>()
