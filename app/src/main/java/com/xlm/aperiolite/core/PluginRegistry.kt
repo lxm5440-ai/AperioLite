@@ -170,6 +170,24 @@ object PluginRegistry {
         }
     }
 
+    /** MCP 目录由最近一次本地验证快照驱动，刷新时只替换 MCP 项。 */
+    @Synchronized fun replaceDeclaredMcpManifests(manifests: List<PluginManifest>) {
+        val next = LinkedHashMap<String, PluginManifest>()
+        declared.values.filter { it.source != "MCP远程" }
+            .forEach { next[it.id] = it }
+        manifests.forEach { manifest ->
+            if (manifest.id.isNotBlank() && manifest.source == "MCP远程")
+                next[manifest.id] = manifest
+        }
+        registrationIssues.keys.removeAll { id ->
+            declared[id]?.source == "MCP远程" && id !in next
+        }
+        if (next != declared) {
+            declared.clear(); declared.putAll(next)
+            invalidateCapabilityCatalog()
+        }
+    }
+
     /** 判断工具是否来自已注册插件；不把默认核心工具误标为插件。 */
     @Synchronized fun isRegisteredTool(nameEn: String): Boolean = nameEn in registeredNameEn
 

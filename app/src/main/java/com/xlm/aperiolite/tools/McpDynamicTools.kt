@@ -21,6 +21,7 @@ internal object McpDynamicTools {
         PluginRegistry.manifests()
             .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
             .forEach { PluginRegistry.unregister(it.id) }
+        PluginRegistry.replaceDeclaredMcpManifests(emptyList())
     }
 
     fun sync(ctx: Context, hostVersionCode: Int) {
@@ -29,6 +30,7 @@ internal object McpDynamicTools {
         PluginRegistry.manifests().filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
             .forEach { PluginRegistry.unregister(it.id) }
 
+        val declaredMcp = mutableListOf<PluginManifest>()
         McpManager.listServers(ctx).filter { server ->
             server.enabled && McpManager.canInvokeTools(
                 server.lastCheckedAtMs, server.lastError)
@@ -55,11 +57,14 @@ internal object McpDynamicTools {
                     server.name.take(40) + "」的动态工具目录",
                 source = "MCP远程"
             )
+            declaredMcp += manifest
             val result = PluginRegistry.register(manifest, plugin, hostVersionCode)
             if (result.ok || "已注册" in result.text) {
                 PluginRegistry.setEnabled(packId, true)
             }
         }
+        // 失败的远端包也进入声明目录，self_manifest 才能显示失败原因。
+        PluginRegistry.replaceDeclaredMcpManifests(declaredMcp)
     }
 
     internal fun toolNameFor(serverName: String, remoteName: String): String {

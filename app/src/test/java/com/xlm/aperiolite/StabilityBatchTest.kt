@@ -279,4 +279,28 @@ class StabilityBatchTest {
         assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
     }
 
+    @Test
+    fun mcpDeclaredRefreshPreservesBuiltinAndCodeInventories() {
+        PluginRegistry.clearAll()
+        val builtin = PluginManifest(
+            id = "inventory_builtin", name = "内置", version = "1",
+            apiVersion = 1, minHostVersionCode = 1, source = "内置"
+        )
+        val code = PluginManifest(
+            id = "inventory_code", name = "用户代码", version = "1",
+            apiVersion = 1, minHostVersionCode = 1, source = "粘贴代码"
+        )
+        val mcp = PluginManifest(
+            id = "mcp_server_test", name = "MCP测试", version = "1",
+            apiVersion = 1, minHostVersionCode = 1, source = "MCP远程"
+        )
+        PluginRegistry.setDeclaredManifests(listOf(builtin, code), 300)
+        PluginRegistry.replaceDeclaredMcpManifests(listOf(mcp))
+        assertEquals(setOf(builtin.id, code.id, mcp.id),
+            PluginRegistry.declaredManifests().map { it.id }.toSet())
+        PluginRegistry.replaceDeclaredMcpManifests(emptyList())
+        assertEquals(setOf(builtin.id, code.id),
+            PluginRegistry.declaredManifests().map { it.id }.toSet())
+    }
+
 }
