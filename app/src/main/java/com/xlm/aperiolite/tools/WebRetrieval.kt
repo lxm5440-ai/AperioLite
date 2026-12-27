@@ -67,6 +67,27 @@ object WebRetrieval {
         ): Boolean = size > MAX_CONTINUATIONS
     }
 
+    // ---------- 搜索回答口径：多源核实 + 编号引用 + 简短（模型仍是主，只给证据结构） ----------
+    internal fun domainOf(url: String): String = try {
+        URI(url).host?.lowercase()?.removePrefix("www.").orEmpty()
+    } catch (e: Exception) { "" }
+
+    /** 不同域名数决定核实强度；同站多条不算多源。 */
+    internal fun corroborationNote(urls: List<String>): String {
+        val domains = urls.map { domainOf(it) }.filter { it.isNotEmpty() }.distinct()
+        return when {
+            domains.size >= 3 -> "核实：${domains.size} 个不同来源（${domains.joinToString("、")}），可交叉印证；说法冲突时明说分歧、别只挑一条。"
+            domains.size == 2 -> "核实：2 个不同来源（${domains.joinToString("、")}），关键数字两边对上才下结论。"
+            domains.size == 1 -> "核实：只有 1 个来源（${domains[0]}），未交叉印证，回答时注明单源、别说死。"
+            else -> "核实：来源不明，谨慎引用。"
+        }
+    }
+
+    internal const val ANSWER_GUIDE =
+        "作答口径：先给结论再给依据，简短说清；每条关键事实后标来源编号如 [1]；" +
+        "不复读原文、不整屏贴过程；数字/时间/价格以正文为准、摘要只作线索；" +
+        "查不到就明说没查到，别编。"
+
     // ---------- 补参入口：明确 > 对话已定 > 默认记忆，旧默认不覆盖本次明确 ----------
     internal fun resolveLocation(
         explicit: String?, conversation: String?, savedDefault: String?
@@ -485,10 +506,15 @@ object WebRetrieval {
             } catch (e: Exception) {
                 AppLog.swallowed("WebRetrieval.hits", e); emptyList()
             }
-            val hits = (awaitHits(tavFuture) + awaitHits(bingFuture))
+            val merged = (awaitHits(tavFuture) + awaitHits(bingFuture))
                 .filter { it.url.startsWith("http") }
                 .distinctBy { it.url.substringBefore('#') }
-                .take(5)
+            // 多源核实：同域名最多占 2 席，前排尽量铺开不同来源
+            val perDomain = HashMap<String, Int>()
+            val hits = merged.filter { h ->
+                val d = domainOf(h.url)
+                val n = (perDomain[d] ?: 0) + 1; perDomain[d] = n; n <= 2
+            }.take(5).ifEmpty { merged.take(5) }
             if (hits.isEmpty()) return@runCached Outcome(false,
                 "没搜到「$q」", Code.NO_RESULT, 2)
             // 深抓前 2 条并发，总预算封顶
@@ -508,8 +534,11 @@ object WebRetrieval {
                     !looksRestricted(it.text)
             }
             val sb = StringBuilder("搜索「$q」：\n")
+            sb.append(corroborationNote(hits.map { it.url })).append("\n")
             hits.forEachIndexed { i, h ->
-                sb.append("\n").append(i + 1).append(". ").append(h.title)
+                sb.append("\n[").append(i + 1).append("] ").append(h.title)
+                val d = domainOf(h.url)
+                if (d.isNotEmpty()) sb.append("（").append(d).append("）")
                 if (h.snippet.isNotBlank()) sb.append("\n").append(h.snippet)
                 sb.append("\n").append(h.url).append("\n")
             }
@@ -518,7 +547,9 @@ object WebRetrieval {
                 for (g in good) {
                     if (budget <= 500) break
                     val take = minOf(g.text.length, budget)
-                    sb.append("\n【正文 ").append(g.url).append("】\n")
+                    val idx = hits.indexOfFirst { it.url == g.url } + 1
+                    sb.append("\n【正文 [").append(if (idx > 0) idx else 1)
+                        .append("] ").append(g.url).append("】\n")
                         .append(g.text.take(take))
                     if (g.text.length > take) {
                         val id = storeContinuation(g.text)
@@ -528,7 +559,8 @@ object WebRetrieval {
                     }
                     budget -= take
                 }
-                return@runCached Outcome(true, sb.toString(), Code.OK, 2)
+                return@runCached Outcome(true,
+                    sb.toString() + "\n" + ANSWER_GUIDE, Code.OK, 2)
             }
             // 第三级：深抓全是短页/拦截/JS 壳才升浏览器；验证码墙不死循环
             val candidate = hits.firstOrNull { h ->
@@ -537,14 +569,17 @@ object WebRetrieval {
             if (candidate != null) {
                 browserFallback(ctx, candidate.url, deadline)?.let { fb ->
                     if (fb.ok) return@runCached Outcome(true,
-                        sb.toString() + "\n【浏览器渲染正文】\n" + fb.text,
+                        sb.toString() + "\n【浏览器渲染正文 [" +
+                            (hits.indexOf(candidate) + 1) + "]】\n" + fb.text +
+                            "\n" + ANSWER_GUIDE,
                         Code.OK, 3)
                 }
             }
             val restricted = fetched.any { looksRestricted(it.text) }
             Outcome(true, sb.toString() +
-                if (restricted) "\n（前排页面有登录/验证码墙，已给摘要，不自动重试）"
-                else "\n（正文没抓到，先给摘要；可打开上面链接细看）",
+                (if (restricted) "\n（前排页面有登录/验证码墙，已给摘要，不自动重试）"
+                else "\n（正文没抓到，先给摘要；可打开上面链接细看）") +
+                "\n" + ANSWER_GUIDE,
                 if (restricted) Code.RESTRICTED else Code.PARTIAL, 2)
         }.toToolResult()
     }

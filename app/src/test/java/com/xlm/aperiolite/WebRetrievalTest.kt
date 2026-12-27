@@ -34,4 +34,13 @@ class WebRetrievalTest {
         assertFalse(out.ok)
         assertEquals(WebRetrieval.Code.CURSOR_EXPIRED, out.code)
     }
+    @Test fun domainAndCorroboration() {
+        assertEquals("example.com", WebRetrieval.domainOf("https://www.example.com/a"))
+        assertTrue(WebRetrieval.corroborationNote(listOf(
+            "https://a.com/1", "https://a.com/2")).contains("只有 1 个来源"))
+        assertTrue(WebRetrieval.corroborationNote(listOf(
+            "https://a.com/1", "https://b.com/2", "https://c.com/3"))
+            .contains("3 个不同来源"))
+        assertTrue(WebRetrieval.ANSWER_GUIDE.contains("[1]"))
+    }
 }
