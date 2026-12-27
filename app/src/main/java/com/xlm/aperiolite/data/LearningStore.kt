@@ -63,22 +63,32 @@ class LearningStore(context: Context) {
             record("correction", "用户纠错", correction, positive = true)
                 ?.let { out += it }
         }
-        val preferenceSignals = listOf(
-            "习惯", "偏好", "喜欢", "不喜欢", "以后", "今后", "每次",
-            "总是", "回复", "回答", "尽量", "直接", "先", "不要", "别"
-        )
+        if (AutoMemory.extract(userText).any(::isIndependentLearningCandidate)) {
+            AutoMemory.extract(userText)
+                .filter(::isIndependentLearningCandidate)
+                .forEach { candidate ->
+                    record("preference", topicOf(candidate), candidate, positive = true)
+                        ?.let { out += it }
+                }
+        }
+        return out.distinctBy { it.id }
+    }
+
+    /**
+     * 这类明确表达的长期要求/工作习惯属于独立学习，不再重复写入普通记忆。
+     * 个人档案事实（姓名、住址、家人、身体数据、设备/单位）不在此列。
+     */
+    fun isIndependentLearningCandidate(candidate: String): Boolean {
         val profileSignals = listOf(
             "我叫", "住在", "家在", "生日", "身高", "体重", "手机号",
             "手机是", "公司是", "女儿", "儿子", "老婆", "老公"
         )
-        if (profileSignals.none { it in userText } &&
-            preferenceSignals.any { it in userText }) {
-            AutoMemory.extract(userText).forEach { candidate ->
-                record("preference", topicOf(candidate), candidate, positive = true)
-                    ?.let { out += it }
-            }
-        }
-        return out.distinctBy { it.id }
+        if (profileSignals.any { it in candidate }) return false
+        return listOf(
+            "习惯", "偏好", "喜欢", "不喜欢", "以后", "今后", "下次",
+            "每次", "总是", "回复", "回答", "尽量", "直接", "不要", "别",
+            "必须", "先给结论", "先检查", "先看源码", "先读源码"
+        ).any { it in candidate }
     }
 
     fun recordManual(content: String, category: String = "strategy"): LearningEntry? {
@@ -113,7 +123,9 @@ class LearningStore(context: Context) {
         val norm = normalize(content)
         val index = list.indexOfFirst {
             it.category == category && it.topic.equals(topic, true) &&
-                (normalize(it.content) == norm || similarity(it.content, content) >= 0.72)
+                (category == "tool_outcome" ||
+                    normalize(it.content) == norm ||
+                    similarity(it.content, content) >= 0.72)
         }
         val updated = if (index >= 0) {
             val old = list[index]
@@ -176,7 +188,10 @@ class LearningStore(context: Context) {
         if (hits.isEmpty()) return ""
         return "AP 本地学习经验（独立于普通记忆；仅作参考，当前用户要求优先）：" +
             hits.joinToString("；") {
-                "「${it.topic}」${it.content}（置信度 ${(it.confidence * 100).toInt()}%）"
+                "「${it.topic}」${it.content}" +
+                    if (it.successes + it.failures > 0)
+                        "（经验置信度 ${(it.confidence * 100).toInt()}%）"
+                    else "（待验证）"
             }.take(650)
     }
 
