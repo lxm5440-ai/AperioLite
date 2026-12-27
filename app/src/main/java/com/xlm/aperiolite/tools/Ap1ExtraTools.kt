@@ -1057,21 +1057,24 @@ private fun selfPluginControlTool() = Ap1Tool(
     if (!wantsOn && target.id == "ap1_self")
         return@Ap1Tool ToolResult(false, "为防止 AP 失去自我管理能力，不能通过自身工具关闭 ap1_self")
     val enable = wantsOn
-    if (PluginRegistry.isEnabled(target.id) == enable)
+    val previousEnabled = PluginRegistry.isEnabled(target.id)
+    val previousDisabled = target.id in store.pluginDisabled()
+    val previousForced = target.id in store.pluginForceEnabled()
+    if (previousEnabled == enable && (if (enable) !previousDisabled && previousForced else previousDisabled))
         return@Ap1Tool ToolResult(true, "插件「" + target.name + "」本来就是" +
             (if (enable) "启用" else "关闭") + "状态，无需修改")
-    return@Ap1Tool runCatching {
+    try {
         PluginRegistry.setEnabled(target.id, enable)
         store.setPluginDisabled(target.id, !enable)
         store.setPluginForceEnabled(target.id, enable)
-        val persisted = if (enable) target.id !in store.pluginDisabled() &&
-            target.id in store.pluginForceEnabled()
-        else target.id in store.pluginDisabled()
+        val disabledNow = target.id in store.pluginDisabled()
+        val forcedNow = target.id in store.pluginForceEnabled()
+        val persisted = if (enable) !disabledNow && forcedNow else disabledNow && !forcedNow
         if (!persisted) {
-            PluginRegistry.setEnabled(target.id, !enable)
-            store.setPluginDisabled(target.id, !enable)
-            store.setPluginForceEnabled(target.id, !enable)
-            return@Ap1Tool ToolResult(false, "插件开关保存回读失败，已尝试恢复原状态")
+            PluginRegistry.setEnabled(target.id, previousEnabled)
+            store.setPluginDisabled(target.id, previousDisabled)
+            store.setPluginForceEnabled(target.id, previousForced)
+            return@Ap1Tool ToolResult(false, "插件开关保存回读失败，已恢复原注册表与持久化状态")
         }
         CapabilityHub.syncFromPluginRegistry()
         CapabilityScanner.invalidate()
@@ -1079,8 +1082,16 @@ private fun selfPluginControlTool() = Ap1Tool(
         ToolResult(true, "插件「" + target.name + "」已" +
             (if (enable) "启用" else "关闭") +
             "；本机配置已回读确认，工具清单与能力索引已请求刷新")
-    }.getOrElse { err ->
-        ToolResult(false, "插件开关修改失败：" + (err.message ?: "未知错误").take(120))
+    } catch (err: Exception) {
+        runCatching {
+            PluginRegistry.setEnabled(target.id, previousEnabled)
+            store.setPluginDisabled(target.id, previousDisabled)
+            store.setPluginForceEnabled(target.id, previousForced)
+            CapabilityHub.syncFromPluginRegistry()
+            CapabilityScanner.invalidate()
+            PluginRefreshSignal.tick++
+        }
+        ToolResult(false, "插件开关修改失败，已尝试恢复原状态：" + (err.message ?: "未知错误").take(120))
     }
 }
 
