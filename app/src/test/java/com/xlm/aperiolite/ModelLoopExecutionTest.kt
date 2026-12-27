@@ -137,6 +137,22 @@ class ModelLoopExecutionTest {
             args.textList("names"))
     }
 
+    @Test fun githubTrendingQueriesNormalizeByPeriodAndLanguage() {
+        val dailyTsA = toolLoopSignature(listOf(
+            "github_trending" to "GitHub今日热门 language:typescript"))
+        val dailyTsB = toolLoopSignature(listOf(
+            "github_trending" to "换一批没推荐过的，语言：TypeScript"))
+        val weeklyTs = toolLoopSignature(listOf(
+            "github_trending" to "GitHub本周热门 language:typescript"))
+        val dailyGo = toolLoopSignature(listOf(
+            "github_trending" to "GitHub今日热门 language:go"))
+        assertEquals(dailyTsA, dailyTsB)
+        assertFalse(dailyTsA == weeklyTs)
+        assertFalse(dailyTsA == dailyGo)
+        assertTrue(com.xlm.aperiolite.tools.ReadOnlySuccessClosure
+            .isReadOnly("github_trending", "language:typescript"))
+    }
+
     @Test fun noProgressOnlySameCallSameObservation() {
         val sig = toolLoopSignature(
             listOf("web_search" to "{\"q\":\"天气\"}"))

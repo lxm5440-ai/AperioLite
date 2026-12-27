@@ -1128,7 +1128,7 @@ object ReadOnlySuccessClosure {
         "browser_read", "screen", "current_screen",
         "check_screen", "get_screen", "recent_notifications",
         "notification_digest", "clipboard_read", "app_usage",
-        "bluetooth_devices", "github_query", "nearby_poi",
+        "bluetooth_devices", "github_query", "github_trending", "nearby_poi",
         "exchange_rate", "lunar_date", "holiday_countdown",
         "calculator", "color_convert", "currency_convert",
         "date_interval", "encode_decode", "image_info",
@@ -1276,8 +1276,22 @@ internal val READ_ONLY_LOOP_TOOLS: Set<String> =
  * 范围/类型真变了签名才变，正常改参数照常执行。
  */
 internal fun normalizeLoopArgs(tool: String, args: String): String {
+    // Trending 是带筛选条件的只读查询：把模型换说法后的
+    // 同一周期/语言归一成同一签名，避免第二轮重复查同一榜单。
+    if (normalizeLoopToolName(tool) == "github_trending") {
+        val value = args.lowercase(Locale.ROOT)
+        val range = when {
+            "weekly" in value || "本周" in value -> "weekly"
+            "monthly" in value || "本月" in value -> "monthly"
+            else -> "daily"
+        }
+        val language = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
+            RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1)
+            ?.lowercase(Locale.ROOT).orEmpty()
+        return "trending:$range:${language.ifBlank { "*" }}"
+    }
     // 无参只读查询换说法是同一件事：「查看我的设备信息」
-    // 与「设备信息」签名必须相同，刹车才刹得住。
+    // 与「设备信息」参数必须相同，刹车才刹得住。
     // 名单走只读成功收口单一真源，不再这里另抄一份
     if (ReadOnlySuccessClosure.isNoArg(tool))
         return "readonly:" + normalizeLoopToolName(tool)
