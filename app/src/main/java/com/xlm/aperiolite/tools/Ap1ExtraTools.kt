@@ -1208,6 +1208,9 @@ private fun selfManifestTool() = Ap1Tool(
             append("\n").append(state).append(" | ")
                 .append(manifest.id).append(" | ").append(manifest.name)
                 .append(" | 版本 ").append(manifest.version)
+            PluginRegistry.registrationIssue(manifest.id)?.let { reason ->
+                append(" | 注册失败原因：").append(reason.take(220))
+            }
         }
         val declaredIds = declaredPlugins.map { it.id }.toSet()
         pluginEntries.filter { it.manifest.id !in declaredIds }.forEach { entry ->

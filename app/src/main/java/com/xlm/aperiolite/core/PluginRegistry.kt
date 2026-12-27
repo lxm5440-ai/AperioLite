@@ -44,6 +44,8 @@ object PluginRegistry {
     private val plugins = mutableListOf<Entry>()
     // 当前构建声明的插件包目录：与运行注册表分离，便于区分代码存在/注册成功/启用。
     private val declared = LinkedHashMap<String, PluginManifest>()
+    // 最近一次注册失败原因，供自我认知定位声明存在但不可用的原因。
+    private val registrationIssues = LinkedHashMap<String, String>()
     private val enabled = mutableSetOf<String>()
     private val nameEnPattern = Regex("[a-zA-Z0-9_-]{1,64}")
     // 注册查重集合随注册/删除增量维护：启动注册几十个包时
@@ -75,42 +77,53 @@ object PluginRegistry {
         PluginRefreshSignal.tick++
     }
 
+    private fun rejectRegistration(manifest: PluginManifest, message: String): ToolResult {
+        if (registrationIssues[manifest.id] != message) {
+            registrationIssues[manifest.id] = message
+            invalidateCapabilityCatalog()
+        }
+        return ToolResult(false, message)
+    }
+
+    @Synchronized fun registrationIssue(id: String): String? = registrationIssues[id]
+
     @Synchronized
     fun register(
         manifest: PluginManifest, plugin: Plugin, hostVersionCode: Int,
         reservedNameEn: Set<String> = emptySet()
     ): ToolResult {
         if (manifest.id.isBlank() || manifest.name.isBlank())
-            return ToolResult(false, "插件清单不完整（缺编号或名字），未加载")
+            return rejectRegistration(manifest, "插件清单不完整（缺编号或名字），未加载")
         if (manifest.apiVersion !in (HOST_API - 1)..HOST_API)
-            return ToolResult(false, "插件「${manifest.name}」接口版本不兼容，未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」接口版本不兼容，未加载")
         if (hostVersionCode < manifest.minHostVersionCode)
-            return ToolResult(false, "插件「${manifest.name}」需要更新的 Aperio，未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」需要更新的 Aperio，未加载")
         if (manifest.id in registeredIds)
-            return ToolResult(false, "插件「${manifest.name}」已注册，未重复加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」已注册，未重复加载")
         // 单个插件坏不拖垮全应用：tools() 抛异常只拒这个插件
         val newTools = try { plugin.tools().map { it.safe() } } catch (apErr: Exception) { AppLog.swallowed("PluginRegistry", apErr);
-            return ToolResult(false, "插件「${manifest.name}」工具清单读不了，未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」工具清单读不了，未加载")
         }
         if (newTools.any { it.name.isBlank() || !nameEnPattern.matches(it.nameEn) })
-            return ToolResult(false, "插件「${manifest.name}」有工具名字不合规，整包未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」有工具名字不合规，整包未加载")
         if (newTools.map { it.nameEn }.distinct().size != newTools.size ||
             newTools.map { it.name }.distinct().size != newTools.size)
-            return ToolResult(false, "插件「${manifest.name}」自己有重名工具，整包未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」自己有重名工具，整包未加载")
         // 核心工具名永远保留，调用方忘了传 reserved 也不能被插件顶掉
         val clash = newTools.firstOrNull {
             it.nameEn in reservedNameEn || it.nameEn in defaultNameEn ||
                 it.nameEn in registeredNameEn
         }
         if (clash != null)
-            return ToolResult(false, "插件「${manifest.name}」工具 ${clash.nameEn} 与已有冲突，整包未加载")
+            return rejectRegistration(manifest, "插件「${manifest.name}」工具 ${clash.nameEn} 与已有冲突，整包未加载")
         // 中文名也查重:确认卡/学习记录按中文名,同名会混淆抢路由
         val cnClash = newTools.firstOrNull {
             it.name in defaultNames || it.name in registeredNames
         }
         if (cnClash != null)
-            return ToolResult(false,
+            return rejectRegistration(manifest,
                 "插件「${manifest.name}」工具名「${cnClash.name}」与已有工具重名，整包未加载，改个名字再导入")
+        registrationIssues.remove(manifest.id)
         plugins += Entry(manifest, plugin, newTools)
         registeredIds += manifest.id
         newTools.forEach {
@@ -262,6 +275,7 @@ object PluginRegistry {
         registeredNameEn.clear(); registeredNames.clear()
         activeCache = null
         declared.clear(); declaredHostVersionCode = 0
+        registrationIssues.clear()
         invalidateCapabilityCatalog()
     }
 
@@ -272,6 +286,7 @@ object PluginRegistry {
         if (entry.manifest.essential)
             return ToolResult(false, "「" + entry.manifest.name + "」是必要插件，不能删除，只能关闭")
         plugins.remove(entry); enabled -= id
+        registrationIssues.remove(id)
         onDemandEligible -= id
         registeredIds -= id
         entry.tools.forEach {

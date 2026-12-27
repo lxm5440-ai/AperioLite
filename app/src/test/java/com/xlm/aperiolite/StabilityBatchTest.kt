@@ -250,4 +250,27 @@ class StabilityBatchTest {
             PluginRegistry.clearAll()
         }
     }
+    @Test
+    fun pluginRegistrationFailureIsInspectableAndClearedOnSuccess() {
+        PluginRegistry.clearAll()
+        val manifest = PluginManifest(
+            id = "bad_plugin_test", name = "测试插件", version = "1.0.0",
+            apiVersion = 99, minHostVersionCode = 1
+        )
+        val plugin = object : Plugin {
+            override val name = manifest.name
+            override fun tools(): List<Tool> = emptyList()
+        }
+        PluginRegistry.setDeclaredManifests(listOf(manifest), 300)
+        val failed = PluginRegistry.register(manifest, plugin, 300)
+        assertFalse(failed.ok)
+        assertTrue(PluginRegistry.registrationIssue(manifest.id)
+            ?.contains("接口版本不兼容") == true)
+
+        val corrected = manifest.copy(apiVersion = PluginRegistry.HOST_API)
+        PluginRegistry.setDeclaredManifests(listOf(corrected), 300)
+        assertTrue(PluginRegistry.register(corrected, plugin, 300).ok)
+        assertEquals(null, PluginRegistry.registrationIssue(manifest.id))
+    }
+
 }
