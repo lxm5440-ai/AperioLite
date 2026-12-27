@@ -54,6 +54,9 @@ object AiCore {
             profiles.firstOrNull { it.id == selectedId } ?: store.currentProfile()
         }
         if (profile.baseUrl.isBlank() || profile.model.isBlank()) return null
+        // 请求前异步预热同源 TLS 连接；不携带密钥/正文，
+        // 与 SharedHttp 共用连接池，紧随其后的模型请求可复用连接。
+        Prewarm.warm(profile.baseUrl)
         val apiKey = runCatching { store.profileApiKey(profile.id) }
             .getOrDefault("")
         return Route(
