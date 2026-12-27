@@ -1246,6 +1246,23 @@ private fun selfManageTool() = Ap1Tool(
         append("- 连接器：").append(
             connectorHealth?.summaryLine ?: "状态读取失败")
             .append("\n")
+        if (connectorSnapshots != null) {
+            append("- 连接器明细：")
+            if (connectorSnapshots.isEmpty()) append("暂无")
+            connectorSnapshots.sortedWith(compareBy({ it.kind.ordinal }, { it.displayName }))
+                .forEach { item ->
+                    append("\n  · ").append(item.displayName)
+                        .append(" | ").append(ConnectorRegistry.healthLabel(item.health))
+                        .append(" | ").append(item.summary.take(100))
+                        .append(" | 工具 ").append(item.toolCount)
+                    if (item.lastCheckedAtMs > 0L) {
+                        val age = ((System.currentTimeMillis() - item.lastCheckedAtMs)
+                            .coerceAtLeast(0L)) / 1000L
+                        append(" | 检测于 ").append(age).append(" 秒前")
+                    }
+                }
+            append("\n")
+        }
         append("- 浏览器任务：").append(browser?.taskStatus?.name ?: "状态不可读")
         if (browser != null) {
             if (browser.currentStep.isNotBlank()) {
