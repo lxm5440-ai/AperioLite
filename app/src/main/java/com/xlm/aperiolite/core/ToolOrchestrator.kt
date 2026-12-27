@@ -359,7 +359,8 @@ object ToolOrchestrator {
                 continue
             }
 
-            // 执行计划严格固定所选工具：失败、超时或结果未知都不切换方法。\n            val candidates = listOf(step.toolName)
+            // 执行计划严格固定所选工具：失败、超时或结果未知都不切换方法。
+            val candidates = listOf(step.toolName)
             var finalOutcome: StepOutcome? = null
 
             for ((idx, toolName) in candidates.withIndex()) {
