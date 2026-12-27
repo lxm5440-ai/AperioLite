@@ -1681,7 +1681,7 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
             }
         }
         "appearance.dot_glow", "appearance.dot_motion", "appearance.dot_core_scale" -> {
-            val n = number() ?: return ToolResult(false, "请提供数值")
+            val n = normalizedNumber() ?: return ToolResult(false, "请提供数值")
             val label = when (id) {
                 "appearance.dot_glow" -> "光点发光强度"
                 "appearance.dot_motion" -> "光点运动强度"
