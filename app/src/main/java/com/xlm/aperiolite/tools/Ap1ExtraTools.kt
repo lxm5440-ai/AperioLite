@@ -963,6 +963,79 @@ private fun selfAppearanceTool() = Ap1Tool(
     }
 }
 
+/**
+ * Runtime-derived inventory of AP's own registered capabilities.
+ * This is intentionally read-only: it reports only sources that are
+ * actually registered or explicitly wired below, never inferred UI labels.
+ */
+private fun selfManifestTool() = Ap1Tool(
+    "自身能力清单", "self_manifest",
+    "读取 AP 当前真实注册的内置工具、插件工具、权限状态和已接入自然语言控制的设置目录。只读，不修改配置。例：列出你的全部能力；你能控制哪些自身设置。",
+    listOf("自身能力清单", "列出你的能力", "你有哪些能力", "你能控制哪些设置", "自身工具清单"),
+    Risk.SAFE
+) { ctx, _ ->
+    val builtins = runCatching { defaultTools().distinctBy { it.nameEn } }
+        .getOrElse { return@Ap1Tool ToolResult(false, "内置工具清单读取失败：" + (it.message ?: "未知错误")) }
+    val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
+        .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
+    val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
+    val permissionLabels = linkedMapOf(
+        "root" to "Root", "overlay" to "悬浮窗", "accessibility" to "无障碍",
+        "notification_listener" to "通知读取", "usage" to "使用情况访问",
+        "install" to "安装应用", "files" to "文件访问", "mic" to "麦克风",
+        "notifications" to "通知", "exact_alarm" to "精确闹钟", "freeform" to "小窗"
+    )
+    // Stable IDs are explicit and correspond to the concrete read/write paths.
+    val settings = listOf(
+        "thinking.level | Store.thinkingLevel | 自动/快速/标准/深入 | 自身设置工具",
+        "learning.enabled | LearningStore.enabled | 开/关 | 自身设置工具",
+        "learning.apply_enabled | LearningStore.applyEnabled | 开/关 | 自身设置工具",
+        "memory.auto | Store.autoMemory | 开/关 | 自身设置工具",
+        "speech.auto_read | Store.autoRead | 开/关 | 自身设置工具",
+        "appearance.theme | Store.theme | sky/cream/mint/pink | 自身设置工具",
+        "appearance.bubble_style | Store.bubbleStyle | rounded/capsule/glass/outline/minimal | 自身设置工具",
+        "appearance.bubble_opacity | Store.bubbleOpacity | 0–1 | 自身设置工具",
+        "appearance.bubble_border | Store.bubbleBorderEnabled | 开/关 | 自身设置工具",
+        "appearance.dot_style | Store.dotStyle | core/halo/spark/image | 自身设置工具",
+        "appearance.dot_size | Store.dotSize | 40–112 | 自身设置工具",
+        "appearance.dot_opacity | Store.dotOpacity | 0.55–1 | 自身设置工具",
+        "appearance.wallpaper_mode | Store.wallpaperMode | unified/separate | 自身设置工具",
+        "appearance.wallpaper_blur | Store.wallpaperBlur | 0–24 | 自身设置工具",
+        "appearance.wallpaper_dim | Store.wallpaperDim | 0–0.65 | 自身设置工具",
+        "appearance.ai_avatar | Store.saveAppearanceImage | 系统选图+用户确认保存 | self_appearance",
+        "appearance.user_avatar | Store.saveAppearanceImage | 系统选图+用户确认保存 | self_appearance"
+    )
+    ToolResult(true, buildString {
+        append("AP 自身能力清单（运行时快照）\\n")
+        append("内置工具：").append(builtins.size).append(" 个；插件包：")
+            .append(pluginEntries.size).append(" 个；插件工具：")
+            .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
+            .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\\n")
+        append("\\n[内置工具]")
+        builtins.sortedBy { it.nameEn }.forEach {
+            append("\\n").append(it.nameEn).append(" | ").append(it.name)
+        }
+        append("\\n\\n[插件与工具]")
+        pluginEntries.sortedBy { it.manifest.name }.forEach { entry ->
+            append("\\n").append(if (entry.enabled) "启用" else "停用")
+                .append(" | ").append(entry.manifest.id).append(" | ")
+                .append(entry.manifest.name)
+            entry.tools.sortedBy { it.nameEn }.forEach { tool ->
+                append("\\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
+            }
+        }
+        append("\\n\\n[已接入自然语言控制的设置]")
+        settings.forEach { append("\\n").append(it) }
+        append("\\n\\n[Android 权限实测]")
+        if (permissions == null) append("\\n状态读取失败")
+        else permissions.forEach { (key, granted) ->
+            append("\\n").append(permissionLabels[key] ?: key)
+                .append(" | ").append(if (granted) "已授权" else "未授权")
+        }
+        append("\\n\\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予。")
+    }.take(14000))
+}
+
 private fun selfManageTool() = Ap1Tool(
     "自我管理", "self_manage",
     "查看 Aperio 自身状态：模型/思考强度/插件/自主学习/朗读/浏览器/连接器/MCP/Skill（只读）。" +
@@ -1444,8 +1517,8 @@ object Ap1ExtraTools {
         ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
-            listOf(selfManageTool(), selfSettingTool(), selfAppearanceTool(), selfPluginStatusTool(), selfPluginControlTool()),
-            "AP1自我状态读取、低风险设置控制与用户确认的头像更换"),
+            listOf(selfManageTool(), selfManifestTool(), selfSettingTool(), selfAppearanceTool(), selfPluginStatusTool(), selfPluginControlTool()),
+            "AP1自我状态读取、运行时能力清单、低风险设置控制与用户确认的头像更换"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
             "AP1参考图编辑（Gemini原生）")
