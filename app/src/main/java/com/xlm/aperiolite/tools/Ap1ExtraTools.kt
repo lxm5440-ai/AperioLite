@@ -1063,6 +1063,9 @@ private fun selfManifestTool() = Ap1Tool(
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
+    val connectors = runCatching { ConnectorRegistry.snapshots(ctx) }.getOrNull()
+    val connectorHealth = connectors?.let { ConnectorRegistry.summarizeHealth(it) }
+    val browserState = runCatching { BrowserAutomation.loadTaskState(ctx) }.getOrNull()
     val settings = selfSettingDefinitions.map { it.describe(ctx) }
     val directlyWritable = selfSettingDefinitions.count {
         it.controller == "self_setting" || it.controller == "tts_settings"
@@ -1129,7 +1132,32 @@ private fun selfManifestTool() = Ap1Tool(
             append("\n").append(permissionLabels[key] ?: key)
                 .append(" | ").append(if (granted) "已授权" else "未授权")
         }
-        append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予。")
+        append("\n\n[连接器运行状态]")
+        if (connectors == null) append("\n状态读取失败")
+        else {
+            append("\n").append(connectorHealth?.summaryLine ?: "暂无连接器")
+            connectors.forEach { item ->
+                append("\n").append(item.displayName).append(" | ")
+                    .append(ConnectorRegistry.healthLabel(item.health))
+                    .append(" | ").append(item.summary.take(100))
+                    .append(" | 工具 ").append(item.toolCount)
+            }
+        }
+        append("\n\n[浏览器任务状态]")
+        if (browserState == null) append("\n状态读取失败")
+        else {
+            append("\n任务：").append(browserState.taskStatus.name)
+            if (browserState.currentStep.isNotBlank())
+                append("；步骤：").append(browserState.currentStep.take(100))
+            if (browserState.pageTitle.isNotBlank())
+                append("；页面：").append(browserState.pageTitle.take(80))
+            if (browserState.pageUrl.isNotBlank())
+                append("；网址：").append(BrowserAutomation.redactUrl(browserState.pageUrl)
+                    .substringBefore('?').substringBefore('#').take(160))
+            if (browserState.needUser)
+                append("；等待用户：").append(browserState.needUserReason.take(100))
+        }
+        append("\n\n边界：工具清单来自当前注册表；插件停用不代表功能代码不存在；设置目录只列出已明确接入的控制项；Android 权限只报告系统实测状态，不代表 AP 可自行授予；浏览器配置中仍有硬编码策略，未登记为可修改设置。")
     }.take(14000))
 }
 
