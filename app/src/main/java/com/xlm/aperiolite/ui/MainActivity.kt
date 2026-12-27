@@ -4061,10 +4061,18 @@ class MainActivity : ComponentActivity() {
                         cropZoom = 1f; cropOffsetX = 0f; cropOffsetY = 0f
                     }
                 } catch (apErr: Exception) { AppLog.swallowed("MainActivity", apErr);
+                    SelfAppearanceRequest.finish(target)
                     runOnUiThread { notice = "这张图片读不了，换一张试试" }
                 }
             }
         }
+        fun dismissAppearanceCrop() {
+            val target = cropTarget
+            cropTarget = null
+            cropBitmap = null
+            if (target != null) SelfAppearanceRequest.finish(target)
+        }
+
         lateinit var appearanceLauncher: ManagedActivityResultLauncher<Array<String>, Uri?>
         fun pickAppearance(target: String) {
             appearanceTarget = target
@@ -4089,6 +4097,7 @@ class MainActivity : ComponentActivity() {
                     if (ok) {
                         appearanceTick++
                         cropTarget = null; cropBitmap = null
+                        SelfAppearanceRequest.finish(target)
                         if (target == "orb") {
                             store.dotStyle = "image"
                             FloatingDotService.refreshAppearance(this@MainActivity)
@@ -4147,6 +4156,7 @@ class MainActivity : ComponentActivity() {
                     if (ok) {
                         appearanceTick++
                         cropTarget = null; cropBitmap = null
+                        SelfAppearanceRequest.finish(target)
                         if (target == "orb") {
                             store.dotStyle = "image"
                             FloatingDotService.refreshAppearance(this@MainActivity)
@@ -7493,7 +7503,7 @@ class MainActivity : ComponentActivity() {
                 OpenDocumentOrGetContent()
             ) { uri ->
                 if (uri != null) openAppearanceCrop(uri, appearanceTarget)
-                SelfAppearanceRequest.finish(appearanceTarget)
+                else SelfAppearanceRequest.finish(appearanceTarget)
             }
             // AP 的自然语言头像请求只负责唤起系统选择器；
             // 用户选图并确认裁剪前，不会读取或覆盖现有头像。
