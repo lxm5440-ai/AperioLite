@@ -442,6 +442,7 @@ class BrowserHostService : Service() {
                     }
             }
         }
+        persistRuntimeDiagnostics(wv)
         web = wv
         if (!isAttachedToActivity) attachWebViewToBackground(wv)
         val cur = tabManager.currentTab()?.url.orEmpty()
@@ -454,6 +455,39 @@ class BrowserHostService : Service() {
             }
         )
         return wv
+    }
+
+    /**
+     * 将浏览器进程中的真实 WebSettings 快照写入共享偏好。
+     * AP 主进程可只读获取；不依赖跨进程 static instance。
+     */
+    private fun persistRuntimeDiagnostics(wv: WebView) {
+        runCatching {
+            val settings = wv.settings
+            val cookies = CookieManager.getInstance()
+            val snapshot = JSONObject().apply {
+                put("capturedAtMs", System.currentTimeMillis())
+                put("javascript", settings.javaScriptEnabled)
+                put("domStorage", settings.domStorageEnabled)
+                @Suppress("DEPRECATION")
+                put("database", settings.databaseEnabled)
+                put("fileAccess", settings.allowFileAccess)
+                put("contentAccess", settings.allowContentAccess)
+                put("safeBrowsing", settings.safeBrowsingEnabled)
+                put("mixedContentMode", settings.mixedContentMode)
+                put("loadWithOverviewMode", settings.loadWithOverviewMode)
+                put("wideViewport", settings.useWideViewPort)
+                put("textZoom", settings.textZoom)
+                put("builtInZoomControls", settings.builtInZoomControls)
+                put("displayZoomControls", settings.displayZoomControls)
+                put("mediaRequiresGesture", settings.mediaPlaybackRequiresUserGesture)
+                put("acceptCookies", cookies.acceptCookie())
+                put("acceptThirdPartyCookies", cookies.acceptThirdPartyCookies(wv))
+                put("downloadListener", true)
+                put("permissionRequests", "deny")
+            }
+            prefs.edit().putString(KEY_RUNTIME_DIAGNOSTICS, snapshot.toString()).commit()
+        }.onFailure { AppLog.swallowed("BrowserHostService.diagnostics", it) }
     }
 
     private fun attachWebViewToBackground(wv: WebView) {
@@ -1072,6 +1106,15 @@ class BrowserHostService : Service() {
         const val HOME_URL = "https://www.bing.com/"
         const val KEY_LAST_URL = "last_url"
         const val KEY_BROWSER_STATE = "browser_state"
+        const val KEY_RUNTIME_DIAGNOSTICS = "runtime_diagnostics"
+
+        /** 从浏览器独立进程写入的只读快照；不存在表示宿主尚未初始化。 */
+        fun readRuntimeDiagnostics(ctx: Context): JSONObject? = runCatching {
+            val raw = ctx.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_RUNTIME_DIAGNOSTICS, null)
+            if (raw.isNullOrBlank()) null else JSONObject(raw)
+        }.getOrNull()
 
         private const val CHANNEL_ID = "browser_host_channel"
         private const val NOTIF_ID = 3901
