@@ -21,12 +21,6 @@ class BrowserAutomationKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         createChannel()
         val openBrowser = PendingIntent.getActivity(
             this,
@@ -77,8 +71,6 @@ class BrowserAutomationKeepAliveService : Service() {
     companion object {
         private const val CHANNEL_ID = "browser_automation_background"
         private const val NOTIFICATION_ID = 7301
-        private const val ACTION_STOP = "com.xlm.aperiolite.action.STOP_BROWSER_KEEPALIVE"
-
         fun start(context: Context): Boolean = runCatching {
             val intent = Intent(context, BrowserAutomationKeepAliveService::class.java)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
@@ -88,9 +80,8 @@ class BrowserAutomationKeepAliveService : Service() {
 
         fun stop(context: Context) {
             runCatching {
-                context.startService(
+                context.stopService(
                     Intent(context, BrowserAutomationKeepAliveService::class.java)
-                        .setAction(ACTION_STOP)
                 )
             }
         }
