@@ -105,6 +105,9 @@ dependencies{
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
  implementation("net.ladenthin:llama-android:6.0.0")
  implementation("androidx.browser:browser:1.8.0")
+ // Gmail 原生授权（AuthorizationClient）：按包名+签名指纹识别 Android 客户端，
+ // 不走浏览器自定义 scheme 重定向，避开 Google 400 invalid_request（custom URI scheme 未启用）。
+ implementation("com.google.android.gms:play-services-auth:21.4.0")
  implementation("com.google.zxing:core:3.5.3")
  implementation("com.journeyapps:zxing-android-embedded:4.3.0")
  implementation("dev.rikka.shizuku:api:13.1.5")

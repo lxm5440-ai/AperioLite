@@ -3,6 +3,7 @@ package com.xlm.aperiolite.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.GithubConnector
 import com.xlm.aperiolite.tools.GithubOAuthDeviceFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import com.xlm.aperiolite.tools.GmailAuthorizationActivity
 import com.xlm.aperiolite.tools.MailConnectorFacade
 import com.xlm.aperiolite.tools.McpManager
 
@@ -232,6 +234,18 @@ fun AccountConnectorCenter(
                 refreshTick++
                 onChanged()
             }
+        }
+        if (provider == MailConnectorFacade.Provider.GMAIL) {
+            // Gmail 走 Google 原生授权（包名+签名校验），不走浏览器自定义 scheme，
+            // 避开 400 invalid_request；配置已在上方保存（内置或已填 Client ID）。
+            if (MailConnectorFacade.status(ctx, provider).clientConfigured) {
+                onNotice("正在打开 Google 授权…")
+                ctx.startActivity(Intent(ctx, GmailAuthorizationActivity::class.java))
+            } else {
+                editingMailProvider = provider
+                onNotice("请先确认 Gmail 的 Client ID")
+            }
+            return
         }
         val url = MailConnectorFacade.beginAuthorization(ctx, provider)
         if (url != null) {
@@ -905,12 +919,19 @@ fun AccountConnectorCenter(
                             if (st.clientConfigured && st.state != MailConnectorFacade.HealthState.CONNECTED) {
                                 OutlinedButton(
                                     onClick = {
-                                        val url = MailConnectorFacade.beginAuthorization(ctx, provider)
-                                        if (url != null) {
-                                            copyToClipboard(ctx, url)
-                                            onNotice("已创建 PKCE 授权请求，正在打开浏览器")
-                                            onOpenUrl(url)
-                                        } else onNotice("无法创建授权请求，请检查 Client ID 与 Redirect URI")
+                                        if (provider == MailConnectorFacade.Provider.GMAIL) {
+                                            onNotice("正在打开 Google 授权…")
+                                            ctx.startActivity(
+                                                Intent(ctx, GmailAuthorizationActivity::class.java)
+                                            )
+                                        } else {
+                                            val url = MailConnectorFacade.beginAuthorization(ctx, provider)
+                                            if (url != null) {
+                                                copyToClipboard(ctx, url)
+                                                onNotice("已创建 PKCE 授权请求，正在打开浏览器")
+                                                onOpenUrl(url)
+                                            } else onNotice("无法创建授权请求，请检查 Client ID 与 Redirect URI")
+                                        }
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.heightIn(min = 32.dp),
