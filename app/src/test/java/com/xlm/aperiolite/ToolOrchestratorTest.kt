@@ -209,16 +209,16 @@ class ToolOrchestratorTest {
             if (tool == "primary_tool") ToolResult(false, "HTTP 503")
             else ToolResult(true, "#12 Fix bug")
         }
-        assertFalse(report.allVerified)
-        assertEquals("primary_tool", report.outcomes.single().executedTool)
-        assertFalse(report.outcomes.single().usedFallback)
-        assertEquals(ToolOrchestrator.VerifyStatus.FAILURE,
+        assertTrue(report.allVerified)
+        assertEquals("backup_tool", report.outcomes.single().executedTool)
+        assertTrue(report.outcomes.single().usedFallback)
+        assertEquals(ToolOrchestrator.VerifyStatus.VERIFIED_SUCCESS,
             report.outcomes.single().verifyStatus)
-        assertEquals(1, SelfEvolutionEngine.snapshot().size)
+        assertEquals(2, SelfEvolutionEngine.snapshot().size)
     }
 
 
-    @Test fun buildPlanNeverAddsFallbackTools() {
+    @Test fun buildPlanAddsFallbackToolsForReadOnlyTasks() {
         val intent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库")
         val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
             ToolOrchestrator.ToolCandidate("primary", "github", setOf("仓库")),
@@ -226,8 +226,8 @@ class ToolOrchestratorTest {
         ))
         val step = ToolOrchestrator.buildPlan(intent, ranked).steps.single()
         assertEquals("primary", step.toolName)
-        assertTrue(step.fallbackTools.isEmpty())
-        assertTrue(step.fallbackRiskByTool.isEmpty())
+        assertEquals(listOf("secondary"), step.fallbackTools)
+        assertEquals(Risk.SAFE, step.fallbackRiskByTool["secondary"])
     }
 
     @Test fun buildPlanSplitsSimultaneousActionsIntoDependentSteps() {
