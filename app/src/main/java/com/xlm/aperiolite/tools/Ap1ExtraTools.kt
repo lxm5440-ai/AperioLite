@@ -1220,6 +1220,11 @@ private fun selfManifestTool() = Ap1Tool(
                         .coerceAtLeast(0L)) / 1000L
                     append(" | 最近验证于 ").append(age).append(" 秒前")
                 } else append(" | 尚无验证时间")
+                if (item.expiresAtMs > 0L) {
+                    val remaining = (item.expiresAtMs - System.currentTimeMillis()) / 1000L
+                    append(if (remaining > 0L) " | 授权约剩余 " else " | 授权已过期 ")
+                        .append(kotlin.math.abs(remaining)).append(" 秒")
+                }
             }
         }
         append("\n\n[浏览器任务状态]")
@@ -1386,6 +1391,11 @@ private fun selfManageTool() = Ap1Tool(
                         val age = ((System.currentTimeMillis() - item.lastCheckedAtMs)
                             .coerceAtLeast(0L)) / 1000L
                         append(" | 检测于 ").append(age).append(" 秒前")
+                    }
+                    if (item.expiresAtMs > 0L) {
+                        val remaining = (item.expiresAtMs - System.currentTimeMillis()) / 1000L
+                        append(if (remaining > 0L) " | 授权剩余 " else " | 授权已过期 ")
+                            .append(kotlin.math.abs(remaining)).append(" 秒")
                     }
                 }
             append("\n")
