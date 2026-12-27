@@ -46,7 +46,7 @@ class AgentLoopController {
 
     /**
      * 综合相邻重复（A→A）与滑动窗口震荡（A→B→A）给出统一决策：
-     * - 第一次检测到空转 → WARN_REPEAT 或 WARN_ABA，附带精确提示回模型换方法；
+     * - 第一次检测到空转 → WARN_REPEAT 或 WARN_ABA，附带精确提示停止重复和自动换方法；
      * - 警告后仍原样重复 → STOP，交由界面保留真结果并停下。
      */
     fun evaluate(
