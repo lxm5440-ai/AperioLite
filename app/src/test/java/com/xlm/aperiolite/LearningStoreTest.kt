@@ -55,14 +55,26 @@ class LearningStoreTest {
         })
     }
 
+    @Test fun learnedPreferencesAreMarkedForIsolationFromOrdinaryMemory() {
+        val learning = LearningStore(context)
+        assertTrue(learning.isIndependentLearningCandidate(
+            "以后回复请用简体中文"))
+        assertTrue(learning.isIndependentLearningCandidate(
+            "我喜欢先看源码再修改"))
+        assertFalse(learning.isIndependentLearningCandidate(
+            "我叫小明"))
+        assertFalse(learning.isIndependentLearningCandidate(
+            "我住在新加坡"))
+    }
+
     @Test fun correctionAndOutcomeAreTrackedSeparately() {
         val learning = LearningStore(context)
         learning.clear()
         learning.enabled = true
         assertNotNull(learning.observeCorrection("不对，先检查实际源码再修改"))
-        assertNotNull(learning.recordOutcome("web_search", true, "工具执行结果"))
-        assertNotNull(learning.recordOutcome("web_search", false, "工具执行结果"))
-        assertEquals(2, learning.entries().size)
+        assertNotNull(learning.recordOutcome("web_search", true, "搜索成功"))
+        assertNotNull(learning.recordOutcome("web_search", false, "搜索超时"))
+        assertEquals(1, learning.entries().size)
         val stats = learning.entries().first { it.category == "tool_outcome" }
         assertEquals(2, stats.observations)
         assertEquals(1, stats.successes)
