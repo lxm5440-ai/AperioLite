@@ -1279,7 +1279,7 @@ internal fun normalizeLoopArgs(tool: String, args: String): String {
     // Trending 是带筛选条件的只读查询：把模型换说法后的
     // 同一周期/语言归一成同一签名，避免第二轮重复查同一榜单。
     if (normalizeLoopToolName(tool) == "github_trending") {
-        val value = args.lowercase(Locale.ROOT)
+        val value = args.lowercase()
         val range = when {
             "weekly" in value || "本周" in value -> "weekly"
             "monthly" in value || "本月" in value -> "monthly"
@@ -1287,7 +1287,7 @@ internal fun normalizeLoopArgs(tool: String, args: String): String {
         }
         val language = Regex("(?:language|语言)[:： ]+([a-z0-9_+.-]{1,40})",
             RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1)
-            ?.lowercase(Locale.ROOT).orEmpty()
+            ?.lowercase().orEmpty()
         return "trending:$range:${language.ifBlank { "*" }}"
     }
     // 无参只读查询换说法是同一件事：「查看我的设备信息」
