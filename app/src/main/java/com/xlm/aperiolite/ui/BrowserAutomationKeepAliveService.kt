@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.ui
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -83,7 +85,7 @@ class BrowserAutomationKeepAliveService : Service() {
                 context.stopService(
                     Intent(context, BrowserAutomationKeepAliveService::class.java)
                 )
-            }
+            }.onFailure { AppLog.swallowed("BrowserAutomationKeepAliveService.stop", it) }
         }
     }
 }
