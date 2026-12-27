@@ -421,8 +421,8 @@ object WebRetrieval {
         val left = remaining(deadline)
         if (left <= 1000) return emptyList()
         return try {
-            val client = SharedHttp.client(connectSec = 5, readSec = 15,
-                writeSec = 5, callSec = maxOf(2, (left / 1000).toInt()))
+            val client = SharedHttp.client(connectSec = 5L, readSec = 15L,
+                writeSec = 5L, callSec = maxOf(2L, left / 1000))
             client.newCall(SearchProviders.tavilyRequest(key, q))
                 .execute().use { r ->
                     if (!r.isSuccessful) emptyList()
