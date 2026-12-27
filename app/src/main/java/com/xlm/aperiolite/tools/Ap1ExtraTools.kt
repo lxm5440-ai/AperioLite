@@ -974,11 +974,30 @@ private fun selfManifestTool() = Ap1Tool(
     listOf("自身能力清单", "列出你的能力", "你有哪些能力", "你能控制哪些设置", "自身工具清单"),
     Risk.SAFE
 ) { ctx, _ ->
-    val builtins = runCatching { defaultTools().distinctBy { it.nameEn } }
-        .getOrElse { return@Ap1Tool ToolResult(false, "内置工具清单读取失败：" + (it.message ?: "未知错误")) }
+    val coreTools = runCatching { defaultTools().distinctBy { it.nameEn } }
+        .getOrElse { return@Ap1Tool ToolResult(false, "核心默认工具清单读取失败：" + (it.message ?: "未知错误")) }
     val pluginEntries = runCatching { PluginRegistry.capabilitySnapshots() }
         .getOrElse { return@Ap1Tool ToolResult(false, "插件能力清单读取失败：" + (it.message ?: "未知错误")) }
     val permissions = runCatching { PermissionGuard.snapshot(ctx) }.getOrNull()
+    val store = Store(ctx)
+    val learning = LearningStore(ctx)
+    val settingStates = listOf(
+        "thinking.level | ${ThinkingLevel.label(store.thinkingLevel)}",
+        "learning.enabled | ${if (learning.enabled) "开启" else "关闭"}",
+        "learning.apply_enabled | ${if (learning.applyEnabled) "开启" else "关闭"}",
+        "memory.auto | ${if (store.autoMemory) "开启" else "关闭"}",
+        "speech.auto_read | ${if (store.autoRead) "开启" else "关闭"}",
+        "appearance.theme | ${store.theme}",
+        "appearance.bubble_style | ${store.bubbleStyle}",
+        "appearance.bubble_opacity | ${store.bubbleOpacity}",
+        "appearance.bubble_border | ${if (store.bubbleBorderEnabled) "开启" else "关闭"}",
+        "appearance.dot_style | ${store.dotStyle}",
+        "appearance.dot_size | ${store.dotSize}",
+        "appearance.dot_opacity | ${store.dotOpacity}",
+        "appearance.wallpaper_mode | ${store.wallpaperMode}",
+        "appearance.wallpaper_blur | ${store.wallpaperBlur}",
+        "appearance.wallpaper_dim | ${store.wallpaperDim}"
+    )
     val permissionLabels = linkedMapOf(
         "root" to "Root", "overlay" to "悬浮窗", "accessibility" to "无障碍",
         "notification_listener" to "通知读取", "usage" to "使用情况访问",
@@ -1007,12 +1026,12 @@ private fun selfManifestTool() = Ap1Tool(
     )
     ToolResult(true, buildString {
         append("AP 自身能力清单（运行时快照）\n")
-        append("内置工具：").append(builtins.size).append(" 个；插件包：")
+        append("核心默认工具：").append(coreTools.size).append(" 个；插件包：")
             .append(pluginEntries.size).append(" 个；插件工具：")
             .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
             .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\n")
-        append("\n[内置工具]")
-        builtins.sortedBy { it.nameEn }.forEach {
+        append("\n[核心默认工具]")
+        coreTools.sortedBy { it.nameEn }.forEach {
             append("\n").append(it.nameEn).append(" | ").append(it.name)
         }
         append("\n\n[插件与工具]")
@@ -1026,6 +1045,8 @@ private fun selfManifestTool() = Ap1Tool(
         }
         append("\n\n[已接入自然语言控制的设置]")
         settings.forEach { append("\n").append(it) }
+        append("\\n\\n[设置当前值（实时回读）]")
+        settingStates.forEach { append("\\n").append(it) }
         append("\n\n[Android 权限实测]")
         if (permissions == null) append("\n状态读取失败")
         else permissions.forEach { (key, granted) ->
