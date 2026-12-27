@@ -711,6 +711,8 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                             BuiltinPlugins.codePlugins(store)
                                                 .filter { it.id != m.id })
                                         store.setPluginRemoved(m.id, true)
+                                        PluginRegistry.removeDeclaredManifest(m.id)
+                                        CapabilityHub.syncFromPluginRegistry()
                                         CapabilityScanner.invalidate()
                                         capabilityTick++
                                     }

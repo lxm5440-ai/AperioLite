@@ -150,6 +150,14 @@ object PluginRegistry {
     }
 
     @Synchronized fun declaredManifests(): List<PluginManifest> = declared.values.toList()
+
+    /** 删除插件时同步清理声明目录。 */
+    @Synchronized fun removeDeclaredManifest(id: String): Boolean {
+        val removed = declared.remove(id) != null
+        val issueRemoved = registrationIssues.remove(id) != null
+        if (removed || issueRemoved) invalidateCapabilityCatalog()
+        return removed
+    }
     @Synchronized fun declaredHostVersionCode(): Int = declaredHostVersionCode
 
     /** 用户代码插件增删改后，只替换代码来源项，保留内置构建目录。 */
