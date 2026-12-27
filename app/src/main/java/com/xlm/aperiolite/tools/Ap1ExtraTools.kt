@@ -1301,39 +1301,63 @@ private fun selfSettingTool() = Ap1Tool(
             "未修改。思考强度只接受：自动、快速、标准、深入")
         ("自主学习记录" in raw || "学习记录" in raw) &&
             listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            val previous = learning.enabled
             learning.enabled = true
             if (learning.enabled) ToolResult(true, "自主学习记录已开启，已回读确认")
-            else ToolResult(false, "自主学习记录开启失败，回读未生效")
+            else {
+                learning.enabled = previous
+                ToolResult(false, "自主学习记录开启失败，已尝试恢复原值")
+            }
         }
         ("自主学习记录" in raw || "学习记录" in raw) &&
             listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            val previous = learning.enabled
             learning.enabled = false
             if (!learning.enabled) ToolResult(true, "自主学习记录已关闭，已回读确认")
-            else ToolResult(false, "自主学习记录关闭失败，回读未生效")
+            else {
+                learning.enabled = previous
+                ToolResult(false, "自主学习记录关闭失败，已尝试恢复原值")
+            }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
             listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            val previous = learning.applyEnabled
             learning.applyEnabled = true
             if (learning.applyEnabled) ToolResult(true, "经验注入已开启，已回读确认")
-            else ToolResult(false, "经验注入开启失败，回读未生效")
+            else {
+                learning.applyEnabled = previous
+                ToolResult(false, "经验注入开启失败，已尝试恢复原值")
+            }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
             listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            val previous = learning.applyEnabled
             learning.applyEnabled = false
             if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
-            else ToolResult(false, "经验注入关闭失败，回读未生效")
+            else {
+                learning.applyEnabled = previous
+                ToolResult(false, "经验注入关闭失败，已尝试恢复原值")
+            }
         }
         "自动记忆" in raw &&
             listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            val previous = store.autoMemory
             store.autoMemory = true
             if (store.autoMemory) ToolResult(true, "自动记忆已开启，已回读确认")
-            else ToolResult(false, "自动记忆开启失败，回读未生效")
+            else {
+                store.autoMemory = previous
+                ToolResult(false, "自动记忆开启失败，已尝试恢复原值")
+            }
         }
         "自动记忆" in raw &&
             listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            val previous = store.autoMemory
             store.autoMemory = false
             if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
-            else ToolResult(false, "自动记忆关闭失败，回读未生效")
+            else {
+                store.autoMemory = previous
+                ToolResult(false, "自动记忆关闭失败，已尝试恢复原值")
+            }
         }
         ("应用主题" in raw || "主题改成" in raw || "主题设为" in raw) -> {
             val themeValue = when {
@@ -1388,9 +1412,13 @@ private fun selfSettingTool() = Ap1Tool(
             }
             if (style.isBlank()) ToolResult(false, "光点样式只支持：核心、光环、闪光、图片")
             else {
+                val previous = store.dotStyle
                 store.dotStyle = style
                 if (store.dotStyle == style) ToolResult(true, "悬浮光点样式已设为「$style」，已回读确认")
-                else ToolResult(false, "悬浮光点样式写入后回读失败")
+                else {
+                    store.dotStyle = previous
+                    ToolResult(false, "悬浮光点样式写入失败，已尝试恢复原值")
+                }
             }
         }
         ("光点尺寸" in raw || "悬浮球尺寸" in raw) -> {
@@ -1400,10 +1428,14 @@ private fun selfSettingTool() = Ap1Tool(
                 ToolResult(false, "尺寸超出范围 40–112，未修改")
             } else {
                 val requested = number.toInt()
+                val previous = store.dotSize
                 store.dotSize = requested
                 if (store.dotSize == requested)
                     ToolResult(true, "悬浮光点尺寸已设为 ${store.dotSize}，已回读确认")
-                else ToolResult(false, "悬浮光点尺寸写入后回读失败")
+                else {
+                    store.dotSize = previous
+                    ToolResult(false, "悬浮光点尺寸写入失败，已尝试恢复原值")
+                }
             }
         }
         ("光点透明度" in raw || "悬浮球透明度" in raw) -> {
@@ -1414,10 +1446,14 @@ private fun selfSettingTool() = Ap1Tool(
                 if (normalized !in 0.55f..1f) ToolResult(false,
                     "透明度超出范围 0.55–1 或 55–100%，未修改")
                 else {
+                    val previous = store.dotOpacity
                     store.dotOpacity = normalized
                     if (kotlin.math.abs(store.dotOpacity - normalized) < 0.001f)
                         ToolResult(true, "悬浮光点透明度已设为 ${store.dotOpacity}，已回读确认")
-                    else ToolResult(false, "悬浮光点透明度写入后回读失败")
+                    else {
+                        store.dotOpacity = previous
+                        ToolResult(false, "悬浮光点透明度写入失败，已尝试恢复原值")
+                    }
                 }
             }
         }
@@ -1444,10 +1480,14 @@ private fun selfSettingTool() = Ap1Tool(
             }
             if (mode.isBlank()) ToolResult(false, "壁纸模式只支持：统一、分区")
             else {
+                val previous = store.wallpaperMode
                 store.wallpaperMode = mode
                 if (store.wallpaperMode == mode)
                     ToolResult(true, "壁纸模式已设为${if (mode == "unified") "统一" else "分区"}，已回读确认")
-                else ToolResult(false, "壁纸模式修改失败，回读不一致")
+                else {
+                    store.wallpaperMode = previous
+                    ToolResult(false, "壁纸模式修改失败，已尝试恢复原值")
+                }
             }
         }
         "壁纸模糊" in raw -> {
@@ -1457,10 +1497,14 @@ private fun selfSettingTool() = Ap1Tool(
                 if (number !in 0f..24f) ToolResult(false,
                     "壁纸模糊超出范围 0–24，未修改")
                 else {
+                    val previous = store.wallpaperBlur
                     store.wallpaperBlur = number
                     if (kotlin.math.abs(store.wallpaperBlur - number) < 0.001f)
                         ToolResult(true, "壁纸模糊已设为 ${store.wallpaperBlur}，已回读确认")
-                    else ToolResult(false, "壁纸模糊修改失败，回读不一致")
+                    else {
+                        store.wallpaperBlur = previous
+                        ToolResult(false, "壁纸模糊修改失败，已尝试恢复原值")
+                    }
                 }
             }
         }
@@ -1471,10 +1515,14 @@ private fun selfSettingTool() = Ap1Tool(
                 if (number !in 0f..0.65f) ToolResult(false,
                     "壁纸压暗超出范围 0–0.65，未修改")
                 else {
+                    val previous = store.wallpaperDim
                     store.wallpaperDim = number
                     if (kotlin.math.abs(store.wallpaperDim - number) < 0.001f)
                         ToolResult(true, "壁纸压暗已设为 ${store.wallpaperDim}，已回读确认")
-                    else ToolResult(false, "壁纸压暗修改失败，回读不一致")
+                    else {
+                        store.wallpaperDim = previous
+                        ToolResult(false, "壁纸压暗修改失败，已尝试恢复原值")
+                    }
                 }
             }
         }
@@ -1483,23 +1531,35 @@ private fun selfSettingTool() = Ap1Tool(
             val disabled = listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw }
             if (!enabled && !disabled) ToolResult(false, "请明确说开启或关闭气泡描边")
             else {
+                val previous = store.bubbleBorderEnabled
                 store.bubbleBorderEnabled = enabled
                 if (store.bubbleBorderEnabled == enabled)
                     ToolResult(true, "气泡描边已${if (enabled) "开启" else "关闭"}，已回读确认")
-                else ToolResult(false, "气泡描边修改失败，回读不一致")
+                else {
+                    store.bubbleBorderEnabled = previous
+                    ToolResult(false, "气泡描边修改失败，已尝试恢复原值")
+                }
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
             listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            val previous = store.autoRead
             store.autoRead = true
             if (store.autoRead) ToolResult(true, "自动朗读已开启，已回读确认")
-            else ToolResult(false, "自动朗读开启失败，回读未生效")
+            else {
+                store.autoRead = previous
+                ToolResult(false, "自动朗读开启失败，已尝试恢复原值")
+            }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
             listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            val previous = store.autoRead
             store.autoRead = false
             if (!store.autoRead) ToolResult(true, "自动朗读已关闭，已回读确认")
-            else ToolResult(false, "自动朗读关闭失败，回读未生效")
+            else {
+                store.autoRead = previous
+                ToolResult(false, "自动朗读关闭失败，已尝试恢复原值")
+            }
         }
         else -> ToolResult(false,
             "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；应用主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约")
