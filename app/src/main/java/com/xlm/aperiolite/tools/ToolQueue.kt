@@ -805,7 +805,7 @@ fun runToolQueueSequential(
                         // 同时记录详细参数摘要，浮窗/通话也能看到当前件。
                         com.xlm.aperiolite.core.ToolProgress.report(
                             "开始执行（" + (doneCount + 1) + "/" +
-                                total + "）：" + tool.name)
+                                total + "）：" + tool.name, token)
                         // runToolSafely 之外再兜一层：插件异常只
                         // 记这一件失败，队列线程不死、其余照跑。
                         // 同步执行没法安全硬超时（强杀线程会留
@@ -844,7 +844,7 @@ fun runToolQueueSequential(
                         com.xlm.aperiolite.core.ToolProgress.report(
                             (if (r.ok) "完成：" else "失败：") +
                                 tool.name + "（" + (doneCount + 1) +
-                                "/" + total + "）")
+                                "/" + total + "）", token)
                         try {
                             onEach(tool, safeItem.arg, r)
                         } catch (e: OutOfMemoryError) {
