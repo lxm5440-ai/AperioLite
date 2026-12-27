@@ -97,6 +97,7 @@ fun WebTaskCard(
         mutableStateOf(BrowserAutomation.isManualTakeover(ctx))
     }
     var cancelled by remember { mutableStateOf(false) }
+    val needUser = remember(refreshTick) { BrowserAutomation.loadNeedUser(ctx) }
 
     // 实时轮询刷新：停留在聊天页也能每 1.8s 刷新一次缩略图与接管状态，无需反复切页
     androidx.compose.runtime.LaunchedEffect(cancelled) {
@@ -142,6 +143,7 @@ fun WebTaskCard(
     val subtitle = when {
         cancelled -> WebTaskCardLogic.statusText(manualTakeover, true)
         manualTakeover -> WebTaskCardLogic.statusText(true, false)
+        !needUser.isNullOrBlank() -> "需要你处理 · " + needUser
         !previewMeta?.title.isNullOrBlank() -> previewMeta!!.title
         else -> WebTaskCardLogic.statusText(false, false)
     }
@@ -186,6 +188,7 @@ fun WebTaskCard(
                     color = when {
                         cancelled -> Color(0xFF64748B)
                         manualTakeover -> Color(0xFFD97706)
+                        !needUser.isNullOrBlank() -> Color(0xFFB45309)
                         else -> subInk
                     },
                     fontSize = 12.sp,
@@ -240,6 +243,21 @@ fun WebTaskCard(
                         Text("取消", color = Color(0xFFB42318), fontSize = 11.sp)
                     }
                 }
+            }
+        }
+
+        if (!needUser.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFFF4E5))
+                    .clickable { openBrowser() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("需要你处理：$needUser。点击打开浏览器完成验证/登录。",
+                    color = Color(0xFF92400E), fontSize = 12.sp,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
 
