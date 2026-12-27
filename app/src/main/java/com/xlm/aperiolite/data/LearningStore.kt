@@ -48,6 +48,22 @@ class LearningStore(context: Context) {
         get() = prefs.getBoolean(KEY_APPLY, true)
         set(value) { prefs.edit().putBoolean(KEY_APPLY, value).apply() }
 
+    /** AP 自主管控专用：同步落盘并回读，避免把 apply 的内存可见误报为持久化成功。 */
+    fun setEnabledSync(value: Boolean): Boolean = synchronized(lock) {
+        runCatching {
+            prefs.edit().putBoolean(KEY_ENABLED, value).commit() &&
+                prefs.getBoolean(KEY_ENABLED, !value) == value
+        }.getOrDefault(false)
+    }
+
+    /** AP 自主管控专用：同步落盘并回读经验注入开关。 */
+    fun setApplyEnabledSync(value: Boolean): Boolean = synchronized(lock) {
+        runCatching {
+            prefs.edit().putBoolean(KEY_APPLY, value).commit() &&
+                prefs.getBoolean(KEY_APPLY, !value) == value
+        }.getOrDefault(false)
+    }
+
     fun entries(): List<LearningEntry> = synchronized(lock) {
         decode(prefs.getString(KEY_ENTRIES, "[]").orEmpty())
             .sortedByDescending { it.updatedAt }
