@@ -4,6 +4,14 @@ import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.ToolResult
 import com.xlm.aperiolite.tools.defaultTools
 import com.xlm.aperiolite.tools.safe
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+
+/** 跨工具/界面通知插件清单变化，驱动工具清单和能力快照重建。 */
+object PluginRefreshSignal {
+    var tick by mutableIntStateOf(0)
+}
 
 // 2026-12-23 重架构第一步：自 Core.kt 机械搬移（同包，行为不变）。
 
