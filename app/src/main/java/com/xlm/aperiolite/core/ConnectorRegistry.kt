@@ -32,7 +32,8 @@ object ConnectorRegistry {
         val summary: String,
         val toolCount: Int = 0,
         val lastCheckedAtMs: Long = 0L,
-        val error: String = ""
+        val error: String = "",
+        val expiresAtMs: Long = 0L
     )
 
     fun snapshots(ctx: Context): List<Snapshot> {
@@ -110,7 +111,8 @@ object ConnectorRegistry {
                 health = health,
                 summary = st.summary,
                 toolCount = MailConnectorFacade.availableToolCount(ctx, provider),
-                error = st.lastError
+                error = st.lastError,
+                expiresAtMs = st.expiresAtMs
             )
         }
 
