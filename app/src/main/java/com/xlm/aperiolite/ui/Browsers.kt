@@ -867,8 +867,17 @@ abstract class BaseBrowserActivity : ComponentActivity() {
                 sensitiveValues[cmd.id] = it
             }
         }
-        if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id) &&
-            System.currentTimeMillis() - cmd.createdAt < 4_000) return true
+        if (cmd.sensitive && !sensitiveValues.containsKey(cmd.id)) {
+            if (System.currentTimeMillis() - cmd.createdAt < 4_000) return true
+            // Fail closed: never execute a sensitive fill with an empty value.
+            if (BrowserAutomation.claim(this, cmd)) {
+                BrowserAutomation.writeResult(this, cmd.id, false,
+                    "敏感值未能从浏览器进程内存安全通道取回，已取消填写")
+                BrowserAutomation.finishClaim(this, cmd.id)
+                BrowserSecretProvider.clear(this, cmd.id)
+            }
+            return true
+        }
         if (!BrowserAutomation.claim(this, cmd)) return true
         automationBusy = true
         val finish = { ok: Boolean, text: String,
