@@ -1,7 +1,5 @@
 package com.xlm.aperiolite.core
 
-import com.xlm.aperiolite.core.AppLog
-
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -33,9 +31,10 @@ private val cachedRegexBrowserAutomation2 by lazy { Regex("^[a-z][a-z0-9+.-]*:")
  * 登录态就是通用浏览器自己的 Cookie：用户手动登一次（验证码/扫码
  * 也由用户在前台完成），之后模型多步操作共用同一登录态，不用重登。
  *
- * 密码等敏感值不进命令文件：只经 Intent 送进浏览器进程内存，
- * 用完即删；结果/快照永不回显任何输入框的值（只报已填/空），
- * 本文件不打日志。JS 注入时所有用户字符串都经 JSONObject.quote
+ * 密码等敏感值不进命令文件或 Intent：通过同进程非导出
+ * ContentProvider 的 Binder IPC 送入浏览器进程内存，取走一次即删，
+ * 超时自动过期；结果/快照永不回显任何输入框的值（只报已填/空）。
+ * JS 注入时所有用户字符串都经 JSONObject.quote
  * 转义成字符串字面量，不拼裸文本，防注入。
  */
 object BrowserAutomation {

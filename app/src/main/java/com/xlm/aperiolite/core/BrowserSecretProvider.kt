@@ -1,7 +1,5 @@
 package com.xlm.aperiolite.core
 
-import com.xlm.aperiolite.core.AppLog
-
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
