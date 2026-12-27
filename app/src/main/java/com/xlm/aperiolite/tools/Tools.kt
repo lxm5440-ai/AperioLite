@@ -324,8 +324,8 @@ fun gateDecisionWithReason(tool: Tool, arg: String,
         )
     )
     return when (decision) {
-        com.xlm.aperiolite.core.BoundaryDecision.Refuse ->
-            GateDecision.REFUSED to ""
+        is com.xlm.aperiolite.core.BoundaryDecision.Refuse ->
+            GateDecision.REFUSED to decision.reason
         is com.xlm.aperiolite.core.BoundaryDecision.Confirm ->
             GateDecision.NEED_CONFIRM to decision.reason
         com.xlm.aperiolite.core.BoundaryDecision.Allow ->
