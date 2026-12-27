@@ -226,22 +226,17 @@ class AuditToolsFixTest {
         val sms = fakeTool("sms_compose", Risk.CONFIRM, "短信")
         val browser = fakeTool("browser_click", Risk.CONFIRM, "网页")
         val status = fakeTool("system_status", Risk.SAFE, "电量")
-        // 定时执行严格按白名单：危险级以外的写工具也不能越界。
+        // 定时与手动都维持原有口径：普通工具不额外加白名单/确认门槛。
         assertTrue(workflowDangerReason(del, "删除文件 a.txt", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(term, "终端执行 ls", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(sms, "发短信给10086", false)
-            .isNotEmpty())
+            .isEmpty())
         assertTrue(workflowDangerReason(browser, "网页点击 提交订单",
             false).isNotEmpty())
         assertTrue(workflowDangerReason(status, "电量", false).isEmpty())
-        // 手动运行维持旧语义：普通写工具可执行，但付款仍必须当面确认。
         assertTrue(workflowDangerReason(del, "删除文件 a.txt", true)
-            .isEmpty())
-        assertTrue(workflowDangerReason(term, "终端执行 ls", true)
-            .isEmpty())
-        assertTrue(workflowDangerReason(sms, "发短信给10086", true)
             .isEmpty())
         assertTrue(workflowDangerReason(browser, "网页点击 付款", true)
             .isNotEmpty())

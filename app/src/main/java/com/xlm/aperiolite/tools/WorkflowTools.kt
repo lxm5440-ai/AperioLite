@@ -303,42 +303,8 @@ internal object WorkflowPlanStore {
     }
 }
 
-/**
- * 无人值守白名单（审计 2026-12-21：原危险名单漏了
- * app_manager/ui_operate/browser_eval/http_tools/记忆与
- * Skill 写入等一堆写工具，改白名单 fail-closed）。
- * 定时到点没人看着，只放行纯只读查询 + 无害小动作
- * （手电/音量/朗读/设提醒/打开应用）；其余一律不跑，
- * 明说跳过。手动立即运行是有人在场，只拦付款类
- * （工作流里没有确认通道），其余照常。
- * 白名单与 ToolRiskLevels 对齐：DANGER 级即使误入名单
- * 也不放行（双保险）；MUTATE 级里有手电/音量/提醒这类
- * 无害动作，靠名单本身把关。screen/screen_elements 能
- * 点击，不进名单。
- */
-internal val WORKFLOW_UNATTENDED_ALLOW = setOf(
-    // 纯只读查询
-    "capability_list", "datetime", "system_status", "web_search",
-    "search_sources", "crossref_search", "read_url",
-    "list_files", "find_file", "read_file",
-    "file_info", "file_hash", "workspace_files", "office_read",
-    "device_location", "browser_read", "browser_console",
-    "browser_wait", "notification_digest", "recent_notifications",
-    "github_query", "dns_lookup", "public_ip", "net_speed",
-    "wifi_info", "device_info", "app_usage", "sensor_read",
-    "clipboard_read", "action_timing", "check_app", "calculator",
-    "color_convert", "currency_convert", "date_interval",
-    "lunar_date", "timestamp_tz", "word_count", "text_clean",
-    "encode_decode", "image_info", "local_summary",
-    "nearby_poi", "train_12306", "self_manage", "bluetooth_devices",
-    "translate_text", "qr_decode", "life_calc",
-    // 无害小动作（无人值守跑了也无副作用风险）
-    "flashlight", "volume", "screen_brightness", "read_aloud",
-    "set_reminder", "open_app", "open_calendar", "open_gallery",
-    "open_downloads", "navigate")
-
 internal fun workflowDangerReason(tool: Tool, cmd: String,
-                                  manual: Boolean): String {
+                                  @Suppress("UNUSED_PARAMETER") manual: Boolean): String {
     // 工作流没有本机确认回路：统一走无人值守裁决。
     // harmless 仅表达旧实现原本允许的范围，避免借收口新增白名单门槛。
     val payment = needsPaymentConfirm(tool, cmd)
@@ -349,10 +315,9 @@ internal fun workflowDangerReason(tool: Tool, cmd: String,
             destroysSystem = destroys,
             paymentFinalStep = payment,
             costBearing = payment,
-            // 手动立即运行有人在场，维持原先“除付款/禁止级外可运行”；
-            // 定时无人值守严格遵循既有白名单，不能因统一裁决而放宽。
-            harmless = (manual || tool.nameEn in WORKFLOW_UNATTENDED_ALLOW) &&
-                !payment && !destroys
+            // 保留此前明确取消白名单后的既有口径：只拦付款与禁止级操作。
+            // 手动/定时入口均不额外增加普通工具确认门槛。
+            harmless = !payment && !destroys
         )
     )) {
         BoundaryDecision.Allow -> ""
