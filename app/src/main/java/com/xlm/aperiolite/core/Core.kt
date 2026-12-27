@@ -5,9 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.speech.SpeechRecognizer
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableIntStateOf
 import com.xlm.aperiolite.tools.Tool
 import com.xlm.aperiolite.tools.safe
 
@@ -23,11 +20,6 @@ data class CapabilityItem(val name: String, val ready: Boolean, val note: String
  * 结果缓存 5 分钟，开关/权限变化后由界面层 invalidate，不拖慢任务。
  */
 private val CAPABILITY_NEWLINE_RE = Regex("[\\r\\n]+")
-
-/** Compose-observable signal for rebuilding the active plugin tool list. */
-object PluginRefreshSignal {
-    var tick by mutableIntStateOf(0)
-}
 
 object CapabilityScanner {
     private const val CACHE_MS = 5 * 60 * 1000L
