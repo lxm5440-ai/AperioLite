@@ -215,6 +215,9 @@ class Store(ctx: Context) {
             fsync = true, syncDir = true,
             onFailure = { e -> noteSaveFailure(dest, bytes.size, e) }))
 
+    /** 实际落盘的数据结构版本；低于当前版本表示迁移尚未完成或仍在排队。 */
+    fun persistedSchemaVersion(): Int = int("schema_version", 0)
+
     /** 工具确认卡等需要读本机状态时用，不暴露可变存储。 */
     fun appContext(): Context = appCtx
 
