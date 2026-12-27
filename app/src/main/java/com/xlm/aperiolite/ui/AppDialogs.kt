@@ -1929,7 +1929,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
             val isAvatar = (target == "avatar" || target == "userAvatar")
             val isSquareTarget = isAvatar || target == "orb"
             val cropAspect = if (isSquareTarget) 1f else 0.52f
-            Dialog(onDismissRequest = { cropTarget = null; cropBitmap = null }) {
+            Dialog(onDismissRequest = { dismissAppearanceCrop() }) {
                 Surface(shape = SettingsVisuals.dialogShape, color = Color.White,
                     modifier = Modifier.widthIn(max = 560.dp)) {
                     Column(
@@ -1953,7 +1953,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                                 Modifier.size(34.dp)
                                     .clip(CircleShape)
                                     .background(Color(0xFFF1F5F9))
-                                    .clickable { cropTarget = null; cropBitmap = null },
+                                    .clickable { dismissAppearanceCrop() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text("×", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium)
@@ -2074,7 +2074,7 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                             modifier = Modifier.align(Alignment.CenterHorizontally))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
-                                cropTarget = null; cropBitmap = null
+                                dismissAppearanceCrop()
                             }, shape = SettingsVisuals.controlShape,
                                 modifier = Modifier.weight(0.85f).heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
                                 Text("取消", color = Ink, fontSize = 13.sp)
