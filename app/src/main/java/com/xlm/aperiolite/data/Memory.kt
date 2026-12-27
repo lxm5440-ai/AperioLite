@@ -144,9 +144,7 @@ object AutoMemory {
      */
     fun extract(userText: String): List<String> {
         val out = mutableListOf<String>()
-        // 自主学习：用户纠错句优先记（不对/错了/应该是…），
-        // 记纠正后的事实，不记纠错壳子
-        SelfLearning.extractCorrection(userText)?.let { out += it }
+        // 用户纠错由 DeferredMemoryExtractor 写入独立 LearningStore，绝不混入普通记忆。
         userText.split(cachedRegexMemory26).forEach { rawClause ->
             var clause = rawClause.trim()
             if (clause.isEmpty()) return@forEach
@@ -374,6 +372,10 @@ object DeferredMemoryExtractor {
         synchronized(lock) {
             appCtx = ctx.applicationContext
             if (callback != null) onFlushed = callback
+            // 独立学习不依赖普通记忆开关：只记录明确纠错，后台执行不阻塞回复。
+            AppExecutors.launch("learning") {
+                runCatching { LearningStore(ctx).observeCorrection(clean) }
+            }
             val store = Store(ctx)
             if (!store.autoMemory) return
             val queue = loadQueue(ctx).toMutableList()
