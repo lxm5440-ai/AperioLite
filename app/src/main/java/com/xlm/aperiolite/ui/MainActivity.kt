@@ -3064,7 +3064,7 @@ class MainActivity : ComponentActivity() {
             ExternalTaint.noteUserIntent(heard)
             // 通话里说的长期事实/指令也记，和打字同一套记忆；
             // 延后批量提取，只入队不堵通话回复
-            if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
+            DeferredMemoryExtractor.enqueue(
                 this@MainActivity, heard, memoryFlushedCallback)
             markCallSound()
             callErrStreak = 0 // 真听懂一句才清失败退避
@@ -4249,7 +4249,7 @@ class MainActivity : ComponentActivity() {
                     text + "\n[附文件「" + pendingFileName + "」内容]\n" +
                         pendingFileText.take(6000)
                 else text
-                if (autoMemoryOn) DeferredMemoryExtractor.enqueue(
+                DeferredMemoryExtractor.enqueue(
                     this@MainActivity, text, memoryFlushedCallback)
                 val streamingReply = streamingState.isAssistantReply
                 val supplementRoute = MainStateContract
@@ -4479,7 +4479,7 @@ class MainActivity : ComponentActivity() {
             }
             // 自动记忆：只入队，回复后空闲时合并多轮延后提取
             // 存本机（删过的重说才重记），不在回复前同步提取堵发送
-            if (autoMemoryOn && !isRetry) DeferredMemoryExtractor.enqueue(
+            if (!isRetry) DeferredMemoryExtractor.enqueue(
                 this@MainActivity, text, memoryFlushedCallback)
             // 聊天区全能力日常用；工作区发出的算重任务长任务，先建工作页跟踪
             // 重试回原来的区/工作页（页还在才回，删了就回聊天区）
