@@ -267,6 +267,7 @@ object BrowserAutomation {
 
     fun clearNeedUser(ctx: Context) {
         runCatching { File(dir(ctx), NEED_USER_FILE).delete() }
+            .onFailure { AppLog.swallowed("BrowserAutomation.clearNeedUser", it) }
     }
 
     fun loadNeedUser(ctx: Context): String? {
