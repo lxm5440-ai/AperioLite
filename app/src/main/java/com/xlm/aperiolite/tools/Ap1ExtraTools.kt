@@ -1111,7 +1111,7 @@ private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
     "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关；应用主题 浅蓝/奶油/薄荷/粉；气泡样式 圆角/胶囊/毛玻璃/描边/简约。" +
         "例：修改自身设置 思考强度 深入；关闭自动记忆；把主题改成薄荷；气泡样式设为毛玻璃。",
-    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "气泡样式"),
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1218,6 +1218,64 @@ private fun selfSettingTool() = Ap1Tool(
                     store.bubbleStyle = previous
                     ToolResult(false, "气泡样式写入失败，已尝试恢复原样式")
                 }
+            }
+        }
+        ("光点样式" in raw || "悬浮球样式" in raw) -> {
+            val style = when {
+                "核心" in raw || "core" in raw -> "core"
+                "光环" in raw || "halo" in raw -> "halo"
+                "闪光" in raw || "spark" in raw -> "spark"
+                "图片" in raw || "image" in raw -> "image"
+                else -> ""
+            }
+            if (style.isBlank()) ToolResult(false, "光点样式只支持：核心、光环、闪光、图片")
+            else {
+                store.dotStyle = style
+                if (store.dotStyle == style) ToolResult(true, "悬浮光点样式已设为「$style」，已回读确认")
+                else ToolResult(false, "悬浮光点样式写入后回读失败")
+            }
+        }
+        ("光点尺寸" in raw || "悬浮球尺寸" in raw) -> {
+            val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
+            if (number == null) ToolResult(false, "请提供光点尺寸数值，范围 40–112")
+            else {
+                store.dotSize = number.toInt().coerceIn(40, 112)
+                if (store.dotSize == number.toInt().coerceIn(40, 112))
+                    ToolResult(true, "悬浮光点尺寸已设为 ${store.dotSize}，已回读确认（范围 40–112）")
+                else ToolResult(false, "悬浮光点尺寸写入后回读失败")
+            }
+        }
+        ("光点透明度" in raw || "悬浮球透明度" in raw) -> {
+            val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
+            if (number == null) ToolResult(false, "请提供透明度数值，范围 0.55–1.0")
+            else {
+                val normalized = if (number > 1f) number / 100f else number
+                store.dotOpacity = normalized.coerceIn(0.55f, 1f)
+                if (kotlin.math.abs(store.dotOpacity - normalized.coerceIn(0.55f, 1f)) < 0.001f)
+                    ToolResult(true, "悬浮光点透明度已设为 ${store.dotOpacity}，已回读确认")
+                else ToolResult(false, "悬浮光点透明度写入后回读失败")
+            }
+        }
+        "气泡透明度" in raw -> {
+            val number = Regex("\\d+(?:\\.\\d+)?").find(raw)?.value?.toFloatOrNull()
+            if (number == null) ToolResult(false, "请提供气泡透明度数值，范围 0–1 或 0–100")
+            else {
+                val normalized = if (number > 1f) number / 100f else number
+                store.bubbleOpacity = normalized.coerceIn(0f, 1f)
+                if (kotlin.math.abs(store.bubbleOpacity - normalized.coerceIn(0f, 1f)) < 0.001f)
+                    ToolResult(true, "气泡透明度已设为 ${store.bubbleOpacity}，已回读确认")
+                else ToolResult(false, "气泡透明度写入后回读失败")
+            }
+        }
+        "气泡描边" in raw -> {
+            val enabled = listOf("开启", "打开", "启用", "开").any { it in raw }
+            val disabled = listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw }
+            if (!enabled && !disabled) ToolResult(false, "请明确说开启或关闭气泡描边")
+            else {
+                store.bubbleBorderEnabled = enabled
+                if (store.bubbleBorderEnabled == enabled)
+                    ToolResult(true, "气泡描边已${if (enabled) "开启" else "关闭"}，已回读确认")
+                else ToolResult(false, "气泡描边修改失败，回读不一致")
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
