@@ -402,7 +402,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                 finishRegen(
                                                                                     (if (fallbackText.isBlank()) ""
                                                                                      else fallbackText + "\n\n") +
-                                                                                        "连续相同调用没有进展，已停下。补充一句我换方法接着办。",
+                                                                                        "连续相同调用没有进展，已停下。不会自动换用其他工具或方法；如需继续，请补充信息或明确要求重试。",
                                                                                     "相同调用无进展，已停下")
                                                                                 return@streamChat
                                                                             }
@@ -452,7 +452,7 @@ internal fun MainActivity.dialogMessageActionsPart(s: MainActivity.AppState) {
                                                                                             "\n\n连续相同工具调用" +
                                                                                             "得到相同结果，没有" +
                                                                                             "进展，已停下。补充" +
-                                                                                            "一句我换方法接着办。",
+                                                                                            "具体信息或明确要求重试后，再继续。",
                                                                                             "相同调用无进展，" +
                                                                                             "已停下")
                                                                                     } else {
