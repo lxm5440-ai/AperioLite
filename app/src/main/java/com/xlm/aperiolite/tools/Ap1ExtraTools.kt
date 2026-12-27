@@ -1062,20 +1062,20 @@ private val selfSettingDefinitions = listOf(
     SelfSettingDefinition("appearance.wallpaper_mode", "Store.wallpaperMode", "unified/separate", "self_setting", Risk.SAFE) { Store(it).wallpaperMode },
     SelfSettingDefinition("appearance.wallpaper_blur", "Store.wallpaperBlur", "0–24", "self_setting", Risk.SAFE) { Store(it).wallpaperBlur.toString() },
     SelfSettingDefinition("appearance.wallpaper_dim", "Store.wallpaperDim", "0–0.65", "self_setting", Risk.SAFE) { Store(it).wallpaperDim.toString() },
-    SelfSettingDefinition("appearance.chat_font_scale", "Store.chatFontScale", "0.8–1.6", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).chatFontScale.toString() },
-    SelfSettingDefinition("appearance.dot_use_app_theme", "Store.dotUseAppTheme", "开/关", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { if (Store(it).dotUseAppTheme) "开启" else "关闭" },
-    SelfSettingDefinition("appearance.dot_tint", "Store.dotTint", "sky/violet/mint/rose/amber/ice/indigo/coral/lime/white/custom", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotTint },
-    SelfSettingDefinition("appearance.dot_custom_color", "Store.dotCustomColor", "#RRGGBB 或 #RRGGBBAA", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotCustomColor },
-    SelfSettingDefinition("appearance.dot_image_shape", "Store.dotImageShape", "circle/squircle/square", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotImageShape },
-    SelfSettingDefinition("appearance.dot_image_ring", "Store.dotImageRing", "开/关", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { if (Store(it).dotImageRing) "开启" else "关闭" },
-    SelfSettingDefinition("appearance.user_bubble_color", "Store.userBubbleColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).userBubbleColor },
-    SelfSettingDefinition("appearance.ai_bubble_color", "Store.aiBubbleColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).aiBubbleColor },
-    SelfSettingDefinition("appearance.bubble_text_mode", "Store.bubbleTextMode", "auto/light/dark/custom", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).bubbleTextMode },
-    SelfSettingDefinition("appearance.bubble_text_color", "Store.bubbleTextColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).bubbleTextColor },
-    SelfSettingDefinition("appearance.dot_accent_color", "Store.dotAccentColor", "#RRGGBB", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotAccentColor },
-    SelfSettingDefinition("appearance.dot_glow", "Store.dotGlow", "0–1", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotGlow.toString() },
-    SelfSettingDefinition("appearance.dot_motion", "Store.dotMotion", "0–2", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotMotion.toString() },
-    SelfSettingDefinition("appearance.dot_core_scale", "Store.dotCoreScale", "0.65–1.35", "settings_ui（仅设置页可修改，AP 暂未接入）", Risk.SAFE) { Store(it).dotCoreScale.toString() },
+    SelfSettingDefinition("appearance.chat_font_scale", "Store.chatFontScale", "0.8–1.6", "self_setting", Risk.SAFE) { Store(it).chatFontScale.toString() },
+    SelfSettingDefinition("appearance.dot_use_app_theme", "Store.dotUseAppTheme", "开/关", "self_setting", Risk.SAFE) { if (Store(it).dotUseAppTheme) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.dot_tint", "Store.dotTint", "sky/violet/mint/rose/amber/ice/indigo/coral/lime/white/custom", "self_setting", Risk.SAFE) { Store(it).dotTint },
+    SelfSettingDefinition("appearance.dot_custom_color", "Store.dotCustomColor", "#RRGGBB 或 #RRGGBBAA", "self_setting", Risk.SAFE) { Store(it).dotCustomColor },
+    SelfSettingDefinition("appearance.dot_image_shape", "Store.dotImageShape", "circle/squircle/square", "self_setting", Risk.SAFE) { Store(it).dotImageShape },
+    SelfSettingDefinition("appearance.dot_image_ring", "Store.dotImageRing", "开/关", "self_setting", Risk.SAFE) { if (Store(it).dotImageRing) "开启" else "关闭" },
+    SelfSettingDefinition("appearance.user_bubble_color", "Store.userBubbleColor", "#RRGGBB", "self_setting", Risk.SAFE) { Store(it).userBubbleColor },
+    SelfSettingDefinition("appearance.ai_bubble_color", "Store.aiBubbleColor", "#RRGGBB", "self_setting", Risk.SAFE) { Store(it).aiBubbleColor },
+    SelfSettingDefinition("appearance.bubble_text_mode", "Store.bubbleTextMode", "auto/light/dark/custom", "self_setting", Risk.SAFE) { Store(it).bubbleTextMode },
+    SelfSettingDefinition("appearance.bubble_text_color", "Store.bubbleTextColor", "#RRGGBB", "self_setting", Risk.SAFE) { Store(it).bubbleTextColor },
+    SelfSettingDefinition("appearance.dot_accent_color", "Store.dotAccentColor", "#RRGGBB", "self_setting", Risk.SAFE) { Store(it).dotAccentColor },
+    SelfSettingDefinition("appearance.dot_glow", "Store.dotGlow", "0–1", "self_setting", Risk.SAFE) { Store(it).dotGlow.toString() },
+    SelfSettingDefinition("appearance.dot_motion", "Store.dotMotion", "0–2", "self_setting", Risk.SAFE) { Store(it).dotMotion.toString() },
+    SelfSettingDefinition("appearance.dot_core_scale", "Store.dotCoreScale", "0.65–1.35", "self_setting", Risk.SAFE) { Store(it).dotCoreScale.toString() },
     SelfSettingDefinition("appearance.ai_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" },
     SelfSettingDefinition("appearance.user_avatar", "Android system photo picker + Store.saveAppearanceImage", "系统选图+用户确认裁剪保存", "self_appearance", Risk.SAFE) { "需用户选择图片并确认裁剪" }
 )
@@ -1457,6 +1457,111 @@ private fun <T> verifiedSelfSettingWrite(
         else "$label 修改及回滚均未能确认，请检查对应设置")
 }
 
+/** 统一按稳定设置 ID 写入；类型校验、持久化、回读与回滚共用同一入口。 */
+private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): ToolResult {
+    val store = Store(ctx)
+    val value = rawValue.trim().trimEnd('。', '！', '!')
+    fun number(): Float? = Regex("-?\\d+(?:\\.\\d+)?").find(value)?.value?.toFloatOrNull()
+    fun boolValue(): Boolean? = when (value.lowercase()) {
+        "开", "开启", "打开", "启用", "true", "on", "是" -> true
+        "关", "关闭", "关掉", "停用", "禁用", "false", "off", "否" -> false
+        else -> null
+    }
+    return when (id) {
+        "appearance.chat_font_scale" -> {
+            val n = number() ?: return ToolResult(false, "字体缩放需要 0.8–1.6 的数值")
+            if (n !in 0.8f..1.6f) ToolResult(false, "字体缩放超出 0.8–1.6，未修改")
+            else verifiedSelfSettingWrite("聊天字体缩放", store.chatFontScale, n) {
+                store.setSelfAppearanceFloatSync("chat_font_scale", it)
+            }
+        }
+        "appearance.dot_use_app_theme", "appearance.dot_image_ring" -> {
+            val next = boolValue() ?: return ToolResult(false, "请明确提供开启或关闭")
+            val label = if (id.endsWith("dot_use_app_theme")) "光点跟随应用主题" else "光点图片描边"
+            val previous = if (id.endsWith("dot_use_app_theme")) store.dotUseAppTheme else store.dotImageRing
+            verifiedSelfSettingWrite(label, previous, next) {
+                store.setSelfAppearanceBooleanSync(
+                    if (id.endsWith("dot_use_app_theme")) "dot_use_app_theme" else "dot_image_ring", it)
+            }
+        }
+        "appearance.dot_tint" -> {
+            val next = when (value.lowercase()) {
+                "天蓝", "蓝", "sky" -> "sky"; "紫", "violet" -> "violet"
+                "薄荷", "mint" -> "mint"; "玫瑰", "rose" -> "rose"
+                "琥珀", "amber" -> "amber"; "冰蓝", "ice" -> "ice"
+                "靛蓝", "indigo" -> "indigo"; "珊瑚", "coral" -> "coral"
+                "青柠", "lime" -> "lime"; "白色", "white" -> "white"
+                "自定义", "custom" -> "custom"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "光点配色不支持该值，请使用 sky/violet/mint/rose/amber/ice/indigo/coral/lime/white/custom")
+            else verifiedSelfSettingWrite("光点配色", store.dotTint, next) {
+                store.setSelfAppearanceStringSync("dot_tint", it)
+            }
+        }
+        "appearance.dot_custom_color", "appearance.user_bubble_color",
+        "appearance.ai_bubble_color", "appearance.bubble_text_color",
+        "appearance.dot_accent_color" -> {
+            val key = id.substringAfter("appearance.")
+            val label = when (key) {
+                "dot_custom_color" -> "光点自定义颜色"
+                "user_bubble_color" -> "用户气泡颜色"
+                "ai_bubble_color" -> "AI 气泡颜色"
+                "bubble_text_color" -> "气泡文字颜色"
+                else -> "光点强调色"
+            }
+            val next = value.uppercase()
+            val previous = when (key) {
+                "dot_custom_color" -> store.dotCustomColor
+                "user_bubble_color" -> store.userBubbleColor
+                "ai_bubble_color" -> store.aiBubbleColor
+                "bubble_text_color" -> store.bubbleTextColor
+                else -> store.dotAccentColor
+            }
+            verifiedSelfSettingWrite(label, previous, next) {
+                store.setSelfAppearanceStringSync(key, it)
+            }
+        }
+        "appearance.dot_image_shape" -> {
+            val next = when (value.lowercase()) {
+                "圆形", "circle" -> "circle"; "圆角方形", "圆角", "squircle" -> "squircle"
+                "方形", "square" -> "square"; else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "图片形状只支持：圆形、圆角方形、方形")
+            else verifiedSelfSettingWrite("光点图片形状", store.dotImageShape, next) {
+                store.setSelfAppearanceStringSync("dot_image_shape", it)
+            }
+        }
+        "appearance.bubble_text_mode" -> {
+            val next = when (value.lowercase()) {
+                "自动", "auto" -> "auto"; "亮色", "白色", "light" -> "light"
+                "暗色", "黑色", "dark" -> "dark"; "自定义", "custom" -> "custom"
+                else -> ""
+            }
+            if (next.isBlank()) ToolResult(false, "文字颜色模式只支持：自动、亮色、暗色、自定义")
+            else verifiedSelfSettingWrite("气泡文字颜色模式", store.bubbleTextMode, next) {
+                store.setSelfAppearanceStringSync("bubble_text_mode", it)
+            }
+        }
+        "appearance.dot_glow", "appearance.dot_motion", "appearance.dot_core_scale" -> {
+            val n = number() ?: return ToolResult(false, "请提供数值")
+            val (label, previous, key, range) = when (id) {
+                "appearance.dot_glow" -> arrayOf("光点发光强度", store.dotGlow, "dot_glow", 0f..1f)
+                "appearance.dot_motion" -> arrayOf("光点运动强度", store.dotMotion, "dot_motion", 0f..2f)
+                else -> arrayOf("光点核心缩放", store.dotCoreScale, "dot_core_scale", 0.65f..1.35f)
+            }
+            @Suppress("UNCHECKED_CAST")
+            val old = previous as Float
+            val keyName = key as String
+            if (n !in (range as ClosedFloatingPointRange<Float>))
+                ToolResult(false, "$label 数值超出允许范围，未修改")
+            else verifiedSelfSettingWrite(label, old, n) {
+                store.setSelfAppearanceFloatSync(keyName, it)
+            }
+        }
+        else -> ToolResult(false, "未知或尚未开放写入的设置 ID：$id")
+    }
+}
+
 /** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
@@ -1489,7 +1594,22 @@ private fun selfSettingTool() = Ap1Tool(
         "深入", "深度", "高", "deep" -> ThinkingLevel.DEEP
         else -> ""
     }
+    val idAddressedSetting = selfSettingDefinitions.firstOrNull { definition ->
+        definition.controller == "self_setting" && definition.id in setOf(
+            "appearance.chat_font_scale", "appearance.dot_use_app_theme",
+            "appearance.dot_tint", "appearance.dot_custom_color",
+            "appearance.dot_image_shape", "appearance.dot_image_ring",
+            "appearance.user_bubble_color", "appearance.ai_bubble_color",
+            "appearance.bubble_text_mode", "appearance.bubble_text_color",
+            "appearance.dot_accent_color", "appearance.dot_glow",
+            "appearance.dot_motion", "appearance.dot_core_scale"
+        ) && raw.contains(definition.id)
+    }?.id
+    val idAddressedValue = idAddressedSetting?.let { raw.substringAfter(it)
+        .trim().removePrefix("=").removePrefix(":").removePrefix("设为")
+        .removePrefix("改为").removePrefix("为").trim() }
     when {
+        idAddressedSetting != null -> applySelfSettingById(ctx, idAddressedSetting, idAddressedValue.orEmpty())
         "思考强度" in raw && thinking.isNotBlank() -> {
             verifiedSelfSettingWrite(
                 "思考强度「${ThinkingLevel.label(thinking)}」",
