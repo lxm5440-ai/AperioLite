@@ -1155,30 +1155,28 @@ object ErrorAsData {
                 modelHint = if (changesData)
                     "先核对结果是否已生效，确认没生效才重试，" +
                         "不要直接重跑免得重复"
-                else "可以原样再试")
+                else "超时未确认办成，不自动重试；向用户说明状态待核实")
             has("permission", "denied", "权限", "未授权",
                 "无权") -> ToolErrorData(
                 "permission", retryable = true,
                 verifyBeforeRetry = false,
                 userText = "「" + toolLabel + "」没办成：" +
                     "还缺相关权限，开了就能办。",
-                modelHint = "告诉用户缺哪个权限；权限开了或换不用权限的方法再试")
+                modelHint = "告诉用户缺哪个权限；等待用户开通后再继续当前工具，不自动换方法")
             has("not found", "no such", "不存在", "找不到",
                 "未找到") -> ToolErrorData(
                 "not_found", retryable = true,
                 verifyBeforeRetry = false,
                 userText = "「" + toolLabel + "」没办成：" +
                     "要找的东西没找到。",
-                modelHint = "核对名称/路径或换个找法再试")
+                modelHint = "核对名称/路径并向用户确认，不自动换工具或找法")
             has("network", "connection", "网络", "连接失败",
                 "无法连接", "unreachable") -> ToolErrorData(
                 "network", retryable = true,
                 verifyBeforeRetry = changesData,
                 userText = "「" + toolLabel + "」没办成：" +
                     "网络没通，通了可以再试。",
-                modelHint = "网络恢复后再试" +
-                    if (changesData) "，重试前先核对是否已生效"
-                    else "")
+                modelHint = "说明网络异常并等待恢复；不自动重试或切换工具")
             has("invalid", "参数", "argument", "缺少",
                 "missing") -> ToolErrorData(
                 "invalid_param", retryable = true,
@@ -1190,11 +1188,8 @@ object ErrorAsData {
             else -> ToolErrorData(
                 "unknown", retryable = true,
                 verifyBeforeRetry = changesData,
-                userText = "「" + toolLabel + "」没办成，" +
-                    "可以再试一次或换个办法。",
-                modelHint = "换个方法或缩小范围再试，" +
-                    "也可以原样再试" +
-                    if (changesData) "，先核对是否已生效" else "")
+                userText = "「" + toolLabel + "」没办成，先说明失败原因。",
+                modelHint = "如实说明失败原因；不要自动重试，也不要切换其他工具或方法，等待用户下一步指示。")
         }
     }
 }
