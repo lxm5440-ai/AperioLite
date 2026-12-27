@@ -1224,7 +1224,10 @@ private fun selfManifestTool() = Ap1Tool(
                 .append(" | ").append(entry.manifest.id).append(" | ")
                 .append(entry.manifest.name)
             entry.tools.sortedBy { it.nameEn }.forEach { tool ->
-                append("\n  - ").append(tool.nameEn).append(" | ").append(tool.name)
+                val runtimeReady = runCatching { tool.available() }.getOrDefault(false)
+                append("\n  - ").append(if (entry.enabled) "已启用" else "已注册未启用")
+                    .append(" | ").append(if (runtimeReady) "当前可用" else "当前不可用/需检查")
+                    .append(" | ").append(tool.nameEn).append(" | ").append(tool.name)
             }
         }
         append("\n\n[设置控制覆盖]")

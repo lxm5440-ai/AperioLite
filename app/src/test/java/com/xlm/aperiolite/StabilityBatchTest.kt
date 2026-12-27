@@ -3,6 +3,7 @@ package com.xlm.aperiolite
 import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
+import com.xlm.aperiolite.core.PluginRefreshSignal
 import com.xlm.aperiolite.data.ModelPresets
 import com.xlm.aperiolite.data.RestoreOutcome
 import com.xlm.aperiolite.data.planSecretRestore
@@ -215,11 +216,23 @@ class StabilityBatchTest {
             override fun tools() = listOf(tool)
         }
         try {
+            val initialTick = PluginRefreshSignal.tick
+            PluginRegistry.setDeclaredManifests(listOf(manifest), hostVersionCode = 221)
+            assertEquals(221, PluginRegistry.declaredHostVersionCode())
+            assertEquals(manifest, PluginRegistry.declaredManifests().single())
+            assertTrue(PluginRefreshSignal.tick > initialTick)
+
+            var tick = PluginRefreshSignal.tick
             assertTrue(PluginRegistry.register(manifest, plugin, 221).ok)
+            assertTrue(PluginRefreshSignal.tick > tick)
+            tick = PluginRefreshSignal.tick
             PluginRegistry.setEnabled(manifest.id, true)
             assertTrue(PluginRegistry.isEnabled(manifest.id))
+            assertTrue(PluginRefreshSignal.tick > tick)
+            tick = PluginRefreshSignal.tick
             PluginRegistry.setEnabled(manifest.id, false)
             assertFalse(PluginRegistry.isEnabled(manifest.id))
+            assertTrue(PluginRefreshSignal.tick > tick)
             assertFalse(PluginRegistry.unregister(manifest.id).ok)
         } finally {
             PluginRegistry.clearAll()
