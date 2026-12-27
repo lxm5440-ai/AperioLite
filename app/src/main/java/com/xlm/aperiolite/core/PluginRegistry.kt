@@ -155,7 +155,8 @@ object PluginRegistry {
     /** 用户代码插件增删改后，只替换代码来源项，保留内置构建目录。 */
     @Synchronized fun replaceDeclaredCodeManifests(manifests: List<PluginManifest>) {
         val next = LinkedHashMap<String, PluginManifest>()
-        declared.values.filter { it.source == "内置" }
+        // 代码插件更新不能误删独立维护的 MCP 动态目录。
+        declared.values.filter { it.source == "内置" || it.source == "MCP远程" }
             .forEach { next[it.id] = it }
         manifests.forEach { manifest ->
             if (manifest.id.isNotBlank()) next[manifest.id] = manifest

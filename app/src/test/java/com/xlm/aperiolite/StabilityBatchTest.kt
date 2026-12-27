@@ -298,6 +298,12 @@ class StabilityBatchTest {
         PluginRegistry.replaceDeclaredMcpManifests(listOf(mcp))
         assertEquals(setOf(builtin.id, code.id, mcp.id),
             PluginRegistry.declaredManifests().map { it.id }.toSet())
+        // 更新用户代码插件清单不能把 MCP 声明清掉。
+        PluginRegistry.replaceDeclaredCodeManifests(listOf(code.copy(version = "2")))
+        assertEquals(setOf(builtin.id, code.id, mcp.id),
+            PluginRegistry.declaredManifests().map { it.id }.toSet())
+        assertEquals("2", PluginRegistry.declaredManifests()
+            .first { it.id == code.id }.version)
         PluginRegistry.replaceDeclaredMcpManifests(emptyList())
         assertEquals(setOf(builtin.id, code.id),
             PluginRegistry.declaredManifests().map { it.id }.toSet())
