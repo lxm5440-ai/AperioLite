@@ -1020,6 +1020,13 @@ private data class SelfSettingDefinition(
             else -> "未接入 AP 写入；只读报告"
         }
 
+    /** 设置目录自身提供写入入口；只允许显式登记为 self_setting 的低风险项目。 */
+    fun apply(ctx: Context, value: String): ToolResult {
+        if (controller != "self_setting" || risk != Risk.SAFE)
+            return ToolResult(false, "设置 $id 未开放 AP 直接写入")
+        return applySelfSettingById(ctx, id, value)
+    }
+
     fun describe(ctx: Context): String {
         val current = runCatching { readCurrent(ctx) }
             .getOrElse { "读取失败：${it.message ?: "未知错误"}" }
@@ -1728,12 +1735,12 @@ private fun selfSettingTool() = Ap1Tool(
     }
     val idAddressedSetting = selfSettingDefinitions.firstOrNull { definition ->
         definition.controller == "self_setting" && raw.contains(definition.id)
-    }?.id
-    val idAddressedValue = idAddressedSetting?.let { raw.substringAfter(it)
+    }
+    val idAddressedValue = idAddressedSetting?.let { raw.substringAfter(it.id)
         .trim().removePrefix("=").removePrefix(":").removePrefix("设为")
         .removePrefix("改为").removePrefix("为").trim() }
     when {
-        idAddressedSetting != null -> applySelfSettingById(ctx, idAddressedSetting, idAddressedValue.orEmpty())
+        idAddressedSetting != null -> idAddressedSetting.apply(ctx, idAddressedValue.orEmpty())
         "思考强度" in raw && thinking.isNotBlank() -> {
             verifiedSelfSettingWrite(
                 "思考强度「${ThinkingLevel.label(thinking)}」",
