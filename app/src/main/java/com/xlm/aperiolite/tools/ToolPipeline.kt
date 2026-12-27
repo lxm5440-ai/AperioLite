@@ -38,12 +38,25 @@ object ToolPipeline {
      * 只在真执行拿到结果后记；记录失败绝不影响执行结果。
      * arg 不整段存，摘要器只提取 open_app 的短应用名。
      */
-    private fun recordState(tool: Tool, arg: String, ok: Boolean) {
+    private fun recordState(ctx: Context, tool: Tool, arg: String, ok: Boolean) {
         runCatching {
             val safe = tool.safe()
             DeviceStateSummary.record(safe.nameEn, safe.name,
                 arg, ok)
         }.onFailure { AppLog.swallowed("ToolPipeline", it) }
+        // 只统计工具名与成败，不保存原始参数/结果，避免把网页、
+        // 邮件、文件路径或个人数据写进学习库。
+        runCatching {
+            val toolName = tool.safe().nameEn.take(40)
+            AppExecutors.launch("learning") {
+                runCatching {
+                    com.xlm.aperiolite.data.LearningStore(ctx)
+                        .recordOutcome(toolName, ok, "工具执行结果")
+                }.onFailure {
+                    AppLog.swallowed("ToolPipeline.learning", it)
+                }
+            }
+        }.onFailure { AppLog.swallowed("ToolPipeline.learning", it) }
     }
 
     /** 单件执行：与 runToolSafely 同一内核（它本身就是
@@ -89,7 +102,7 @@ object ToolPipeline {
         // 逐件真执行完才回调 onEach（暂停等确认的件不回调），
         // 借它记录上次动作：未执行的绝不记成功，回调参数与
         // 时机不变；priorResults 是已记过的旧件，不重复记
-        { t, a, r -> recordState(t, a, r.ok); onEach(t, a, r) },
+        { t, a, r -> recordState(ctx, t, a, r.ok); onEach(t, a, r) },
         onNeedConfirm
     ) { its, tk, cf, ut, prior, aborted, progress, each, confirm ->
         runToolQueueSequential(ctx, its, tk, cf, ut, prior,
@@ -109,7 +122,7 @@ object ToolPipeline {
         // 成功/真失败才记，模型才分得清办没办成
         if (outcome is ToolOutcome.Success ||
             outcome is ToolOutcome.Failure)
-            recordState(tool, call.legacyText, outcome.ok)
+            recordState(ctx, tool, call.legacyText, outcome.ok)
         return outcome
     }
 
