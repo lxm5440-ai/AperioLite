@@ -2375,7 +2375,7 @@ class FloatingDotService : Service() {
                                 fallbackPlan, ++wakeLoopRound)
                             wakeLedgerHistory = fbPlan.historyMessages
                             if (fbPlan.brakeTerminal) { finishWake(gen, clean,
-                                "连续相同调用没有进展，已停下。补充一句我换方法接着办。")
+                                "连续相同调用没有进展，已停下，不会自动换工具。补充信息或明确要求重试后再继续。")
                                 return@wakeChatRequest }
                             modelWakeChat(clean, gen,
                                 listOf(fbPlan.observation,
