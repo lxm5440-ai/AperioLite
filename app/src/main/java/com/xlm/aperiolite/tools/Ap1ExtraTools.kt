@@ -1343,7 +1343,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("经验注入" in raw || "学习注入" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
             val previous = learning.applyEnabled
             learning.applyEnabled = false
             if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
@@ -1363,7 +1363,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         "自动记忆" in raw &&
-            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
             val previous = store.autoMemory
             store.autoMemory = false
             if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
@@ -1571,7 +1571,7 @@ private fun selfSettingTool() = Ap1Tool(
             }
         }
         ("自动朗读" in raw || "自动播报" in raw) &&
-            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            listOf("关闭", "关掉", "停用", "禁用", "关").any { it in raw } -> {
             val previous = store.autoRead
             store.autoRead = false
             if (!store.autoRead) ToolResult(true, "自动朗读已关闭，已回读确认")
