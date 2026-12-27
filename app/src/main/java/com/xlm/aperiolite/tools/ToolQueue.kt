@@ -2052,7 +2052,7 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
         val scanIncomplete = real.any {
             isScanIncomplete(it.third) }
         if (noRepeat || scanIncomplete) {
-            append("\n请基于这些真结果直接回答用户：")
+            append("\n请基于这些真结果直接回答用户：回答简短，先给结论，再列必要结果或卡点；不要复述工具过程。")
             if (noRepeat) append("结果里标了「不要重复" +
                 "调用」的那件已经到此为止，不要重复调用" +
                 "同一工具、也不要换个说法重调同一范围；")
@@ -2064,7 +2064,7 @@ fun toolLoopObservation(results: List<ToolQueueResult>,
                 "方法/改参数再试。标了失败的如实说没办" +
                 "成；结果里没有的不要编。")
         } else {
-            append("\n请基于这些真结果决定下一步：")
+            append("\n请基于这些真结果决定下一步：最终给用户的回复要简短，先说结论，只保留关键结果/失败原因，不复述调用过程。")
             append(ReadOnlySuccessClosure.CLOSURE_HINT)
             append("还需要工具就继续调用（失败的换")
             append("方法/改参数再试，不要因为失败一次就停）；")
