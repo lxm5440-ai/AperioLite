@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.core.AppLog
+
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
@@ -90,7 +92,7 @@ class BrowserSecretProvider : ContentProvider() {
                     Uri.parse("content://" + context.packageName + AUTHORITY_SUFFIX),
                     METHOD_CLEAR, id, null
                 )
-            }
+            }.onFailure { AppLog.swallowed("BrowserSecretProvider.clear", it) }
         }
     }
 }
