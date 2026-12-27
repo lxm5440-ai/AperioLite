@@ -6656,7 +6656,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AppExecutors.launch {
-                val outcome = ToolPipeline.runQueue(
+                // 多件无副作用只读查询自动安全并行，含写/确认/高风险项无缝回退串行
+                val outcome = ToolPipeline.runQueueReadParallel(
                     this@MainActivity, items, token = stopToken,
                     round = pendingQueueRound,
                     confirmedFirst = confirmedFirst,
