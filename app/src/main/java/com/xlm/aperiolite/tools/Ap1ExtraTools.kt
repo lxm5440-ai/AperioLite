@@ -1198,12 +1198,23 @@ private fun selfManifestTool() = Ap1Tool(
             .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\n")
         val registeredIds = pluginEntries.map { it.manifest.id }.toSet()
         val enabledIds = pluginEntries.filter { it.enabled }.map { it.manifest.id }.toSet()
-        append("\n[插件包状态分层：代码存在 / 已注册 / 已启用]")
+        val removedPluginIds = runCatching { Store(ctx).removedPlugins() }
+            .getOrDefault(emptySet())
+        val registrationFailureIds = declaredPlugins.map { it.id }
+            .filter { PluginRegistry.registrationIssue(it) != null }.toSet()
+        val declaredMissingIds = declaredPlugins.map { it.id }
+            .filter { it !in registeredIds && it !in removedPluginIds }.toSet()
+        append("\n[插件包状态分层：声明 / 注册 / 启用 / 删除 / 失败]")
+        append("\n声明未注册：").append(declaredMissingIds.size)
+            .append("；用户已删除：").append(declaredPlugins.count { it.id in removedPluginIds })
+            .append("；注册失败：").append(registrationFailureIds.size)
         declaredPlugins.sortedBy { it.name }.forEach { manifest ->
             val state = when {
-                manifest.id !in registeredIds -> "代码存在·未注册"
+                manifest.id in removedPluginIds -> "用户已删除·重启不恢复"
                 manifest.id in enabledIds -> "已注册·已启用"
-                else -> "已注册·未启用"
+                manifest.id in registeredIds -> "已注册·已停用"
+                PluginRegistry.registrationIssue(manifest.id) != null -> "声明存在·注册失败"
+                else -> "声明存在·未注册"
             }
             append("\n").append(state).append(" | ")
                 .append(manifest.id).append(" | ").append(manifest.name)
