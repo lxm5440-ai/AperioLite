@@ -4,6 +4,7 @@ import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.BrowserAutomation
 import com.xlm.aperiolite.core.ConnectorRegistry
 import com.xlm.aperiolite.data.LearningStore
+import com.xlm.aperiolite.data.ThinkingLevel
 
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -999,6 +1000,68 @@ private fun selfManageTool() = Ap1Tool(
     })
 }
 
+
+/** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
+private fun selfSettingTool() = Ap1Tool(
+    "自身设置", "self_setting",
+    "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关。" +
+        "例：修改自身设置 思考强度 深入；关闭自主学习记录；开启经验注入。",
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入"),
+    Risk.SAFE
+) { ctx, text ->
+    val store = Store(ctx)
+    val learning = LearningStore(ctx)
+    val raw = text.trim()
+    val value = raw.substringAfter("思考强度", "")
+        .ifBlank { raw.substringAfter("设为", "") }
+        .trim().trimEnd('。', '！', '!')
+    val thinking = when (value) {
+        "自动", "auto" -> ThinkingLevel.AUTO
+        "快速", "快", "fast" -> ThinkingLevel.FAST
+        "标准", "standard" -> ThinkingLevel.STANDARD
+        "深入", "深度", "高", "deep" -> ThinkingLevel.DEEP
+        else -> ""
+    }
+    when {
+        "思考强度" in raw && thinking.isNotBlank() -> {
+            store.thinkingLevel = thinking
+            val actual = store.thinkingLevel
+            if (actual == thinking) ToolResult(true,
+                "思考强度已设为「" + ThinkingLevel.label(actual) +
+                    "」，下一次请求生效")
+            else ToolResult(false, "思考强度写入后回读不一致，未确认生效")
+        }
+        "思考强度" in raw -> ToolResult(false,
+            "未修改。思考强度只接受：自动、快速、标准、深入")
+        ("自主学习记录" in raw || "学习记录" in raw) &&
+            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            learning.enabled = true
+            if (learning.enabled) ToolResult(true, "自主学习记录已开启，已回读确认")
+            else ToolResult(false, "自主学习记录开启失败，回读未生效")
+        }
+        ("自主学习记录" in raw || "学习记录" in raw) &&
+            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            learning.enabled = false
+            if (!learning.enabled) ToolResult(true, "自主学习记录已关闭，已回读确认")
+            else ToolResult(false, "自主学习记录关闭失败，回读未生效")
+        }
+        ("经验注入" in raw || "学习注入" in raw) &&
+            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            learning.applyEnabled = true
+            if (learning.applyEnabled) ToolResult(true, "经验注入已开启，已回读确认")
+            else ToolResult(false, "经验注入开启失败，回读未生效")
+        }
+        ("经验注入" in raw || "学习注入" in raw) &&
+            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            learning.applyEnabled = false
+            if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
+            else ToolResult(false, "经验注入关闭失败，回读未生效")
+        }
+        else -> ToolResult(false,
+            "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关")
+    }
+}
+
 private fun referenceImageTool() = Ap1Tool(
     "参考图生图", "generate_image_ref",
     "按参考图生成/修改用户自己的图片（Gemini原生，直接执行" +
@@ -1049,8 +1112,9 @@ object Ap1ExtraTools {
             "AP1地图POI：附近地点查询"),
         ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
             "AP1抖音下载：分享链接保存视频"),
-        ap1Pack("ap1_self", "自我管理", listOf(selfManageTool()),
-            "AP1自我管理只读状态"),
+        ap1Pack("ap1_self", "自我管理",
+            listOf(selfManageTool(), selfSettingTool()),
+            "AP1自我状态读取与低风险设置控制"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
             "AP1参考图编辑（Gemini原生）")
