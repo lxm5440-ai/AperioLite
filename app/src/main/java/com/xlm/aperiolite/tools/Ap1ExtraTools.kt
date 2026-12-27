@@ -1008,7 +1008,7 @@ private data class SelfSettingDefinition(
     val controlMode: String
         get() = when (controller) {
             "self_setting" -> "自然语言可修改"
-            "tts_settings" -> "独立工具可修改"
+            "tts_settings" -> "统一设置目录可修改（语音专用写入器）"
             "self_appearance" -> "需要用户选图并确认"
             else -> if ("仅设置页" in controller) "仅设置页可修改" else "只读"
         }
@@ -1806,6 +1806,7 @@ private fun selfSettingTool() = Ap1Tool(
         selfSettingDefinitions.filter { it.controller == "self_setting" }.joinToString(
             prefix = " 可控设置目录：", separator = "；"
         ) { it.id + "（" + it.allowedValues + "）" } +
+        "；speech.rate（0.7–1.8）、speech.pitch（0.7–1.4）、speech.volume（0.2–1.0）" +
         "。头像由 self_appearance 发起系统选图并等待用户确认，不属于本工具的直接写入。",
     listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读", "自动播报", "应用主题", "主题改成", "主题设为", "主题换成", "主题设成", "气泡样式", "光点样式", "悬浮球样式", "光点尺寸", "悬浮球尺寸", "光点透明度", "悬浮球透明度", "气泡透明度", "气泡描边", "壁纸模式", "壁纸模糊", "壁纸压暗",
         "appearance.chat_font_scale", "appearance.dot_use_app_theme",
