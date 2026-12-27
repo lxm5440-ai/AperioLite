@@ -48,6 +48,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
 private val cachedRegexAp1ExtraTools1 by lazy { Regex("每\\s*(\\d+)\\s*小时") }
@@ -911,6 +913,42 @@ internal fun isMp4File(file: File): Boolean = runCatching {
     }
 }.getOrDefault(false)
 
+/**
+ * 自身头像更换请求桥：工具只请求系统选择器，不读取用户媒体库；
+ * 选择与裁剪仍由 MainActivity 和用户完成。
+ */
+internal object SelfAppearanceRequest {
+    private val pending = MutableStateFlow<String?>(null)
+    val requests: StateFlow<String?> = pending
+
+    @Synchronized
+    fun request(target: String): Boolean {
+        if (pending.value != null) return false
+        pending.value = target
+        return true
+    }
+
+    @Synchronized
+    fun consume(target: String) {
+        if (pending.value == target) pending.value = null
+    }
+}
+
+private fun selfAppearanceTool() = Ap1Tool(
+    "更换自身头像", "self_appearance",
+    "请求打开 Android 系统图片选择器更换头像。支持 AI头像/你的头像；必须由用户自己选择图片并确认裁剪，之后才会保存。不会扫描或擅自读取相册。例：换你的头像；换我的头像。",
+    listOf("换头像", "更换头像", "换你的头像", "换我的头像", "更换AI头像", "换AI头像"),
+    Risk.SAFE
+) { _, text ->
+    val target = if ("我的头像" in text) "userAvatar" else "avatar"
+    if (SelfAppearanceRequest.request(target)) {
+        ToolResult(true, (if (target == "userAvatar") "已请求更换你的头像" else "已请求更换 AI 头像") +
+            "。请在系统图片选择器中亲自选图，再确认裁剪；确认保存前不会修改现有头像。")
+    } else {
+        ToolResult(false, "已有头像选择请求正在等待处理，请先完成或取消当前选择。")
+    }
+}
+
 private fun selfManageTool() = Ap1Tool(
     "自我管理", "self_manage",
     "查看 Aperio 自身状态：模型/思考强度/插件/自主学习/朗读/浏览器/连接器/MCP/Skill（只读）。" +
@@ -1392,7 +1430,7 @@ object Ap1ExtraTools {
         ap1Pack("ap1_douyin", "保存抖音视频", listOf(douyinTool()),
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
-            listOf(selfManageTool(), selfSettingTool(), selfPluginStatusTool(), selfPluginControlTool()),
+            listOf(selfManageTool(), selfSettingTool(), selfAppearanceTool(), selfPluginStatusTool(), selfPluginControlTool()),
             "AP1自我状态读取与低风险设置控制"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
