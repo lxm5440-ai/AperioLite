@@ -1,6 +1,5 @@
 package com.xlm.aperiolite.ui
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.google.android.gms.tasks.Tasks
@@ -16,7 +15,7 @@ import kotlin.math.roundToInt
  * 分割在后台线程调用；不上传图片，使用随 APK 捆绑的本地模型。
  */
 internal object PortraitSilhouette {
-    fun extract(context: Context, source: Bitmap): Bitmap {
+    fun extract(source: Bitmap): Bitmap {
         require(source.width >= 256 && source.height >= 256) {
             "人物图片至少需要 256×256"
         }
@@ -34,23 +33,25 @@ internal object PortraitSilhouette {
             require(width > 0 && height > 0) { "人物轮廓蒙版为空" }
             val scaled = if (source.width == width && source.height == height)
                 source else Bitmap.createScaledBitmap(source, width, height, true)
-            val maskBuffer = mask.buffer.duplicate().order(ByteOrder.nativeOrder())
-            maskBuffer.rewind()
-            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(width * height)
-            var foreground = 0
-            for (i in pixels.indices) {
-                val probability = maskBuffer.float
-                val alpha = alphaForProbability(probability)
-                val color = scaled.getPixel(i % width, i / width)
-                pixels[i] = Color.argb(alpha, Color.red(color),
-                    Color.green(color), Color.blue(color))
-                if (alpha >= 96) foreground++
+            try {
+                val maskBuffer = mask.buffer.duplicate().order(ByteOrder.nativeOrder())
+                maskBuffer.rewind()
+                val pixels = IntArray(width * height)
+                var foreground = 0
+                for (i in pixels.indices) {
+                    val probability = maskBuffer.float
+                    val alpha = alphaForProbability(probability)
+                    val color = scaled.getPixel(i % width, i / width)
+                    pixels[i] = Color.argb(alpha, Color.red(color),
+                        Color.green(color), Color.blue(color))
+                    if (alpha >= 96) foreground++
+                }
+                require(foreground >= pixels.size / 100) { "没有识别到清晰的人物主体" }
+                return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    .also { it.setPixels(pixels, 0, width, 0, 0, width, height) }
+            } finally {
+                if (scaled !== source) scaled.recycle()
             }
-            require(foreground >= pixels.size / 100) { "没有识别到清晰的人物主体" }
-            output.setPixels(pixels, 0, width, 0, 0, width, height)
-            if (scaled !== source) scaled.recycle()
-            return output
         } finally {
             segmenter.close()
         }

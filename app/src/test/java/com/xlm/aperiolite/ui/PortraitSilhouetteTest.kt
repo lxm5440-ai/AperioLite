@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PortraitSilhouetteTest {
@@ -16,6 +17,6 @@ class PortraitSilhouetteTest {
 
     @Test fun edgeConfidenceIsFeathered() {
         val alpha = PortraitSilhouette.alphaForProbability(0.54f)
-        assert(alpha in 1..254)
+        assertTrue(alpha in 1..254)
     }
 }

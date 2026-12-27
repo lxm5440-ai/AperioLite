@@ -4140,7 +4140,7 @@ class MainActivity : ComponentActivity() {
                 val ok = try {
                     val cropped = cropAppearanceBitmap(
                         src, 1f, cropZoom, cropOffsetX, cropOffsetY, 640)
-                    silhouette = PortraitSilhouette.extract(this@MainActivity, cropped)
+                    silhouette = PortraitSilhouette.extract(cropped)
                     val out = java.io.ByteArrayOutputStream()
                     silhouette!!.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
                     store.saveAppearanceImage("orb", out.toByteArray())
