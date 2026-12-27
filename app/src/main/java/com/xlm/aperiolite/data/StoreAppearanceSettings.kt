@@ -149,3 +149,63 @@ fun Store.setWallpaperDimFor(target: String, v: Float) {
             StoreLitePrefs.putSafeFloat(sp, "wallpaper_dim_$target", v, 0.12f, 0f, 0.65f)
         } else wallpaperDim = v
     }
+
+/**
+ * AP 自主管控专用的外观白名单同步写入。
+ * 不接受任意 SharedPreferences key；每种类型都有独立范围和回读校验。
+ */
+fun Store.setSelfAppearanceStringSync(key: String, value: String): Boolean {
+    val valid = when (key) {
+        "theme" -> value in setOf("sky", "cream", "mint", "pink")
+        "bubble_style" -> value in setOf("rounded", "capsule", "glass", "outline", "minimal")
+        "dot_style" -> value in setOf("core", "halo", "spark", "image")
+        "wallpaper_mode" -> value in setOf("unified", "separate")
+        else -> false
+    }
+    if (!valid) return false
+    return runCatching {
+        sp.edit().putString(key, value).commit() &&
+            when (key) {
+                "theme" -> theme == value
+                "bubble_style" -> bubbleStyle == value
+                "dot_style" -> dotStyle == value
+                "wallpaper_mode" -> wallpaperMode == value
+                else -> false
+            }
+    }.getOrDefault(false)
+}
+
+fun Store.setSelfAppearanceFloatSync(key: String, value: Float): Boolean {
+    val range = when (key) {
+        "bubble_opacity" -> 0f..1f
+        "dot_opacity" -> 0.55f..1f
+        "wallpaper_blur" -> 0f..24f
+        "wallpaper_dim" -> 0f..0.65f
+        else -> return false
+    }
+    if (!value.isFinite() || value !in range) return false
+    return runCatching {
+        sp.edit().putFloat(key, value).commit() &&
+            when (key) {
+                "bubble_opacity" -> kotlin.math.abs(bubbleOpacity - value) < 0.001f
+                "dot_opacity" -> kotlin.math.abs(dotOpacity - value) < 0.001f
+                "wallpaper_blur" -> kotlin.math.abs(wallpaperBlur - value) < 0.001f
+                "wallpaper_dim" -> kotlin.math.abs(wallpaperDim - value) < 0.001f
+                else -> false
+            }
+    }.getOrDefault(false)
+}
+
+fun Store.setSelfAppearanceIntSync(key: String, value: Int): Boolean {
+    if (key != "dot_size" || value !in 40..112) return false
+    return runCatching {
+        sp.edit().putInt(key, value).commit() && dotSize == value
+    }.getOrDefault(false)
+}
+
+fun Store.setSelfAppearanceBooleanSync(key: String, value: Boolean): Boolean {
+    if (key != "bubble_border_enabled") return false
+    return runCatching {
+        sp.edit().putBoolean(key, value).commit() && bubbleBorderEnabled == value
+    }.getOrDefault(false)
+}
