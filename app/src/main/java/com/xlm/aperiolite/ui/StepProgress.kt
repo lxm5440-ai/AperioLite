@@ -231,10 +231,10 @@ internal fun StepProgressBlock(steps: List<Pair<Long, String>>,
         return
     }
     val firstAt = steps.first().first
-    // 思考/执行中自动展开步骤，让用户看见当前正在做什么；
-    // 完成后随 live 状态切换自动收起，仍可手动展开回看。
-    var expanded by androidx.compose.runtime.remember(firstAt, live) {
-        androidx.compose.runtime.mutableStateOf(live) }
+    // 过程明细始终默认收起；实时状态摘要仍可见，用户主动点开才看步骤。
+    // 不因 live 状态变化而重置用户手动展开/收起的选择。
+    var expanded by androidx.compose.runtime.remember(firstAt) {
+        androidx.compose.runtime.mutableStateOf(false) }
     var now by androidx.compose.runtime.remember(firstAt) {
         androidx.compose.runtime.mutableStateOf(System.currentTimeMillis()) }
     if (live) androidx.compose.runtime.LaunchedEffect(firstAt) {

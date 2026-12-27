@@ -711,7 +711,9 @@ internal fun MainActivity.buildSettingsAppearance(s: MainActivity.AppState): @Co
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf("circle" to "圆形", "squircle" to "圆角", "square" to "方形").forEach { (sid, slabel) ->
+                                        (listOf("circle" to "圆形", "squircle" to "圆角", "square" to "方形") +
+                                            if (customOrbBmp?.hasAlpha() == true || dotImageShape == "silhouette")
+                                                listOf("silhouette" to "人物轮廓") else emptyList()).forEach { (sid, slabel) ->
                                             val sel = dotImageShape == sid
                                             Box(
                                                 Modifier.weight(1f)
@@ -729,6 +731,10 @@ internal fun MainActivity.buildSettingsAppearance(s: MainActivity.AppState): @Co
                                                 Text(slabel, color = if (sel) Color.White else Ink, fontSize = 11.sp)
                                             }
                                         }
+                                    }
+                                    if (dotImageShape == "silhouette") {
+                                        Text("当前使用透明人物轮廓；重新选择普通图片后可再次提取。",
+                                            color = SubInk, fontSize = 11.sp)
                                     }
                                     HorizontalDivider(thickness = 0.6.dp, color = cardDivider)
                                     Row(verticalAlignment = Alignment.CenterVertically) {

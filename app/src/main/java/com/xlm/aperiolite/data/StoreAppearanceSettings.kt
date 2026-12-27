@@ -45,10 +45,10 @@ var Store.dotStyle: String
             if (v in setOf("core", "halo", "spark", "image")) v else "halo").apply() }
 var Store.dotImageShape: String
         get() = appearanceString("dot_image_shape", "circle").takeIf {
-            it in setOf("circle", "squircle", "square")
+            it in setOf("circle", "squircle", "square", "silhouette")
         } ?: "circle"
         set(v) { sp.edit().putString("dot_image_shape",
-            if (v in setOf("circle", "squircle", "square")) v else "circle").apply() }
+            if (v in setOf("circle", "squircle", "square", "silhouette")) v else "circle").apply() }
 var Store.dotImageRing: Boolean
         get() = appearanceBoolean("dot_image_ring", true)
         set(v) { sp.edit().putBoolean("dot_image_ring", v).apply() }
@@ -162,7 +162,7 @@ fun Store.setSelfAppearanceStringSync(key: String, value: String): Boolean {
         "wallpaper_mode" -> value in setOf("unified", "separate")
         "dot_tint" -> value in setOf("sky", "violet", "mint", "rose", "amber", "ice", "indigo", "coral", "lime", "white", "custom")
         "dot_custom_color" -> value.matches(Regex("#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?"))
-        "dot_image_shape" -> value in setOf("circle", "squircle", "square")
+        "dot_image_shape" -> value in setOf("circle", "squircle", "square", "silhouette")
         "user_bubble_color", "ai_bubble_color", "bubble_text_color", "dot_accent_color" ->
             value.matches(Regex("#[0-9A-Fa-f]{6}"))
         "bubble_text_mode" -> value in setOf("auto", "light", "dark", "custom")

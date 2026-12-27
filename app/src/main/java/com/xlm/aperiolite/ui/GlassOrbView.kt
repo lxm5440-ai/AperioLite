@@ -52,7 +52,7 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
         set(value) { if (field !== value) { field = value; invalidate() } }
     var imageShape: String = "circle"
         set(value) {
-            val next = value.takeIf { it in setOf("circle", "squircle", "square") } ?: "circle"
+            val next = value.takeIf { it in setOf("circle", "squircle", "square", "silhouette") } ?: "circle"
             if (field != next) { field = next; invalidate() }
         }
     var imageRing: Boolean = true
@@ -191,14 +191,17 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                 "square" -> drawR * 0.16f
                 else -> drawR
             }
+            val silhouette = imageShape == "silhouette"
             path.reset()
             path.addRoundRect(dst, corner, corner, Path.Direction.CW)
             canvas.save()
-            canvas.clipPath(path)
-            val srcSize = min(img.width, img.height)
-            val sx = (img.width - srcSize) / 2
-            val sy = (img.height - srcSize) / 2
-            val srcRect = Rect(sx, sy, sx + srcSize, sy + srcSize)
+            if (!silhouette) canvas.clipPath(path)
+            val srcRect = if (silhouette) Rect(0, 0, img.width, img.height) else {
+                val srcSize = min(img.width, img.height)
+                val sx = (img.width - srcSize) / 2
+                val sy = (img.height - srcSize) / 2
+                Rect(sx, sy, sx + srcSize, sy + srcSize)
+            }
             specular.shader = null
             specular.alpha = (255 * opacity).toInt().coerceIn(0, 255)
             specular.isFilterBitmap = true
@@ -208,7 +211,8 @@ internal class GlassOrbView(ctx: Context) : View(ctx) {
                 rim.shader = null
                 rim.strokeWidth = max(1.6f, drawR * 0.065f)
                 rim.color = if (activityState.active) tint(1.25f, 235) else accentTint(1.3f, 210)
-                canvas.drawRoundRect(dst, corner, corner, rim)
+                if (silhouette) canvas.drawCircle(cx, cy, drawR * 1.08f, rim)
+                else canvas.drawRoundRect(dst, corner, corner, rim)
                 if (!edgeMode) {
                     val arcR = min(drawR * 1.08f, min(w, h) * 0.485f)
                     arcBounds.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)

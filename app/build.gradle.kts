@@ -116,6 +116,8 @@ dependencies{
  // 只用中文识别器（自带英文识别），不再打包拉丁模型，省一份 OCR 模型体积；
  // 中文包已传递依赖识别公共库，TextRecognition 类照常可用
  implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+ // 单张人物照片前景分割：提取透明轮廓供悬浮光点使用（模型随 APK 捆绑）。
+ implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
  // LaMa 本地修复推理库：只用 Interpreter API（CPU），
  // 不加 litert-gpu（GPU 库再多约几 MB，512 裁剪区 CPU
  // 够用、真机待验）；本包只打 arm64-v8a 不带其它 ABI。

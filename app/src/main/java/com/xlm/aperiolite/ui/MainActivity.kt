@@ -4118,6 +4118,7 @@ class MainActivity : ComponentActivity() {
                         SelfAppearanceRequest.finish(target)
                         if (target == "orb") {
                             store.dotStyle = "image"
+                            store.dotImageShape = "circle"
                             FloatingDotService.refreshAppearance(this@MainActivity)
                         }
                         notice = when (target) {
@@ -4126,6 +4127,38 @@ class MainActivity : ComponentActivity() {
                             else -> "背景已更新"
                         }
                     } else notice = "图片保存失败，换一张试试"
+                }
+            }
+        }
+        /** 从选中的人物照片提取前景蒙版，保存为透明 PNG 光点。 */
+        fun saveAppearanceSilhouette() {
+            val target = cropTarget ?: return
+            if (target != "orb") return
+            val src = cropBitmap ?: return
+            AppExecutors.launch {
+                var silhouette: android.graphics.Bitmap? = null
+                val ok = try {
+                    val cropped = cropAppearanceBitmap(
+                        src, 1f, cropZoom, cropOffsetX, cropOffsetY, 640)
+                    silhouette = PortraitSilhouette.extract(this@MainActivity, cropped)
+                    val out = java.io.ByteArrayOutputStream()
+                    silhouette!!.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    store.saveAppearanceImage("orb", out.toByteArray())
+                } catch (apErr: Exception) {
+                    AppLog.swallowed("MainActivity", apErr); false
+                } finally {
+                    runCatching { silhouette?.recycle() }
+                }
+                runOnUiThread {
+                    if (ok) {
+                        appearanceTick++
+                        cropTarget = null; cropBitmap = null
+                        SelfAppearanceRequest.finish(target)
+                        store.dotStyle = "image"
+                        store.dotImageShape = "silhouette"
+                        FloatingDotService.refreshAppearance(this@MainActivity)
+                        notice = "人物轮廓已提取并应用到光点"
+                    } else notice = "人物轮廓提取失败：请换一张人物主体清晰、无遮挡的照片"
                 }
             }
         }
@@ -4177,6 +4210,7 @@ class MainActivity : ComponentActivity() {
                         SelfAppearanceRequest.finish(target)
                         if (target == "orb") {
                             store.dotStyle = "image"
+                            store.dotImageShape = "circle"
                             FloatingDotService.refreshAppearance(this@MainActivity)
                         }
                         notice = when (target) {

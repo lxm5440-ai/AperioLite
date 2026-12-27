@@ -2084,6 +2084,17 @@ internal fun MainActivity.dialogContent(s: MainActivity.AppState) {
                         Text("不想裁掉上下/左右？可直接点下方「保留全图」。",
                             color = SubInk, fontSize = 12.sp,
                             modifier = Modifier.align(Alignment.CenterHorizontally))
+                        if (target == "orb") {
+                            OutlinedButton(onClick = { saveAppearanceSilhouette() },
+                                shape = SettingsVisuals.controlShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                                Text("提取人物轮廓并应用", color = Accent,
+                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text("适合人物主体清晰的照片；背景会自动变透明。",
+                                color = SubInk, fontSize = 11.sp)
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 dismissAppearanceCrop()
