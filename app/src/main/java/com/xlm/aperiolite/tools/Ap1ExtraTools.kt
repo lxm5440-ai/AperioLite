@@ -1191,10 +1191,15 @@ private fun selfManifestTool() = Ap1Tool(
                 persistedSchema == currentSchema -> "（版本匹配）"
                 else -> "（数据版本高于当前代码，需检查兼容性）"
             }).append("\n")
-        append("核心默认工具：").append(coreTools.size).append(" 个；代码声明插件包：")
-            .append(declaredPlugins.size).append(" 个；实际注册插件包：")
-            .append(pluginEntries.size).append(" 个；插件工具：")
-            .append(pluginEntries.sumOf { it.tools.size }).append(" 个；已启用插件工具：")
+        val declaredBySource = declaredPlugins.groupingBy { it.source }.eachCount()
+        append("核心默认工具：").append(coreTools.size).append(" 个；声明插件包：")
+            .append(declaredPlugins.size).append(" 个（内置 ")
+            .append(declaredBySource["内置"] ?: 0).append("、用户代码 ")
+            .append(declaredPlugins.count { it.source != "内置" && it.source != "MCP远程" })
+            .append("、MCP ").append(declaredBySource["MCP远程"] ?: 0)
+            .append("）；实际注册插件包：").append(pluginEntries.size)
+            .append(" 个；插件工具：").append(pluginEntries.sumOf { it.tools.size })
+            .append(" 个；已启用插件工具：")
             .append(pluginEntries.filter { it.enabled }.sumOf { it.tools.size }).append(" 个\n")
         val registeredIds = pluginEntries.map { it.manifest.id }.toSet()
         val enabledIds = pluginEntries.filter { it.enabled }.map { it.manifest.id }.toSet()
@@ -1218,6 +1223,7 @@ private fun selfManifestTool() = Ap1Tool(
             }
             append("\n").append(state).append(" | ")
                 .append(manifest.id).append(" | ").append(manifest.name)
+                .append(" | 来源 ").append(manifest.source)
                 .append(" | 版本 ").append(manifest.version)
             PluginRegistry.registrationIssue(manifest.id)?.let { reason ->
                 append(" | 注册失败原因：").append(reason.take(220))
