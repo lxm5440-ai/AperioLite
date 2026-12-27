@@ -1489,9 +1489,13 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
     val store = Store(ctx)
     val value = rawValue.trim().trimEnd('。', '！', '!')
     fun number(): Float? = Regex("-?\\d+(?:\\.\\d+)?").find(value)?.value?.toFloatOrNull()
+    fun normalizedNumber(): Float? {
+        val parsed = number() ?: return null
+        return if (value.contains("%") || value.contains("百分比")) parsed / 100f else parsed
+    }
     fun boolValue(): Boolean? = when (value.lowercase()) {
-        "开", "开启", "打开", "启用", "true", "on", "是" -> true
-        "关", "关闭", "关掉", "停用", "禁用", "false", "off", "否" -> false
+        "开", "开启", "打开", "启用", "true", "on", "是", "跟随", "跟随应用" -> true
+        "关", "关闭", "关掉", "停用", "禁用", "false", "off", "否", "不跟随" -> false
         else -> null
     }
     val learning = LearningStore(ctx)
@@ -1519,7 +1523,7 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         "appearance.theme" -> {
             val next = when (value.lowercase()) {
                 "浅蓝", "天蓝", "sky" -> "sky"; "奶油", "米色", "cream" -> "cream"
-                "薄荷", "mint" -> "mint"; "粉", "粉色", "pink" -> "pink"; else -> ""
+                "薄荷", "薄荷绿", "mint" -> "mint"; "粉", "粉色", "pink" -> "pink"; else -> ""
             }
             if (next.isBlank()) ToolResult(false, "主题只支持：浅蓝、奶油、薄荷、粉")
             else verifiedSelfSettingWrite("应用主题", store.theme, next) {
@@ -1540,7 +1544,7 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         "appearance.bubble_opacity", "appearance.dot_opacity",
         "appearance.wallpaper_blur", "appearance.wallpaper_dim" -> {
             val n0 = number() ?: return ToolResult(false, "请提供数值")
-            val n = if (id.endsWith("opacity") && n0 > 1f) n0 / 100f else n0
+            val n = if (id.endsWith("opacity") && n0 > 1f) n0 / 100f else if (value.contains("%") || value.contains("百分比")) n0 / 100f else n0
             val name = when (id) {
                 "appearance.bubble_opacity" -> "气泡透明度"
                 "appearance.dot_opacity" -> "光点透明度"
@@ -1603,7 +1607,7 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
             }
         }
         "appearance.chat_font_scale" -> {
-            val n = number() ?: return ToolResult(false, "字体缩放需要 0.8–1.6 的数值")
+            val n = normalizedNumber() ?: return ToolResult(false, "字体缩放需要 0.8–1.6 的数值")
             if (n !in 0.8f..1.6f) ToolResult(false, "字体缩放超出 0.8–1.6，未修改")
             else verifiedSelfSettingWrite("聊天字体缩放", store.chatFontScale, n) {
                 store.setSelfAppearanceFloatSync("chat_font_scale", it)
@@ -1620,11 +1624,11 @@ private fun applySelfSettingById(ctx: Context, id: String, rawValue: String): To
         }
         "appearance.dot_tint" -> {
             val next = when (value.lowercase()) {
-                "天蓝", "蓝", "sky" -> "sky"; "紫", "violet" -> "violet"
-                "薄荷", "mint" -> "mint"; "玫瑰", "rose" -> "rose"
-                "琥珀", "amber" -> "amber"; "冰蓝", "ice" -> "ice"
-                "靛蓝", "indigo" -> "indigo"; "珊瑚", "coral" -> "coral"
-                "青柠", "lime" -> "lime"; "白色", "white" -> "white"
+                "天蓝", "蓝", "sky" -> "sky"; "紫", "紫色", "violet" -> "violet"
+                "薄荷", "薄荷绿", "mint" -> "mint"; "玫瑰", "玫瑰粉", "rose" -> "rose"
+                "琥珀", "琥珀色", "amber" -> "amber"; "冰蓝", "冰蓝色", "ice" -> "ice"
+                "靛蓝", "靛蓝色", "indigo" -> "indigo"; "珊瑚", "珊瑚色", "coral" -> "coral"
+                "青柠", "青柠绿", "lime" -> "lime"; "白色", "white" -> "white"
                 "自定义", "custom" -> "custom"; else -> ""
             }
             if (next.isBlank()) ToolResult(false, "光点配色不支持该值，请使用 sky/violet/mint/rose/amber/ice/indigo/coral/lime/white/custom")
