@@ -957,6 +957,9 @@ private fun selfManageTool() = Ap1Tool(
         append("- 自主学习：").append(if (learning.enabled) "记录开" else "记录关")
             .append(" / ").append(if (learning.applyEnabled) "注入开" else "注入关")
             .append("；经验 ").append(learning.count()).append(" 条\n")
+        append("- 自动记忆：").append(if (store.autoMemory) "开" else "关")
+            .append("；自动朗读：").append(if (store.autoRead) "开" else "关")
+            .append("\\n")
         append("- 朗读：语速 ").append(Store.liteFloat(ctx, "ap1_tts_rate", 1.15f))
             .append("，音调 ").append(Store.liteFloat(ctx, "ap1_tts_pitch", 1f))
             .append("，音量 ").append(Store.liteFloat(ctx, "ap1_tts_volume", 1f))
@@ -1004,9 +1007,9 @@ private fun selfManageTool() = Ap1Tool(
 /** AP 本机低风险设置控制：白名单字段、合法值、写后回读；不触碰系统权限和密钥。 */
 private fun selfSettingTool() = Ap1Tool(
     "自身设置", "self_setting",
-    "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关。" +
-        "例：修改自身设置 思考强度 深入；关闭自主学习记录；开启经验注入。",
-    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入"),
+    "修改 AP 自身的低风险设置并回读确认。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关。" +
+        "例：修改自身设置 思考强度 深入；关闭自主学习记录；开启经验注入；关闭自动记忆；开启自动朗读。",
+    listOf("修改自身设置", "自身设置", "思考强度", "自主学习记录", "经验注入", "自动记忆", "自动朗读"),
     Risk.SAFE
 ) { ctx, text ->
     val store = Store(ctx)
@@ -1060,8 +1063,32 @@ private fun selfSettingTool() = Ap1Tool(
             if (!learning.applyEnabled) ToolResult(true, "经验注入已关闭，已回读确认")
             else ToolResult(false, "经验注入关闭失败，回读未生效")
         }
+        "自动记忆" in raw &&
+            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            store.autoMemory = true
+            if (store.autoMemory) ToolResult(true, "自动记忆已开启，已回读确认")
+            else ToolResult(false, "自动记忆开启失败，回读未生效")
+        }
+        "自动记忆" in raw &&
+            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            store.autoMemory = false
+            if (!store.autoMemory) ToolResult(true, "自动记忆已关闭，已回读确认")
+            else ToolResult(false, "自动记忆关闭失败，回读未生效")
+        }
+        ("自动朗读" in raw || "自动播报" in raw) &&
+            listOf("开启", "打开", "启用", "开").any { it in raw } -> {
+            store.autoRead = true
+            if (store.autoRead) ToolResult(true, "自动朗读已开启，已回读确认")
+            else ToolResult(false, "自动朗读开启失败，回读未生效")
+        }
+        ("自动朗读" in raw || "自动播报" in raw) &&
+            listOf("关闭", "关掉", "停用", "禁用").any { it in raw } -> {
+            store.autoRead = false
+            if (!store.autoRead) ToolResult(true, "自动朗读已关闭，已回读确认")
+            else ToolResult(false, "自动朗读关闭失败，回读未生效")
+        }
         else -> ToolResult(false,
-            "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关")
+            "未修改。支持：思考强度 自动/快速/标准/深入；自主学习记录 开/关；经验注入 开/关；自动记忆 开/关；自动朗读 开/关")
     }
 }
 
