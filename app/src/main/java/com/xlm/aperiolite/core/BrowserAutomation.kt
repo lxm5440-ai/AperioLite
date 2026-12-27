@@ -99,7 +99,7 @@ object BrowserAutomation {
     }
     private const val MAX_VALUE_LEN = 4000
     private const val MAX_TARGET_LEN = 500
-    private const val MAX_RESULT_LEN = 8000
+    private const val MAX_RESULT_LEN = 10000
     /**
      * 多步防失控顶（不是步数限制）：正常长流程几十步远
      * 够不到；每步最长等 35 秒，500 步理论上能跑数小时，
@@ -267,7 +267,6 @@ object BrowserAutomation {
 
     fun clearNeedUser(ctx: Context) {
         runCatching { File(dir(ctx), NEED_USER_FILE).delete() }
-            .onFailure { AppLog.swallowed("清除需要你处理标记", it) }
     }
 
     fun loadNeedUser(ctx: Context): String? {
@@ -798,8 +797,19 @@ object BrowserAutomation {
         if (title.isNotEmpty()) sb.append("\n标题：").append(title.take(160))
         if (url.isNotEmpty()) sb.append("\n网址：").append(url)
         val text = snap.optString("text").trim()
-        if (text.isNotEmpty())
-            sb.append("\n正文摘录：\n").append(text.take(4200))
+        val totalTextLen = snap.optInt("totalTextLen", text.length)
+        val scrollY = snap.optInt("scrollY", 0)
+        val maxScroll = snap.optInt("maxScroll", 0)
+        if (text.isNotEmpty()) {
+            val shown = text.take(6000)
+            sb.append("\n正文摘录：\n").append(shown)
+            if (totalTextLen > shown.length) {
+                sb.append("\n…（正文已截断，显示 ").append(shown.length)
+                    .append("/").append(totalTextLen)
+                    .append(" 字，滚动 ").append(scrollY).append("/").append(maxScroll)
+                    .append("；如需继续看后半段请调用 browser_scroll 向下滚动，不要重复 browser_open）")
+            }
+        }
         fun section(name: String, key: String, line: (JSONObject) -> String) {
             val arr = snap.optJSONArray(key) ?: return
             if (arr.length() == 0) return
@@ -923,10 +933,13 @@ object BrowserAutomation {
             .map(function(el){return {text:labelOf(el).slice(0,80),
               selector:selOf(el)};})
             .filter(function(x){return x.text;});
-          var body=document.body?document.body.innerText:'';
+          var rawBody=String(document.body?document.body.innerText:'');
+          var normBody=rawBody.replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n').trim();
           return {title:document.title||'',url:location.href,
-            text:String(body||'').replace(/[ \t]+/g,' ')
-              .replace(/\n{3,}/g,'\n\n').trim().slice(0,5000),
+            text:normBody.slice(0,6500),
+            totalTextLen:normBody.length,
+            scrollY:Math.round(window.scrollY||0),
+            maxScroll:Math.max(0,document.documentElement.scrollHeight-window.innerHeight),
             links:links,inputs:inputs,buttons:buttons};};
         var fail=function(msg,extra){
           var o={ok:false,error:msg,snapshot:snap()};

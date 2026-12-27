@@ -92,7 +92,7 @@ private const val SEQ_HINT =
         "操作顺序：先 browser_open 打开并看返回的输入框/按钮清单，" +
         "再 browser_fill 填、browser_click 点，最后 browser_read 确认结果。" +
         "通用浏览器会到前台，用户看得见可接管；登录态保留，登过一次不用重登。" +
-        "验证码/扫码/短信码模型过不了，要让用户在前台手动完成后再继续。"
+        "若返回结果提示正文已截断，请优先调用 browser_scroll 向下滚动继续读取，不要反复 browser_open 同一网址。验证码/扫码/短信码模型过不了，要让用户打开浏览器手动完成后再继续。"
 
 class BrowserOpenTool : Tool {
     override val name = "打开网页并读"

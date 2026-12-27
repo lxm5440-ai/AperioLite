@@ -100,6 +100,8 @@ internal fun builtinPackScreenshot(): Pair<PluginManifest, Plugin> =
         } catch (_: Exception) { ToolResult(false, "截屏没存上，检查存储权限") }
     }))
 
+private val readUrlRecent404 = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
 internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
     builtinPack("webread", "读链接", listOf(SimpleTool("读链接", "read_url",
         "打开链接读正文摘录，不跳浏览器",
@@ -126,9 +128,19 @@ internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
             val client = sharedHttp.newBuilder()
                 .followRedirects(false)
                 .followSslRedirects(false).build()
+            // 短时 404 熔断：避免模型在同一轮里反复原样请求已 404 的地址
+            val nowMs = System.currentTimeMillis()
+            val prevFailAt = readUrlRecent404[url]
+            if (prevFailAt != null && nowMs - prevFailAt < 15_000L) {
+                return@SimpleTool ToolResult(
+                    false,
+                    "链接刚才已返回 404，已跳过重复请求。请检查路径/分支/大小写或换用其他来源，不要原样重试。"
+                )
+            }
             var cur = url
             var code = 0
             var raw = ""
+            var contentType = ""
             var hops = 0
             while (true) {
                 val req = Request.Builder().url(cur)
@@ -136,6 +148,7 @@ internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
                     .build()
                 val loc = client.newCall(req).execute().use { r ->
                     code = r.code
+                    contentType = r.header("Content-Type").orEmpty().lowercase()
                     if (code in 300..399) {
                         r.header("Location")
                     } else {
@@ -163,24 +176,49 @@ internal fun builtinPackWebread(): Pair<PluginManifest, Plugin> =
                 }.getOrDefault("")
                 if (!publicOk(cur)) throw SecurityException()
             }
-            if (code !in 200..299) ToolResult(false, "链接打不开（" + code + "）")
-            else {
-                val text = raw
-                    .replace(cachedRegexBuiltinPlugins44, " ")
-                    .replace(cachedRegexBuiltinPlugins45, " ")
-                    .replace(cachedRegexBuiltinPlugins46, "\n")
-                    .replace(cachedRegexBuiltinPlugins37, " ")
-                    .replace("&amp;", "&").replace("&lt;", "<")
-                    .replace("&gt;", ">").replace("&quot;", "\"")
-                    .replace("&#39;", "'").replace("&nbsp;", " ")
-                    .lines().map { it.trim() }.filter { it.length > 1 }
-                    .distinct().joinToString("\n")
+            if (code == 404) {
+                readUrlRecent404[url] = nowMs
+                if (readUrlRecent404.size > 32) {
+                    val staleKeys = readUrlRecent404.entries
+                        .filter { nowMs - it.value >= 15_000L }.map { it.key }
+                    staleKeys.forEach { readUrlRecent404.remove(it) }
+                }
+                ToolResult(
+                    false,
+                    "链接打不开（404）：请检查路径/分支/大小写，不要原样重试；若是 GitHub 文件，请确认完整文件路径。"
+                )
+            } else if (code !in 200..299) {
+                ToolResult(false, "链接打不开（" + code + "）")
+            } else {
+                readUrlRecent404.remove(url)
+                val lowerUrl = cur.lowercase().substringBefore('?').substringBefore('#')
+                val isPlainCode = "text/plain" in contentType ||
+                    "application/json" in contentType ||
+                    "raw.githubusercontent.com" in lowerUrl ||
+                    listOf(".kt", ".java", ".py", ".js", ".ts", ".json", ".xml", ".md", ".txt", ".yml", ".yaml", ".gradle", ".kts")
+                        .any { lowerUrl.endsWith(it) }
+                val text = if (isPlainCode) {
+                    // 纯文本/源码保留完整行号、缩进和重复符号（不做 HTML 清洗或 distinct 去重）
+                    raw.replace("\r\n", "\n").trimEnd()
+                } else {
+                    raw
+                        .replace(cachedRegexBuiltinPlugins44, " ")
+                        .replace(cachedRegexBuiltinPlugins45, " ")
+                        .replace(cachedRegexBuiltinPlugins46, "\n")
+                        .replace(cachedRegexBuiltinPlugins37, " ")
+                        .replace("&amp;", "&").replace("&lt;", "<")
+                        .replace("&gt;", ">").replace("&quot;", "\"")
+                        .replace("&#39;", "'").replace("&nbsp;", " ")
+                        .lines().map { it.trim() }.filter { it.length > 1 }
+                        .distinct().joinToString("\n")
+                }
+                val limit = if (isPlainCode) 12_000 else 6_000
                 if (text.isBlank()) ToolResult(false, "链接里没读到正文")
                 else ToolResult(true, "链接正文：\n" +
-                    text.take(3500) +
-                    if (text.length > 3500)
+                    text.take(limit) +
+                    if (text.length > limit)
                         "\n…（正文共 " + text.length +
-                            " 字，只显示前3500字）" else "")
+                            " 字，已显示前 " + limit + " 字）" else "")
             }
         } catch (_: SecurityException) { ToolResult(false,
             "内网/本机地址不读，没办成")
