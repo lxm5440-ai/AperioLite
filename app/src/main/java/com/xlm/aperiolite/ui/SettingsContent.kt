@@ -1363,7 +1363,10 @@ internal fun MainActivity.settingsContent(s: MainActivity.AppState) {
                                     Text(entry.topic + " · " + entry.content,
                                         color = Ink, fontSize = 13.sp,
                                         maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    Text("观察 ${entry.observations} 次 · 成功 ${entry.successes} · 失败 ${entry.failures} · 置信度 ${(entry.confidence * 100).toInt()}%",
+                                    Text("观察 ${entry.observations} 次 · 成功 ${entry.successes} · 失败 ${entry.failures}" +
+                                        if (entry.successes + entry.failures > 0)
+                                            " · 经验置信度 ${(entry.confidence * 100).toInt()}%"
+                                        else " · 待验证",
                                         color = SubInk, fontSize = 11.sp)
                                 }
                                 Text("删除", color = Coral, fontSize = 13.sp,
