@@ -1445,7 +1445,7 @@ object Ap1ExtraTools {
             "AP1抖音下载：分享链接保存视频"),
         ap1Pack("ap1_self", "自我管理",
             listOf(selfManageTool(), selfSettingTool(), selfAppearanceTool(), selfPluginStatusTool(), selfPluginControlTool()),
-            "AP1自我状态读取与低风险设置控制"),
+            "AP1自我状态读取、低风险设置控制与用户确认的头像更换"),
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
             "AP1参考图编辑（Gemini原生）")
