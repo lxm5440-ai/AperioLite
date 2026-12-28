@@ -58,7 +58,10 @@ internal object AgentVScreenUpdater {
                 "双源清单未能同时读取：Release=" + (releaseError ?: "成功") +
                     "；仓库=" + (rawError ?: "成功") + "。为避免下载错误版本，已停止。")
             if (release.code != raw.code || release.version != raw.version ||
-                release.apkSha != raw.apkSha || release.patchSha != raw.patchSha ||
+                release.apkSha != raw.apkSha || release.apkSize != raw.apkSize ||
+                release.patchSha != raw.patchSha || release.patchUrl != raw.patchUrl ||
+                release.patchSize != raw.patchSize || release.patchFromCode != raw.patchFromCode ||
+                release.patchFromSha != raw.patchFromSha || release.patchResultSha != raw.patchResultSha ||
                 release.patchFormat != raw.patchFormat || release.certSha != raw.certSha ||
                 release.apkUrl != raw.apkUrl) {
                 return Result.Failed("副屏 Release 与仓库 update.json 不一致，已拒绝更新。")
@@ -296,7 +299,6 @@ internal object AgentVScreenUpdater {
                                                 diffBytes[from + i] = ((diffBytes[from + i].toInt() + oldBytes[i].toInt()) and 255).toByte()
                                         }
                                         out.write(diffBytes, 0, n)
-                                        digest.update(diffBytes, 0, n)
                                         newPos += n
                                         left -= n
                                     }
@@ -305,14 +307,13 @@ internal object AgentVScreenUpdater {
                                         val n = minOf(extraBytes.size.toLong(), left).toInt()
                                         readExactly(extras, extraBytes, n)
                                         out.write(extraBytes, 0, n)
-                                        digest.update(extraBytes, 0, n)
                                         newPos += n
                                         left -= n
                                     }
                                     oldPos += addLength + seek
                                     check(oldPos in -oldSize..(oldSize * 2 + newSize))
                                 }
-                                check(newPos == newSize && digest.digest().joinToString("") { "%02x".format(it) } == sha256(output))
+                                check(newPos == newSize)
                             }
                         }
                     }
@@ -333,6 +334,7 @@ internal object AgentVScreenUpdater {
             return value
         }
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
             if (remaining <= 0) return -1
             val count = source.read(buffer, offset, minOf(length.toLong(), remaining).toInt())
             if (count > 0) remaining -= count
