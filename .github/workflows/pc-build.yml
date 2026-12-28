@@ -45,6 +45,8 @@ jobs:
           python test_lan_auth.py
           python test_clash_pc.py
           python test_protocol.py
+          python test_natural.py
+          python test_gui_tools.py
       - name: Package exe
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
