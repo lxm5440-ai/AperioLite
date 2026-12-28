@@ -164,8 +164,10 @@ object PcRelay {
                     LanAuth.bodySha256Hex(ByteArray(0)), nonce = nonce)
                     .forEach { (key, value) -> header(key, value) }
             }.get().build()
+            val call = client.newCall(request)
+            val unregisterStop = Stop.addListener { call.cancel() }
             try {
-                return client.newCall(request).execute().use { response ->
+                return call.execute().use { response ->
                     val bytes = response.body?.bytes() ?: ByteArray(0)
                     if (bytes.size > 2 * 1024 * 1024) {
                         return@use ScreenFetchResult(message = "电脑返回的桌面画面超过大小限制")
@@ -198,6 +200,10 @@ object PcRelay {
                     ScreenFetchResult(bytes = bytes, message = "实时桌面 · 自动刷新")
                 }
             } catch (e: Exception) {
+                if (Stop.shouldAbort() || Thread.currentThread().isInterrupted()) {
+                    Thread.currentThread().interrupt()
+                    return ScreenFetchResult(message = "桌面刷新已取消")
+                }
                 lastError = e
                 AppLog.swallowed("PcRelay.screen", e)
                 if (attempt == 0) try {
@@ -206,6 +212,8 @@ object PcRelay {
                     Thread.currentThread().interrupt()
                     return ScreenFetchResult(message = "桌面刷新已取消")
                 }
+            } finally {
+                unregisterStop()
             }
         }
         return ScreenFetchResult(message = "电脑连接中断：" +
