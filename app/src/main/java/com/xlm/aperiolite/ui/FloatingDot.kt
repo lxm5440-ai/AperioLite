@@ -156,6 +156,7 @@ class FloatingDotService : Service() {
     /** 自由停放的横坐标；-1 = 贴边（sideRight 决定哪一侧）。 */
     internal var anchorX = -1
     internal var appForeground = false
+    @Volatile private var chatInputFocused = false
     private var animator: ValueAnimator? = null
     private var recognizer: SpeechRecognizer? = null
     private var recognizerEngine: String? = null
@@ -445,6 +446,17 @@ class FloatingDotService : Service() {
             }
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_CHAT_INPUT_FOCUS) {
+            chatInputFocused = intent.getBooleanExtra(EXTRA_CHAT_INPUT_FOCUSED, false)
+            if (chatInputFocused && appForeground) {
+                // 主聊天输入框正在编辑时让底部语音悬浮面板让位，避免遮住输入区/键盘。
+                root?.visibility = View.GONE
+            } else if (appForeground && mode == Mode.WAKE) {
+                root?.visibility = View.VISIBLE
+                showWakeSheet(wakeExpanded)
+            }
+            return START_STICKY
         }
         if (intent?.action == ACTION_FOREGROUND) {
             appForeground = intent.getBooleanExtra(EXTRA_FOREGROUND, false)
@@ -3522,6 +3534,8 @@ class FloatingDotService : Service() {
         @Volatile internal var instance: FloatingDotService? = null
         @Volatile internal var pendingWakePartial = ""
         private const val ACTION_FOREGROUND = "com.xlm.aperiolite.DOT_FOREGROUND"
+        private const val ACTION_CHAT_INPUT_FOCUS = "com.xlm.aperiolite.DOT_CHAT_INPUT_FOCUS"
+        private const val EXTRA_CHAT_INPUT_FOCUSED = "chat_input_focused"
         private const val ACTION_REFRESH_APPEARANCE =
             "com.xlm.aperiolite.DOT_REFRESH_APPEARANCE"
         internal const val ACTION_WAKE_PANEL = "com.xlm.aperiolite.DOT_WAKE_PANEL"
@@ -3652,6 +3666,17 @@ class FloatingDotService : Service() {
                 ctx.startService(Intent(ctx, FloatingDotService::class.java).apply {
                     action = ACTION_FOREGROUND
                     putExtra(EXTRA_FOREGROUND, foreground)
+                })
+            }.onFailure { AppLog.swallowed("FloatingDot", it) }
+        }
+
+        /** 主聊天输入聚焦时让底部语音悬浮面板暂时让位。 */
+        fun setChatInputFocused(ctx: Context, focused: Boolean) {
+            if (!running) return
+            runCatching {
+                ctx.startService(Intent(ctx, FloatingDotService::class.java).apply {
+                    action = ACTION_CHAT_INPUT_FOCUS
+                    putExtra(EXTRA_CHAT_INPUT_FOCUSED, focused)
                 })
             }.onFailure { AppLog.swallowed("FloatingDot", it) }
         }
