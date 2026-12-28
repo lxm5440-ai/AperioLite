@@ -655,17 +655,20 @@ object ToolOrchestrator {
                 break
             }
             if (batch.size == 1) {
-                val singleReport = executePlan(
-                    plan.copy(steps = batch.map { it.copy(dependsOn = emptyList()) }),
-                    permissionApprover,
-                    isCancelled,
-                    executor
-                )
-                // 先检查原依赖是否满足
                 val step = batch[0]
+                // 必须先核对依赖，再进入 executePlan；否则清空 dependsOn 后
+                // 会先执行副作用，随后才发现前置步骤失败，造成越权执行。
                 val unmet = step.dependsOn.filter {
                     completed[it]?.verifyStatus != VerifyStatus.VERIFIED_SUCCESS
                 }
+                val singleReport = if (unmet.isEmpty()) {
+                    executePlan(
+                        plan.copy(steps = listOf(step.copy(dependsOn = emptyList()))),
+                        permissionApprover,
+                        isCancelled,
+                        executor
+                    )
+                } else null
                 val outcome = if (unmet.isNotEmpty()) {
                     StepOutcome(
                         stepId = step.id, executedTool = step.toolName,
@@ -675,11 +678,17 @@ object ToolOrchestrator {
                         blockedReason = "dependency_failed"
                     )
                 } else {
-                    singleReport.outcomes.first()
+                    singleReport?.outcomes?.firstOrNull() ?: StepOutcome(
+                        stepId = step.id, executedTool = step.toolName,
+                        ok = false, verifyStatus = VerifyStatus.UNVERIFIED,
+                        output = "单步执行未返回结果，已阻止后续步骤。",
+                        attempts = 0, latencyMs = 0L,
+                        blockedReason = "missing_execution_result"
+                    )
                 }
                 outcomes += outcome
                 completed[step.id] = outcome
-                if (singleReport.aborted && unmet.isEmpty()) {
+                if (singleReport?.aborted == true && unmet.isEmpty()) {
                     aborted = true
                     break
                 }
