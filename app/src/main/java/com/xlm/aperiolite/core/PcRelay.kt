@@ -426,16 +426,16 @@ object PcRelay {
             sendCommandInternal(store, kind, text, confirmed, onProgress)
         } finally {
             unregisterStop()
-            if (wasInterrupted || Stop.shouldAbort())
-                commandThread.interrupt()
-            else
-                Thread.interrupted()
+            if (wasInterrupted) commandThread.interrupt()
+            else Thread.interrupted()
         }
     }
 
     private fun sendCommandInternal(store: Store, kind: String, text: String,
                                     confirmed: Boolean,
                                     onProgress: () -> Unit): Pair<Boolean, String> {
+        if (Stop.shouldAbort())
+            return false to "已停止，电脑命令未继续发送"
         lanDiagnostic.remove()
         // 1 局域网直连：同网最快，ping 通才走。
         // 用户选了「云端远程」就尊重选择，不偷偷先打局域网
