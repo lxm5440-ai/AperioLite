@@ -215,7 +215,7 @@ object ToolOrchestrator {
         private val counts = HashMap<String, Int>()
 
         fun fingerprint(toolName: String, input: String): String =
-            toolName.trim().lowercase() + "::" + input.trim().lowercase().replace(Regex("\\s+"), " ").take(160)
+            toolName.trim().lowercase() + "::" + input.trim().lowercase().replace(Regex("\\s+"), " ")
 
         fun allow(toolName: String, input: String): Pair<Boolean, String> {
             val key = fingerprint(toolName, input)
