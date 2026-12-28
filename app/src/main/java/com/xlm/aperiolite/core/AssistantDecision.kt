@@ -8,7 +8,7 @@ object AssistantDecision {
     const val CLOSE = "[[/AP_DECISION]]"
 
     /** 所有面向用户的聊天入口共用同一决策交互规则。 */
-    const val PROMPT_RULE = """
+    val PROMPT_RULE = """
         【决策交互规则】
         - 能通过已有上下文、工具、文件、账号状态、设备状态或公开信息自行查清的，先查清再行动；不要把可自行核实的事项推给用户。
         - 只有存在真实歧义、偏好取舍、不可逆选择或必须由用户决定的分支时，才询问用户。
