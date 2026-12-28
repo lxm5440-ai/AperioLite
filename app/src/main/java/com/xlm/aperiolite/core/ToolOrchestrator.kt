@@ -390,10 +390,12 @@ object ToolOrchestrator {
                 continue
             }
 
-            // 只读/分析任务在明确失败后可按候选顺序换法；
-            // 写入/外部修改以及状态未知一律不自动重做。
-            val mayFallback = plan.intent.actionType == ActionType.READ ||
-                plan.intent.actionType == ActionType.ANALYZE
+            // 混合计划按每个步骤自身的动作类型决定回退；
+            // 不能因整句里包含一个写操作，就连带禁用前面只读步骤的安全回退。
+            // 写入/外部修改即使工具风险标记为 SAFE，也不自动重试或换工具。
+            val stepActionType = classifyIntent(step.input).actionType
+            val mayFallback = stepActionType == ActionType.READ ||
+                stepActionType == ActionType.ANALYZE
             val candidates = (listOf(step.toolName) +
                 if (mayFallback) step.fallbackTools else emptyList()).distinct()
             var finalOutcome: StepOutcome? = null
@@ -432,8 +434,10 @@ object ToolOrchestrator {
                     break
                 }
 
-                // 敏感/写操作绝不自动重试，避免重复创建 Issue 或重复发送邮件
-                val allowedRetries = if (requiresApproval) 0 else step.maxRetries.coerceIn(0, 2)
+                // 写操作即使被错误标为 SAFE，也绝不自动重试；
+                // 只有只读/分析步骤允许有限重试，避免重复创建/发送/修改。
+                val allowedRetries = if (mayFallback && !requiresApproval)
+                    step.maxRetries.coerceIn(0, 2) else 0
                 var attempts = 0
                 var lastRes: ToolResult? = null
                 var stepLatency = 0L
