@@ -541,8 +541,13 @@ object ToolOrchestrator {
         plan.steps.forEachIndexed { index, step ->
             if (step.toolName.isBlank())
                 return "步骤 ${step.id} 未指定执行工具，已整体拒绝执行。"
-            if (step.fallbackTools.any { it.isBlank() })
-                return "步骤 ${step.id} 包含空回退工具名称，已整体拒绝执行。"
+            if (step.toolName != step.toolName.trim())
+                return "步骤 ${step.id} 的工具名称包含首尾空格，已整体拒绝执行。"
+            if (step.fallbackTools.any { it.isBlank() || it != it.trim() })
+                return "步骤 ${step.id} 包含空白或格式错误的回退工具名称，已整体拒绝执行。"
+            if (step.fallbackTools.size != step.fallbackTools.distinct().size ||
+                step.toolName in step.fallbackTools)
+                return "步骤 ${step.id} 的回退工具重复或与主工具相同，已整体拒绝执行。"
             if (step.fallbackRiskByTool.keys.any { it !in step.fallbackTools })
                 return "步骤 ${step.id} 的回退风险配置引用了未声明的回退工具，已整体拒绝执行。"
             if (step.timeoutMs <= 0L)
