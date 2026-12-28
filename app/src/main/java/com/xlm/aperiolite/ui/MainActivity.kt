@@ -9791,6 +9791,38 @@ class MainActivity : ComponentActivity() {
             if (kind != "pc") return
             val tick = nodeInboxTick
             val (online, statusText) = peerStatus(kind)
+            var screenFrame by remember(kind) {
+                mutableStateOf<android.graphics.Bitmap?>(null)
+            }
+            var screenHint by remember(kind) {
+                mutableStateOf("等待电脑画面…")
+            }
+            // 桌面预览独立于命令队列：已配对局域网下每约 1.5 秒拉取一帧。
+            LaunchedEffect(kind) {
+                AppExecutors.newDaemonThread("ap-pc-screen-preview") {
+                    var reportedOffline = false
+                    while (peerChat == kind) {
+                        val bytes = PcRelay.fetchScreen(store)
+                        val bitmap = if (bytes != null)
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        else null
+                        if (peerChat != kind) break
+                        runOnUiThread {
+                            if (bitmap != null) {
+                                screenFrame = bitmap
+                                screenHint = "实时桌面 · 自动刷新"
+                                reportedOffline = false
+                            } else if (screenFrame == null && !reportedOffline) {
+                                screenHint = if (store.pcAddress.isBlank() || store.pcPairCode.isBlank())
+                                    "当前连接方式暂不支持画面预览，请先完成局域网配对"
+                                else "暂时取不到画面：确认电脑已开机且桌面未锁定"
+                                reportedOffline = true
+                            }
+                        }
+                        try { Thread.sleep(1_500) } catch (_: InterruptedException) { break }
+                    }
+                }.start()
+            }
             // 页面打开期间定时刷新：电脑同步心跳/结果，电脑连接状态也靠它刷
             LaunchedEffect(kind) {
                 AppExecutors.newDaemonThread("ap-peer-chat-poll") {
@@ -9866,6 +9898,31 @@ class MainActivity : ComponentActivity() {
                         }.padding(8.dp))
                 }
                 Spacer(Modifier.height(6.dp))
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF111827)).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("电脑桌面", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text(screenHint, color = Color(0xFFCBD5E1), fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (screenFrame != null) {
+                        Image(bitmap = screenFrame!!.asImageBitmap(),
+                            contentDescription = "电脑实时桌面预览",
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 230.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Fit)
+                    } else {
+                        Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                            Text(screenHint, color = Color(0xFFCBD5E1), fontSize = 12.sp,
+                                textAlign = TextAlign.Center)
+                        }
+                    }
+                }
                 if (peerMsgs.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center) {
