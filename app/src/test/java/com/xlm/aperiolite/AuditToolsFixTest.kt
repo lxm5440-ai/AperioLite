@@ -419,6 +419,16 @@ class AuditToolsFixTest {
         assertTrue(long.length <= 512 && "3D国漫" in long)
     }
 
+    @Test fun referenceImageEditRequiresKnownEditEndpoint() {
+        val support = com.xlm.aperiolite.data.MediaGenSupport
+        assertTrue(support.supportsReferenceImageEdit(
+            "https://api.openai.com/v1", "gpt-image-1"))
+        assertFalse(support.supportsReferenceImageEdit(
+            "https://api.openai.com/v1", "dall-e-3"))
+        assertFalse(support.supportsReferenceImageEdit(
+            "https://example.com/v1", "gpt-image-1"))
+    }
+
     @Test fun mediaAutoPickBestQuality() {
         // v0.53.168：按现有模型自动选最好，flash/lite 不能
         // 排在同族正档前面；档位明示免费档
