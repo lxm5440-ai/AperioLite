@@ -71,6 +71,67 @@ try:
                 assert "routes" in _caps and "lan" in _caps["routes"]
                 assert _caps.get("confirm_required") == sorted(
                     pc.ap2_protocol.CONFIRM_REQUIRED)
+    # LAN 命令回执与 requestId 双端契约：同号重试只执行一次，
+    # 同号不同内容必须冲突，且所有结构化回执都验签。
+    import uuid
+    _original_execute = pc.execute
+    _calls = []
+
+    def _fake_execute(kind, text, confirmed):
+        _calls.append((kind, text, confirmed))
+        return True, "fake-result-%d" % len(_calls)
+
+    pc.execute = _fake_execute
+    try:
+        _request_id = uuid.uuid4().hex
+
+        def _post_command(command_text):
+            _payload = json.dumps({
+                "kind": "status", "text": command_text,
+                "confirmed": False, "requestId": _request_id
+            }).encode("utf-8")
+            _headers = tr._lan_headers(
+                "TESTCODE12345678", "POST", "/command", _payload)
+            _request = urllib.request.Request(
+                "http://127.0.0.1:18765/command",
+                data=_payload, headers=_headers, method="POST")
+            try:
+                with urllib.request.urlopen(_request, timeout=10) as _r:
+                    return _r.status, _r.headers, _r.read(), _headers
+            except urllib.error.HTTPError as _e:
+                return _e.code, _e.headers, _e.read(), _headers
+
+        _status, _headers, _body, _sent = _post_command("first")
+        _response_sig = tr._lan_sign_response(
+            "TESTCODE12345678", "POST", "/command",
+            _sent["X-AP2-Nonce"], _status,
+            hashlib.sha256(_body).hexdigest())
+        assert _headers.get("X-AP2-Response-Signature") == _response_sig
+        _first = json.loads(_body.decode("utf-8"))
+        assert _first.get("requestId") == _request_id
+        assert _first.get("result") == "fake-result-1"
+
+        _status2, _headers2, _body2, _sent2 = _post_command("first")
+        _sig2 = tr._lan_sign_response(
+            "TESTCODE12345678", "POST", "/command",
+            _sent2["X-AP2-Nonce"], _status2,
+            hashlib.sha256(_body2).hexdigest())
+        assert _headers2.get("X-AP2-Response-Signature") == _sig2
+        _replay = json.loads(_body2.decode("utf-8"))
+        assert _status2 == 200 and _replay == _first
+        assert len(_calls) == 1, _calls
+
+        _status3, _headers3, _body3, _sent3 = _post_command("different")
+        _sig3 = tr._lan_sign_response(
+            "TESTCODE12345678", "POST", "/command",
+            _sent3["X-AP2-Nonce"], _status3,
+            hashlib.sha256(_body3).hexdigest())
+        assert _headers3.get("X-AP2-Response-Signature") == _sig3
+        _conflict = json.loads(_body3.decode("utf-8"))
+        assert _status3 == 409 and _conflict.get("requestId") == _request_id
+        assert len(_calls) == 1, _calls
+    finally:
+        pc.execute = _original_execute
 finally:
     _srv.shutdown()
-print("test_signed_pair_ping ok")
+print("test_signed_pair_ping_and_idempotent_command ok")
