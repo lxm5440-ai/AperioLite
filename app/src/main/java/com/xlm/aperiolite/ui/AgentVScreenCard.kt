@@ -122,12 +122,6 @@ internal fun AgentVScreenCard() {
         }
         if (installed == null) {
             Button(
-                onClick = { beginDownloadInstall() },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
-            ) { Text(if (busy) "正在获取并校验…" else "下载并安装副屏") }
-            OutlinedButton(
                 onClick = {
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW,
@@ -135,8 +129,14 @@ internal fun AgentVScreenCard() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.onFailure { status = "无法打开副屏 Release 页面：" + it.message }
                 },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+            ) { Text("下载最新副屏 APK") }
+            OutlinedButton(
+                onClick = { beginDownloadInstall() },
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
-            ) { Text("打开 GitHub Release 页面") }
+            ) { Text(if (busy) "正在校验并下载…" else "安全校验后下载并安装") }
             Text("从你的 Agent-VScreen 最新 Release 获取 APK；下载后先校验固定签名，再交给系统安装器确认。APK 不会打进 AP 安装包。",
                 color = Color(0xFF687789), fontSize = 11.sp)
         } else {
