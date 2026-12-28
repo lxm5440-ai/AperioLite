@@ -1232,7 +1232,7 @@ def _execute_inner(kind, text, confirmed):
 
 # ---------- 遥控后台：局域网/打洞/云端队列（界面模式自动起） ----------
 REMOTE_STATUS = {"lan": "未启动", "cloud": "未启动", "pair_code": "",
-                 "ips": [], "cloud_url": ""}
+                 "ips": [], "cloud_url": "", "screen_last_request": 0.0}
 
 def codespace_public_url(port=None):
     """Codespaces 里拼手机可达的转发地址；不在云电脑返回空。
@@ -1272,6 +1272,8 @@ def load_remote_config_gui():
         cfg["pair_code_rotated_at"] = int(time.time())
         changed = True
     cfg.setdefault("provider", "github")
+    cfg.setdefault("allow_phone_control", True)
+    cfg.setdefault("allow_screen_view", True)
     cfg.setdefault("repo", "")
     cfg.setdefault("token", "")
     if "/" in str(cfg.get("repo") or ""):
