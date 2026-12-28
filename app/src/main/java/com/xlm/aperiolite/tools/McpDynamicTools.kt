@@ -103,7 +103,7 @@ internal object McpDynamicTools {
                 if (node.has("default") && !node.isNull("default")) {
                     val value = node.opt("default")
                     when (value) {
-                        is String -> if (value.length <= 240) out.put("default", value) else return null
+                        is String -> if (value.length <= 1024) out.put("default", value) else return null
                         is Boolean -> out.put("default", value)
                         is Number -> if (value.toDouble().isFinite()) out.put("default", value) else return null
                         else -> return null
@@ -111,11 +111,11 @@ internal object McpDynamicTools {
                 }
                 val enum = node.optJSONArray("enum")
                 if (enum != null) {
-                    if (enum.length() !in 1..40) return null
+                    if (enum.length() !in 1..128) return null
                     val safeEnum = JSONArray()
                     for (i in 0 until enum.length()) {
                         when (val item = enum.opt(i)) {
-                            is String -> if (item.length <= 120) safeEnum.put(item) else return null
+                            is String -> if (item.length <= 1024) safeEnum.put(item) else return null
                             is Boolean -> safeEnum.put(item)
                             is Number -> if (item.toDouble().isFinite()) safeEnum.put(item) else return null
                             else -> return null
@@ -131,7 +131,7 @@ internal object McpDynamicTools {
                         val keys = props.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) return null
+                            if (key.isBlank() || key.length > 128 || key.any { it.isISOControl() }) return null
                             val child = props.optJSONObject(key) ?: return null
                             val safeChild = sanitizeNode(child, depth + 1) ?: return null
                             safeProps.put(key, safeChild)
@@ -143,7 +143,7 @@ internal object McpDynamicTools {
                         if (arr.length() > 128) return null
                         for (i in 0 until arr.length()) {
                             val key = arr.optString(i)
-                            if (key.isBlank() || key.length > 64) return null
+                            if (key.isBlank() || key.length > 128 || key.any { it.isISOControl() }) return null
                             required.put(key)
                         }
                     }
