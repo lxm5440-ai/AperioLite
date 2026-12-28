@@ -5,6 +5,8 @@ on:
     paths:
       - 'pc/**'
       - '.github/workflows/pc-build.yml'
+      - 'tools/check_pc_protocol.py'
+      - 'tools/gen_pc_protocol.py'
 jobs:
   build:
     runs-on: windows-latest
