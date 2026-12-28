@@ -382,17 +382,6 @@ internal fun githubQuery(ctx: Context, text: String): ToolResult {
     val url = target.rawUrl.ifEmpty {
         "https://api.github.com/" + target.apiPath }
     return try {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Aperio")
-            .header("Accept", "application/vnd.github+json")
-        // 令牌只发给 GitHub 自己的 https 接口/raw 域名
-        // （host 精确匹配），不外泄到仿冒域名
-        if (token.isNotEmpty() &&
-            HostGuard.requireHttpsForKey(url, token) &&
-            HostGuard.hostMatches(url, "api.github.com",
-                "raw.githubusercontent.com"))
-            req.header("Authorization", "Bearer " + token)
         val (code, body, rateLeft) = sharedHttp.newCall(req.build())
             .execute().use { r ->
                 Triple(r.code,

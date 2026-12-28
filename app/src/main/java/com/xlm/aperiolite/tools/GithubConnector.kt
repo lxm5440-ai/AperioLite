@@ -402,7 +402,7 @@ internal object GithubConnector {
                     concl == "cancelled" -> "○ 已取消"
                     else -> concl.ifBlank { status }.ifBlank { "未知" }
                 }
-                "• ${r.optString("name").ifBlank { "Workflow" }} [$badge] · ${r.optString("head_branch")}@${r.optString("head_sha").take(7)}\n  ${r.optString("html_url")}"
+                "• ${r.optString("name").ifBlank { "Workflow" }} [$badge] · run #${r.optLong("id")} · ${r.optString("head_branch")}@${r.optString("head_sha").take(7)}\n  ${r.optString("html_url")}"
             }
             ToolResult(true, "$owner/$repo 最近 Actions 记录：\n" + lines.joinToString("\n"))
         } catch (e: Exception) {
@@ -416,12 +416,21 @@ internal object GithubConnector {
         val tk = token(ctx)
         if (tk.isBlank()) return ToolResult(false, "GitHub 账号尚未连接：先到设置→账号填写并验证访问令牌。")
         val targetRunId = if (runId > 0L) runId else {
-            val runsRes = request(ctx, "GET", "repos/$owner/$repo/actions/runs?status=failure&per_page=1")
+            // 默认只判断最新一次运行，避免最新构建仍在跑时误抓更早的失败记录。
+            val runsRes = request(ctx, "GET", "repos/$owner/$repo/actions/runs?per_page=5")
             if (!runsRes.ok) return runsRes
             val arr = runCatching { JSONObject(runsRes.text).optJSONArray("workflow_runs") }.getOrNull()
-            val first = arr?.optJSONObject(0)
-                ?: return ToolResult(true, "$owner/$repo 近期没有失败的 Actions 构建记录。")
-            first.optLong("id", 0L)
+            val latest = arr?.optJSONObject(0)
+                ?: return ToolResult(true, "$owner/$repo 暂无 Actions 构建记录。")
+            val latestId = latest.optLong("id", 0L)
+            val latestStatus = latest.optString("status")
+            val latestConclusion = latest.optString("conclusion")
+            val html = latest.optString("html_url")
+            if (latestStatus == "queued" || latestStatus == "in_progress")
+                return ToolResult(true, "最新构建 #$latestId 仍在${if (latestStatus == "queued") "排队" else "运行"}，目前没有失败日志。\n$html")
+            if (latestConclusion != "failure")
+                return ToolResult(true, "最新构建 #$latestId 状态为${latestConclusion.ifBlank { latestStatus }}，不是失败构建；未改查更旧的失败记录。\n$html")
+            latestId
         }
         if (targetRunId <= 0L) return ToolResult(false, "未找到有效的 Actions run_id。")
         val url = "${API}repos/$owner/$repo/actions/runs/$targetRunId/logs"
@@ -456,18 +465,34 @@ internal object GithubConnector {
                         while (entry != null && filesRead < 12) {
                             if (!entry.isDirectory && entry.name.endsWith(".txt")) {
                                 filesRead++
-                                val text = zis.bufferedReader(Charsets.UTF_8).readText()
-                                text.lineSequence().forEach { line ->
-                                    val clean = line.trim()
-                                    if (clean.isEmpty()) return@forEach
-                                    val lower = clean.lowercase()
-                                    if (lower.startsWith("e: ") || lower.contains("error:") ||
-                                        lower.contains("exception") || lower.contains("failed:") ||
-                                        lower.contains("##[error]")) {
-                                        if (errorLines.size < 60) errorLines.add("[${entry.name.substringAfterLast('/')}] $clean")
+                                val fileLabel = entry.name.substringAfterLast('/')
+                                val lines = zis.bufferedReader(Charsets.UTF_8).readLines()
+                                val selected = sortedSetOf<Int>()
+                                lines.forEachIndexed { index, line ->
+                                    val lower = line.lowercase()
+                                    val isFailure = lower.startsWith("e: ") ||
+                                        lower.contains("error:") || lower.contains("exception") ||
+                                        lower.contains("failed:") || lower.contains("##[error]") ||
+                                        lower.contains("assertionerror") ||
+                                        lower.contains("> task ") && lower.contains(" failed") ||
+                                        lower.startsWith("failures:")
+                                    if (isFailure) {
+                                        for (near in (index - 3).coerceAtLeast(0)..(index + 3).coerceAtMost(lines.lastIndex))
+                                            selected += near
                                     }
-                                    tailLines.addLast("[${entry.name.substringAfterLast('/')}] $clean")
-                                    if (tailLines.size > 40) tailLines.removeFirst()
+                                    val clean = line.trim()
+                                    if (clean.isNotEmpty()) {
+                                        tailLines.addLast("[$fileLabel] $clean")
+                                        if (tailLines.size > 40) tailLines.removeFirst()
+                                    }
+                                }
+                                selected.take(100).forEach { index ->
+                                    val clean = lines[index].trim()
+                                    if (clean.isNotEmpty() && errorLines.size < 100)
+                                        errorLines += "[$fileLabel] " + (if (lines[index].lowercase().contains("error") ||
+                                            lines[index].lowercase().contains("failed") ||
+                                            lines[index].lowercase().contains("exception") ||
+                                            lines[index].lowercase().contains("assertion")) ">> " else "   ") + clean
                                 }
                             }
                             zis.closeEntry()
@@ -479,7 +504,7 @@ internal object GithubConnector {
                     else ToolResult(
                         true,
                         "$owner/$repo Actions run #$targetRunId 报错摘要：\n" +
-                            outLines.joinToString("\n").take(4000)
+                            outLines.joinToString("\n").take(5200)
                     )
                 }
         } catch (e: Exception) {

@@ -257,19 +257,19 @@ internal fun builtinPackTerminal(): Pair<PluginManifest, Plugin> =
 internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
     builtinPack("account", "GitHub连接器", listOf(
         SimpleTool("GitHub查询", "github_query",
-            "查询 GitHub 用户/仓库/问题/发布/文件：发 github.com 链接、api.github.com、raw 链接、owner/repo 或用户名；可查询公开与令牌有权限的私有资源",
+            "只用于读取 GitHub 用户/公开或已授权私有仓库、Issue、PR、Release 和文件：输入 github.com 链接、api.github.com、raw 链接、owner/repo 或用户名。公开资源优先直连 GitHub API；令牌失效时公开只读自动匿名重试一次；私有资源需要有效令牌。不要用它查 Actions 构建状态/失败日志（分别用 github_list_actions、github_action_logs）；不要为公开仓库查询先打开 GitHub 首页。" ,
             listOf("GitHub查", "github查", "GitHub查询", "github查询"),
             Risk.SAFE) { ctx, t -> githubQuery(ctx, t) },
         SimpleTool("GitHub仓库列表", "github_repositories",
-            "列出当前已连接 GitHub 账号可访问的仓库，最多30个",
+            "仅用于列出当前已连接账号可访问的仓库（最多30个），需要有效 GitHub 账号授权；不用于查询已知公开仓库内容，已知 owner/repo 请用 github_query。" ,
             listOf("列出我的GitHub仓库", "查看GitHub仓库列表", "我的GitHub仓库"),
             Risk.SAFE) { ctx, _ -> GithubConnector.listRepositories(ctx) },
         SimpleTool("GitHub问题列表", "github_list_issues",
-            "列出指定 owner/repo 仓库未关闭的问题；参数提供 owner/repo",
+            "只读列出指定 owner/repo 未关闭的 Issue；参数必须是 owner/repo。公开仓库可匿名查询，私有仓库需要有效令牌；不用于创建/修改 Issue。" ,
             listOf("列出GitHub问题", "查看仓库问题", "GitHub未关闭问题"),
             Risk.SAFE) { ctx, t -> GithubConnector.listIssues(ctx, t) },
         SimpleTool("GitHub PR列表", "github_list_pull_requests",
-            "列出指定 owner/repo 仓库未关闭的 Pull Request，包含分支和草稿状态",
+            "只读列出指定 owner/repo 未关闭的 PR，包含分支和草稿状态。公开仓库可匿名查询，私有仓库需要有效令牌；不用于创建/合并 PR。" ,
             listOf("列出GitHub PR", "查看GitHub拉取请求", "GitHub未合并PR"),
             Risk.SAFE) { ctx, t -> GithubConnector.listPullRequests(ctx, t) },
         SimpleTool("GitHub创建问题", "github_create_issue",
@@ -290,7 +290,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             }
         },
         SimpleTool("GitHub Actions记录", "github_list_actions",
-            "查询指定 owner/repo 仓库最近 GitHub Actions 构建记录和成功/失败状态（支持私有仓库）；参数提供 owner/repo",
+            "用户问最新构建/CI 状态时优先调用：直接查指定 owner/repo 最近运行，返回 run_id、分支、commit、状态和链接。默认项目仓库是 lxm5440-ai/AperioLite，除非用户明确指定其他仓库。公开仓库无需令牌，私有仓库需要 actions:read；不要先查 GitHub 首页或用 github_query 代替。" ,
             listOf("查看GitHub Actions", "构建状态", "Actions构建记录", "编译成功没"),
             Risk.SAFE) { ctx, t ->
             val pair = GithubConnector.parseRepository(t)
@@ -298,7 +298,7 @@ internal fun builtinPackAccount(): Pair<PluginManifest, Plugin> =
             else GithubConnector.listWorkflowRuns(ctx, pair.first, pair.second)
         },
         SimpleTool("GitHub Actions报错日志", "github_action_logs",
-            "拉取并解压 GitHub Actions 构建失败日志，提取报错行（不传 run_id 时自动查最近一次失败构建）；参数提供 owner/repo、Actions run 链接或 JSON {repository, run_id}",
+            "只在 github_list_actions 已确认目标 run 失败后调用；优先传入该 run 的精确 run_id，避免误查更早的失败构建。提取失败行及前后上下文，帮助定位具体测试/任务/报错行。最新 run 若仍排队或运行中，应报告进行中，不得改抓旧失败日志。公开仓库尝试匿名读取；私有仓库需要 actions:read。不要先打开浏览器首页或重复调用失效令牌。" ,
             listOf("看报错日志", "构建报错", "Actions失败日志", "编译为什么失败"),
             Risk.SAFE) { ctx, t ->
             val pair = GithubConnector.parseRepository(t)
