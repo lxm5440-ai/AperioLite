@@ -131,6 +131,39 @@ object PcRelay {
             store.pcRelaySecret.isNotEmpty() &&
             store.relayRepo.isNotBlank()
 
+    /** 获取一帧经 HMAC 验签的桌面画面；调用方在后台线程按需轮询。 */
+    fun fetchScreen(store: Store): ByteArray? {
+        val base = normalizePcBase(store.pcAddress) ?: return null
+        val code = store.pcPairCode
+        if (code.isBlank()) return null
+        val path = "/screen"
+        val nonce = LanAuth.newNonce()
+        val request = Request.Builder().url(base + path).apply {
+            LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
+                LanAuth.bodySha256Hex(ByteArray(0)), nonce = nonce)
+                .forEach { (key, value) -> header(key, value) }
+        }.get().build()
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        return runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val bytes = response.body?.bytes() ?: return@use null
+                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
+                val signature = response.header(LanAuth.H_RESPONSE_SIGNATURE) ?: return@use null
+                if (!LanAuth.verifyResponse(code, LanAuth.MODE_PAIR, "GET",
+                        path, nonce, response.code,
+                        LanAuth.bodySha256Hex(bytes), signature)) return@use null
+                if (bytes.size < 4 || bytes[0] != 0xFF.toByte() ||
+                    bytes[1] != 0xD8.toByte()) return@use null
+                store.pcRoute = "lan"
+                bytes
+            }
+        }.onFailure { AppLog.swallowed("PcRelay.screen", it) }.getOrNull()
+    }
+
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
     fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
         if (caps == null || caps.length() == 0) return
