@@ -511,7 +511,7 @@ object MediaGen {
             }
             first?.optString("url").orEmpty().isNotBlank() -> {
                 progress("参考图编辑完成，正在下载图片…")
-                downloadToTemp(ctx, first.optString("url"),
+                downloadToTemp(ctx, first?.optString("url").orEmpty(),
                     25L * 1024 * 1024, "参考图编辑")
                     ?: return if (aborted()) stoppedOutcome(false) else
                         Outcome(false, "参考图编辑完成但图片下载失败，未保存")
