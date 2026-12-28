@@ -1808,11 +1808,15 @@ private fun mcpTool() = Ap1Tool(
                 }
             }
             listOf("重试", "重新连接", "重新测试").any { it in t } -> {
-                val server = servers.firstOrNull { it.name.isNotBlank() && it.name in t }
-                    ?: servers.firstOrNull {
-                        it.lastError.isNotBlank() || it.lastCheckedAtMs <= 0L
-                    }
-                    ?: servers.singleOrNull()
+                val namedServer = servers.firstOrNull {
+                    it.name.isNotBlank() && it.name in t
+                }
+                val retryCandidates = servers.filter {
+                    it.lastError.isNotBlank() || it.lastCheckedAtMs <= 0L
+                }
+                // 未指定名称时仅自动重试唯一候选，避免多个服务器时误连错目标。
+                val server = namedServer ?: retryCandidates.singleOrNull()
+                    ?: if (retryCandidates.isEmpty()) servers.singleOrNull() else null
                 if (server == null) ToolResult(false,
                     "没有可重试的 MCP 服务器；若有多个服务器，请说「重试MCP 服务器名称」")
                 else {
