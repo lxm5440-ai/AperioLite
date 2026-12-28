@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.xlm.aperiolite.core.SharedHttp
+import com.xlm.aperiolite.core.AppLog
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -145,7 +146,7 @@ internal object AgentVScreenUpdater {
                 validSha(m.patchSha) && validSha(m.patchFromSha)
             (if (patchOk) m else m.copy(patchUrl = "", patchSize = 0)) to null
         }
-    } catch (e: Exception) { null to (e.message ?: "读取失败") }
+    } catch (e: Exception) { AppLog.swallowed("AgentVScreenUpdater", e); null to (e.message ?: "读取失败") }
 
     private fun allowed(url: String): Boolean = runCatching {
         val u = java.net.URI(url)
