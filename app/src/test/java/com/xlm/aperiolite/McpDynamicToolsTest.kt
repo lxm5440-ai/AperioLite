@@ -82,8 +82,11 @@ class McpDynamicToolsTest {
 
     @Test fun schemasBeyondLegacyLimitsKeepPropertiesAndNestedFields() {
         val properties = JSONObject()
+        val required = org.json.JSONArray()
         repeat(64) { index ->
-            properties.put("field_$index", JSONObject().put("type", "string"))
+            properties.put("field_$index", JSONObject().put("type", "string")
+                .put("description", "parameter description ".repeat(5)))
+            required.put("field_$index")
         }
         val nested = JSONObject().put("type", "string")
         var child = nested
@@ -93,11 +96,12 @@ class McpDynamicToolsTest {
         }
         properties.put("deep", child)
         val raw = JSONObject().put("type", "object")
-            .put("properties", properties).toString()
+            .put("properties", properties).put("required", required).toString()
         assertTrue("fixture must exceed the old 4 KB ceiling", raw.length > 4000)
         val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
         val safeProps = safe.optJSONObject("properties")!!
         assertEquals(65, safeProps.length())
+        assertEquals(64, safe.optJSONArray("required")!!.length())
         var cursor = safeProps.optJSONObject("deep")!!
         repeat(5) {
             cursor = cursor.optJSONObject("properties")!!
