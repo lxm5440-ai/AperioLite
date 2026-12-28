@@ -28,9 +28,30 @@ class Ap1PackTest {
     }
 
     @Test
-    fun mcpJsonAndSseParsed() {
+    fun mcpAddParserSplitsUrlAndTokenWithoutWhitespace() {
+        val parsed = parseMcpAddInput(
+            "添加MCP副屏 http://127.0.0.1:18766/mcp令牌local-secret")
+        assertEquals("副屏", parsed.name)
+        assertEquals("http://127.0.0.1:18766/mcp", parsed.url)
+        assertEquals("local-secret", parsed.token)
+        assertTrue(parsed.error.isBlank())
+    }
+
+    @Test
+    fun mcpAddParserSupportsSeparatedTokenAndReportsMissingToken() {
+        val parsed = parseMcpAddInput(
+            "添加MCP 副屏 http://127.0.0.1:18766/mcp 令牌: local-secret")
+        assertEquals("副屏", parsed.name)
+        assertEquals("http://127.0.0.1:18766/mcp", parsed.url)
+        assertEquals("local-secret", parsed.token)
+        assertTrue(parseMcpAddInput(
+            "添加MCP副屏 http://127.0.0.1:18766/mcp令牌").error.isNotBlank())
+    }
+
+    @Test
+    fun mcpJsonAndSseParsedByMatchingRpcId() {
         val json = parseMcpResponse(
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}")
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}", 2)
         assertTrue(json?.optJSONObject("result")
             ?.optBoolean("ok") == true)
         val sse = parseMcpResponse(
@@ -38,9 +59,11 @@ class Ap1PackTest {
                 "data: {\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n\n" +
                 "event: message\n" +
                 "data: {\"jsonrpc\":\"2.0\",\"id\":2," +
-                "\"result\":{\"tools\":[]}}\n\n")
+                "\"result\":{\"tools\":[]}}\n\n", 2)
         assertTrue(sse?.optJSONObject("result")
             ?.optJSONArray("tools") != null)
+        assertTrue(parseMcpResponse(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}", 2) == null)
         assertTrue(parseMcpResponse("") == null)
         assertTrue(parseMcpResponse("not json") == null)
     }
