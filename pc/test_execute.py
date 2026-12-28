@@ -44,6 +44,16 @@ ok, r = pc.execute("shell", "执行命令 echo 中文ok")
 assert ok and "中文ok" in r, r
 ok, r = pc.execute("shell", "关机")
 assert not ok and "确认" in r, r
+for phrase, kind in [("查看桌面", "screenshot"), ("看桌面", "screenshot"),
+                     ("桌面截图", "screenshot"), ("看看桌面", "screenshot"),
+                     ("打开浏览器", "browser-open"), ("启动浏览器", "browser-open"),
+                     ("电脑情况", "status"), ("哪些程序在跑", "processes"),
+                     ("空间还剩多少", "disk"), ("还剩多少电", "battery"),
+                     ("能上网吗", "network"), ("开机多久了", "uptime"),
+                     ("锁定电脑", "lock"), ("关掉电脑", "shutdown")]:
+    assert pc._parse_natural_one(phrase)[0] == kind, phrase
+assert pc._parse_natural_one("查看桌面文件")[0] == "list"
+assert pc._parse_natural_one("启动记事本") == ("open", "记事本")
 print("test_natural ok")
 
 

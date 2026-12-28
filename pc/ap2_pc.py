@@ -736,31 +736,48 @@ def _natural_dir(t):
             return home_dir()  # 桌面等目录不存在时列用户目录，不报错
     return home_dir()
 def _parse_natural_one(t):
-    """一句中文说法 -> (kind, 参数)；认不出 None。"""
-    rules = [(("截屏","截图","屏幕"),"screenshot",""),
-             (("锁屏",),"lock",""),(("关机",),"shutdown",""),
-             (("重启","重新启动"),"restart",""),(("睡眠","休眠"),"sleep",""),
-             (("音量大","大声","调大音量"),"volume","up"),
-             (("音量小","小声","调小音量"),"volume","down"),
+    """一句中文说法 -> (kind, 参数)；认不出 None。同义词整体覆盖常见变体。"""
+    # 「查看桌面文件」是列文件，不是截屏，先于截屏规则
+    if any(k in t for k in ("桌面文件","桌面有什么","桌面上有什么")):
+        return "list", _natural_dir(t)
+    # 打开浏览器：没给网址就开浏览器主页
+    if any(k in t for k in ("打开浏览器","开浏览器","启动浏览器","浏览器打开","打开网页")):
+        return "browser-open", "https://www.bing.com"
+    rules = [(("截屏","截图","截个图","桌面截图","屏幕截图","查看桌面","看桌面",
+               "看看桌面","桌面什么样","当前画面","看屏幕","查看屏幕","拍屏",
+               "屏幕"),"screenshot",""),
+             (("锁屏","锁定电脑","锁住电脑"),"lock",""),
+             (("关机","关掉电脑","关闭电脑"),"shutdown",""),
+             (("重启","重新启动"),"restart",""),
+             (("睡眠","休眠","待机"),"sleep",""),
+             (("音量大","大声","调大音量","声音大一点","音量调大"),"volume","up"),
+             (("音量小","小声","调小音量","声音小一点","音量调小"),"volume","down"),
              (("静音",),"volume","mute"),
-             (("下一首",),"media","next"),(("上一首",),"media","prev"),
-             (("暂停","播放","继续播放"),"media","play-pause"),
-             (("进程",),"processes",""),(("磁盘","硬盘","存储空间"),"disk",""),
-             (("电池","电量"),"battery",""),(("网络","网速","ip地址","IP地址"),"network",""),
-             (("开机时长","运行了多久","运行多久"),"uptime",""),
-             (("系统信息","配置","什么系统"),"sysinfo",""),
-             (("最近文件","最近改"),"recent-files",""),
-             (("窗口",),"window-list",""),
-             (("状态","怎么样","在线吗","在不在"),"status","")]
+             (("下一首","下首歌","切歌"),"media","next"),
+             (("上一首","上首歌"),"media","prev"),
+             (("暂停","播放","继续播放","放音乐","停一下音乐"),"media","play-pause"),
+             (("进程","任务管理器","哪些程序在跑","后台程序","运行的程序"),"processes",""),
+             (("磁盘","硬盘","存储空间","剩余空间","空间还剩","容量"),"disk",""),
+             (("电池","电量","还剩多少电","充电"),"battery",""),
+             (("网络","网速","ip地址","IP地址","联网","能上网吗","wifi","WiFi"),"network",""),
+             (("开机时长","运行了多久","运行多久","开了多久","开机多久"),"uptime",""),
+             (("系统信息","配置","什么系统","硬件","电脑信息"),"sysinfo",""),
+             (("最近文件","最近改","最近打开","最近修改"),"recent-files",""),
+             (("窗口","当前窗口","打开了哪些窗口"),"window-list",""),
+             (("状态","怎么样","在线吗","在不在","电脑情况","运行情况","活着吗"),"status","")]
     for keys,kind,arg in rules:
         if any(k in t for k in keys):
             return kind,arg
-    if any(k in t for k in ("文件","目录","文件夹","有什么","列一下","列出","看看")):
+    if any(k in t for k in ("文件","目录","文件夹","有什么","列一下","列出","看看","显示文件","浏览")):
         return "list", _natural_dir(t)
-    for prefix,kind in (("打开","open"),("搜索","browser-search"),("搜一下","browser-search"),("搜","browser-search")):
+    for prefix,kind in (("打开","open"),("启动","open"),("运行","open"),
+                        ("开启","open"),("开一下","open"),
+                        ("搜索","browser-search"),("搜一下","browser-search"),
+                        ("百度一下","browser-search"),("查一下","browser-search"),
+                        ("搜","browser-search")):
         if t.startswith(prefix) and len(t)>len(prefix):
             return kind, t[len(prefix):].strip(" ：:，,")
-    if any(k in t for k in ("帮助","能做什么","会什么","指令")):
+    if any(k in t for k in ("帮助","能做什么","会什么","指令","怎么用","有什么功能")):
         return "help",""
     return None
 def _do_natural(text, confirmed):
