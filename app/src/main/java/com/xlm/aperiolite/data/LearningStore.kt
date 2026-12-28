@@ -200,9 +200,20 @@ class LearningStore(context: Context) {
     }
 
     fun hintForModel(query: String): String {
-        val hits = recall(query, 4)
+        if (!applyEnabled) return ""
+        // 明确记录的长期偏好不能只靠本轮关键词碰巧命中：
+        // 每轮带最近 5 条用户明确偏好；纠错/工具经验仍按话题召回，
+        // 避免把某个具体任务的临时纠正扩散成全局规则。
+        val pinnedPreferences = entries()
+            .filter { it.category == "preference" }
+            .take(5)
+        val related = recall(query, 4)
+            .filterNot { it.id in pinnedPreferences.map(LearningEntry::id).toSet() }
+            .take(3)
+        val hits = (pinnedPreferences + related).distinctBy { it.id }
         if (hits.isEmpty()) return ""
-        return "AP 本地学习经验（独立于普通记忆；仅作参考，当前用户要求优先）：" +
+        return "AP 本地学习经验（独立于普通记忆；用户明确偏好常驻参考，" +
+            "任务经验仅在相关时参考；当前用户明确要求优先）：" +
             hits.joinToString("；") {
                 "「${it.topic}」${it.content}" +
                     if (it.category == "tool_outcome")
@@ -210,7 +221,7 @@ class LearningStore(context: Context) {
                     else if (it.successes + it.failures > 0)
                         "（经验置信度 ${(it.confidence * 100).toInt()}%）"
                     else "（待验证）"
-            }.take(650)
+            }.take(900)
     }
 
     private fun topicOf(text: String): String =
