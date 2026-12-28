@@ -8284,9 +8284,14 @@ class MainActivity : ComponentActivity() {
                             if (on) {
                                 notice = NodeService.start(this@MainActivity)
                                 nodeServerOn = NodeServer.running
-                                if (nodeServerOn &&
-                                    !DeviceLink.inviteValid(store)) {
-                                    DeviceLink.refreshInvite(store)
+                                if (nodeServerOn) {
+                                    if (!DeviceLink.inviteValid(store)) {
+                                        DeviceLink.refreshInvite(store)
+                                    }
+                                    // 开启后直接展示邀请二维码，不再要求用户再找第二个入口。
+                                    showInviteQr = true
+                                } else {
+                                    showInviteQr = false
                                 }
                             } else {
                                 NodeService.stop(this@MainActivity); nodeServerOn = false
@@ -8327,7 +8332,24 @@ class MainActivity : ComponentActivity() {
                                 else "明文兼容已关闭，只接受签名连接"
                         })
                 }
-                if (nodeServerOn) {
+                if (!nodeServerOn) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFFEAF2FF))
+                            .border(1.dp, Color(0xFFB9D2F2),
+                                RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("本机邀请暂不可用", color = Color(0xFF17365D),
+                            fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("先开启上方「互连」开关。本机服务启动后，会自动生成 6 位临时邀请码并显示二维码；另一台 AP 扫码即可连接。",
+                            color = Color(0xFF35516F), fontSize = 12.sp)
+                        Text("注意：这是 AP 设备互连邀请码，不是连接 PC 的 16 位配对码。",
+                            color = Color(0xFF52677F), fontSize = 11.sp)
+                    }
+                } else {
                     val remainMin = ((store.deviceInviteExpiry -
                         System.currentTimeMillis()) / 60000).coerceAtLeast(0)
                     Text(if (DeviceLink.inviteValid(store))
@@ -8358,18 +8380,47 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (showInviteQr && DeviceLink.inviteValid(store)) {
-                        val addr = nodeLanAddresses.split("、").firstOrNull()
-                        if (addr != null) {
+                        val addr = nodeLanAddresses.split("、")
+                            .firstOrNull()?.trim().orEmpty()
+                        if (addr.isNotEmpty()) {
                             val payload = DeviceLink.invitePayload(store, addr)
                             val qr = remember(payload) { pairQrBitmap(payload) }
                             if (qr != null) {
-                                Image(qr.asImageBitmap(),
-                                    contentDescription = "设备互连邀请二维码",
-                                    modifier = Modifier.fillMaxWidth()
-                                        .height(240.dp))
+                                Box(Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White)
+                                    .padding(10.dp),
+                                    contentAlignment = Alignment.Center) {
+                                    Image(qr.asImageBitmap(),
+                                        contentDescription = "设备互连邀请二维码",
+                                        modifier = Modifier.size(240.dp))
+                                }
+                                Text("让另一台 AP 打开「扫码连接」扫描此码。二维码包含本机局域网地址和一次性邀请码。",
+                                    color = SubInk, fontSize = 12.sp)
+                            } else {
+                                Text("二维码生成失败，请点「刷新邀请码」重试。",
+                                    color = Color(0xFFB45309), fontSize = 12.sp)
                             }
-                            Text("对方扫这个码就连上（陌生人也行）",
-                                color = SubInk, fontSize = 13.sp)
+                        } else {
+                            Text("互连服务已开启，正在等待本机局域网地址；如果一直不显示，请确认设备已连接 Wi‑Fi 后点「刷新连接信息」。",
+                                color = Color(0xFFB45309), fontSize = 12.sp)
+                        }
+                    }
+                    chip("刷新连接信息", true) {
+                        AppExecutors.launch {
+                            val addresses = NodeServer.lanAddresses()
+                                .joinToString("、")
+                            runOnUiThread {
+                                nodeLanAddresses = addresses
+                                if (!DeviceLink.inviteValid(store)) {
+                                    DeviceLink.refreshInvite(store)
+                                }
+                                showInviteQr = true
+                                nodeInboxTick++
+                                notice = if (addresses.isBlank())
+                                    "没有获取到局域网地址，请连接同一 Wi‑Fi 后重试"
+                                else "邀请码和二维码已刷新"
+                            }
                         }
                     }
                 }
