@@ -1492,6 +1492,7 @@ object NodeServer {
                                 .toString())
                     }
                 }
+                }
                 // ---- 设备互连 ----
                 method == "POST" && path == "/device/pair" -> {
                     val now = System.currentTimeMillis()
