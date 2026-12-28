@@ -97,6 +97,7 @@ internal object AgentVScreenUpdater {
             }
             Result.Ready(m.version, output, patched, if (patched) m.patchSize else m.apkSize)
         } catch (e: Exception) {
+            AppLog.swallowed("AgentVScreenUpdater", e)
             Result.Failed("检查副屏更新失败：" + (e.message ?: e.javaClass.simpleName))
         }
     }
