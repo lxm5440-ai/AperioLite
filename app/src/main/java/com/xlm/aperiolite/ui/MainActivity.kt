@@ -9805,6 +9805,7 @@ class MainActivity : ComponentActivity() {
             var showScreenFullscreen by remember(kind) {
                 mutableStateOf(false)
             }
+            var screenKeyboardText by remember(kind) { mutableStateOf("") }
             // 桌面预览独立于命令队列：已配对局域网下每约 1.5 秒拉取一帧。
             LaunchedEffect(kind) {
                 AppExecutors.newDaemonThread("ap-pc-screen-preview") {
@@ -10168,6 +10169,46 @@ class MainActivity : ComponentActivity() {
                                         onDragCancel = { validStart = false })
                                 },
                             contentScale = ContentScale.Fit)
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(Color(0xDD151515))
+                                .imePadding()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()) {
+                                listOf("Enter" to "ENTER", "Tab" to "TAB",
+                                    "Esc" to "ESC", "⌫" to "BACKSPACE",
+                                    "Ctrl+C" to "CTRL+C", "Alt+Tab" to "ALT+TAB")
+                                    .forEach { (label, key) ->
+                                        Text(label, color = Color.White, fontSize = 11.sp,
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF383838))
+                                                .clickable { sendPcCommand("key", key, true) }
+                                                .padding(horizontal = 8.dp, vertical = 9.dp))
+                                    }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = screenKeyboardText,
+                                    onValueChange = { if (it.length <= 2000) screenKeyboardText = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("输入文字并发送到电脑（最多 2000 字）") },
+                                    maxLines = 3
+                                )
+                                Button(
+                                    enabled = screenKeyboardText.isNotBlank() && !pcRemoteBusy,
+                                    onClick = {
+                                        val textToSend = screenKeyboardText
+                                        sendPcCommand("type-text", textToSend, true)
+                                        screenKeyboardText = ""
+                                    }
+                                ) { Text("发送") }
+                            }
+                        }
                         Column(Modifier.align(Alignment.TopEnd).padding(14.dp),
                             horizontalAlignment = Alignment.End) {
                             Text("关闭", color = Color.White, fontSize = 14.sp,
