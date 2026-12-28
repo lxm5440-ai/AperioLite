@@ -49,7 +49,7 @@ internal object AgentVScreenIntegration {
                     val hasMcp = endpoints != null &&
                         (0 until endpoints.length()).any { endpoints.optString(it) == "/mcp" }
                     val version = json.optString("version").take(40)
-                    if (!hasMcp) Probe(false, version, "端口有响应，但未确认提供 Agent-VScreen MCP 接口")
+                    if (json.optString("app") != "agent-vscreen" || !hasMcp) Probe(false, version, "端口有响应，但未确认提供 Agent-VScreen MCP 接口")
                     else Probe(true, version, "Agent-VScreen 本机 API 在线")
                 }
         } catch (e: Exception) {
@@ -102,7 +102,7 @@ internal object AgentVScreenIntegration {
         val nonce = buildString(16) {
             repeat(16) { append(nonceChars[SecureRandom().nextInt(nonceChars.length)]) }
         }
-        val expected = sha256("$key\\n$nonce\\nping\\n$key")
+        val expected = sha256("$key\n$nonce\nping\n$key")
         return try {
             val request = Request.Builder()
                 .url(pingUrl(mcpUrl) + "?me=" + id + "&n=" + nonce)
