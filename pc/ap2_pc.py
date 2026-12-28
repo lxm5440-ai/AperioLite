@@ -723,7 +723,8 @@ def _do_clash(text):
 
 # ---------- 电脑对话自然语言（拆分模块） ----------
 # 在当前全局命名空间执行，保留其对既有 PC handler/配置函数的引用。
-_natural_source = BASE / "ap2_natural.py"
+_natural_bundle_dir = Path(getattr(sys, "_MEIPASS", BASE))
+_natural_source = _natural_bundle_dir / "ap2_natural.py"
 exec(compile(_natural_source.read_text(encoding="utf-8"),
              str(_natural_source), "exec"), globals())
 del _natural_source
