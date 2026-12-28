@@ -927,13 +927,30 @@ object PcRelay {
                 // 回执必须带明确 ok：缺了就不是真电脑端回执
                 if (!o.has("ok")) return@use unconfirmed
                 val ok = o.optBoolean("ok", false)
-                if (o.optString("auth") !=
-                    hmac(secret, nonce + result + ok))
-                    return@use unconfirmed
-                saveCapabilities(store, o.optJSONArray("capabilities"),
-                    o.optString("version"),
-                    if (o.has("protocol"))
-                        o.optInt("protocol", -1) else null)
+                val version = o.optString("version")
+                val caps = o.optJSONArray("capabilities")
+                val protocol = if (o.has("protocol"))
+                    o.optInt("protocol", -1) else null
+                val capsText = caps?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                        .joinToString(",")
+                }.orEmpty()
+                val auth2Payload = nonce + "|" +
+                    result.toByteArray(Charsets.UTF_8).size + ":" +
+                    result + "|" + ok.toString() + "|" + version + "|" +
+                    (protocol?.toString() ?: "") + "|" + capsText
+                val auth2 = o.optString("auth2")
+                val authValid = if (auth2.isNotBlank()) {
+                    auth2 == hmac(secret, auth2Payload)
+                } else {
+                    // 兼容尚未升级的电脑端：旧签名不认证能力字段，
+                    // 因此不采信旧包附带的 capabilities/protocol。
+                    o.optString("auth") == hmac(secret, nonce + result + ok)
+                }
+                if (!authValid) return@use unconfirmed
+                if (auth2.isNotBlank()) {
+                    saveCapabilities(store, caps, version, protocol)
+                }
                 store.pcRoute = "p2p"
                 store.pcRouteLatencyMs = System.currentTimeMillis() - t0
                 ok to result
