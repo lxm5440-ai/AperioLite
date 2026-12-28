@@ -110,6 +110,34 @@ class McpDynamicToolsTest {
         assertEquals("string", cursor.optString("type"))
     }
 
+    @Test fun rejectsSchemasThatWouldPreviouslyLosePropertiesOrRequiredFields() {
+        val properties = JSONObject()
+        val required = org.json.JSONArray()
+        repeat(129) { index ->
+            properties.put("field_$index", JSONObject().put("type", "string"))
+            required.put("field_$index")
+        }
+        val tooMany = JSONObject().put("type", "object")
+            .put("properties", properties).put("required", required).toString()
+        assertTrue(McpDynamicTools.safeInputSchemaOrNull(tooMany) == null)
+
+        var nested = JSONObject().put("type", "string")
+        repeat(9) {
+            nested = JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("next", nested))
+        }
+        val tooDeep = JSONObject().put("type", "object")
+            .put("properties", JSONObject().put("nested", nested)).toString()
+        assertTrue(McpDynamicTools.safeInputSchemaOrNull(tooDeep) == null)
+    }
+
+    @Test fun acceptsValidEmptySchemaWithoutUsingFallbackAsAnErrorSignal() {
+        val valid = """{"type":"object","properties":{}}"""
+        assertTrue(McpDynamicTools.safeInputSchemaOrNull(valid) != null)
+        assertEquals("object", JSONObject(
+            McpDynamicTools.safeInputSchemaOrNull(valid)!!).optString("type"))
+    }
+
     @Test fun invalidOrOversizedSchemasBecomeEmptyObjectSchema() {
         assertEquals(
             """{"type":"object","properties":{},"required":[]}""",
