@@ -1,4 +1,9 @@
-# v2.1 覆盖后：Clash 模块文件保留在仓库，本测试只确认入口不再依赖它也能导入
+# v2.2：Clash 已接进界面与遥控 kind
 import ap2_pc as pc
-assert pc.VERSION == "2.1"
-print("test_clash_pc ok (clash module retained in repo)")
+assert pc.VERSION == "2.2"
+assert pc.clash_pc is not None
+ok, r = pc.execute("clash", "status")
+assert ok and "核心" in r, r
+ok, r = pc.execute("clash", "help")
+assert ok and r
+print("test_clash_pc ok")

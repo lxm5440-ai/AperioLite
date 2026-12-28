@@ -1,4 +1,4 @@
-# v2.1 手机连接配对测试：真起局域网服务，错码拒绝、正确码配对
+# v2.2 手机连接配对测试：真起局域网服务，错码拒绝、正确码配对
 import json, urllib.request, urllib.error
 import ap2_pc as pc
 

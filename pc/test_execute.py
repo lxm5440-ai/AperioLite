@@ -1,7 +1,7 @@
-# v2.1 工具冒烟测试（覆盖旧入口后同步更新）
+# v2.2 工具+遥控执行冒烟测试
 import ap2_pc as pc
 
-assert pc.VERSION == "2.1"
+assert pc.VERSION == "2.2"
 assert "智谱 GLM" in pc.PRESETS
 info = pc.tool_system_info()
 assert isinstance(info, str) and info
@@ -15,3 +15,22 @@ enc = pc.encrypt_secret("test-placeholder")
 assert "test-placeholder" not in enc
 assert pc.decrypt_secret(enc) == "test-placeholder"
 print("test_execute ok")
+
+# 遥控 75 种 kind 全部有分发，不再返回暂不支持
+import ap2_protocol
+assert len(ap2_protocol.KIND_NAMES) == 75
+for kind, text in [("ping", ""), ("status", ""), ("help", ""),
+                   ("sysinfo", ""), ("disk", ""), ("uptime", "")]:
+    ok, r = pc.execute(kind, text)
+    assert ok and r and "暂不支持" not in r, (kind, r)
+import json as _json
+caps = _json.loads(pc.execute("capabilities", "")[1])
+assert caps["version"] == "2.2" and len(caps["confirm_required"]) == 14
+# 确认闸门：删除/危险 shell 未确认必须拒绝
+ok, r = pc.execute("delete-file", "x.txt", False)
+assert not ok and "确认" in r
+ok, r = pc.execute("shell", "rm -rf x", False)
+assert not ok and "确认" in r
+ok, r = pc.execute("batch", '[{"kind":"ping","text":""}]')
+assert ok and "成功 1 件" in r, r
+print("test_remote_kinds ok")

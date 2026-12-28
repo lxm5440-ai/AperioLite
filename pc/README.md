@@ -1,8 +1,8 @@
-# AP 电脑端 v2.1（照预览图重做界面 + 修问题）
+# AP 电脑端 v2.2（新界面 + 手机遥控执行层接回）
 
 界面：左侧栏新对话/最近对话（可滚动、可删）/底部长期记忆·手机连接·设置，
 顶部模型胶囊，气泡对话，底部圆角输入框；设置页左分类右卡片
-（模型/记忆/工具/外观/关于）；模型一行一卡片带能力胶囊；
+（模型/记忆/工具/Clash/外观/关于）；模型一行一卡片带能力胶囊；
 手机连接页（状态、配对码、同步开关、遥控开关、断开）。
 浅灰蓝背景、白卡、靛蓝主色。深色主题在设置里切，重启生效。
 
@@ -16,13 +16,23 @@ GitHub 今日热门、文件列/读/写、电脑状态。流式逐字显示，
 其它系统本地混淆兜底。文件写入系统目录会拦下提示防误伤；
 云服务器内部地址不打开。其余不设多余限制。
 
-## 手机连接
-电脑端已开局域网接口（端口 18766）：手机 AP 对接后，
-在手机里输连接页的 6 位配对码（5 分钟有效）完成配对，
-之后可同步对话/记忆、手机遥控电脑执行（付款仍需手机确认）。
-二维码是占位图，扫码待手机端对接，先用配对码。
-手机端还没对接前，状态显示未连接，不假报已连通。
-手机遥控执行端旧版 v1.6（AP2-PC.exe）仍可同时开。
+## 手机连接与遥控
+界面启动自动开手机遥控：局域网直连（端口 8765，连接页显示
+局域网地址+16 位连接码，手机 AP 设备空间填同一个）、
+点对点打洞、云端加密队列中转（配齐中转仓库/令牌后自动开，
+没配时连接页如实显示只走局域网）。protocol.json 75 种 kind
+全部接回旧执行层真执行（文件/进程/截图/音量/键鼠/窗口/
+服务/浏览器/语音/记忆/插件/Clash 等），14 种确认类与危险
+shell 词必须手机确认后才执行，付款类仍需手机确认。
+同步接口（端口 18766）：6 位配对码（5 分钟有效）配对后
+同步对话/记忆，也可带 kind 直接遥控执行。
+命令行：--remote 只跑遥控常驻，--clash Clash 设置，
+--rotate-pair-code / --rotate-secret 轮换连接码/中转密钥。
+
+## 内置 Clash
+设置 → Clash：状态、订阅链接保存并更新（只存本机）、
+本地导入、启动/停止、更新订阅、测连通、系统代理开关。
+核心随 exe 内置，离线解包。
 
 ## 用法
 双击 启动电脑端.bat（需 Python 3.8+，勾选 Add to PATH），
@@ -31,9 +41,10 @@ GitHub 今日热门、文件列/读/写、电脑状态。流式逐字显示，
 ## 打包 exe
 仓库 CI（PC Build）自动打包 dist/AP2-PC.exe，入口 ap2_pc.py。
 
-注：2026-12-28 按用户要求，电脑端入口覆盖为 v2.1 界面版；
-旧协议/Clash 模块文件保留在仓库，未删。
+注：2026-12-28 v2.1 界面版覆盖入口后，v2.2 把旧遥控执行层
+（ap2_handlers/ap2_transport/clash_pc）接回新界面，75 种 kind
+全部分发到旧实现，不再返回暂不支持。
 
 ## 手机-PC 协议
 protocol.json 是唯一真源。手机遥控 kind 全表：ping batch status capabilities help list file-get open reveal clipboard-get clipboard-set clipboard-image processes process-info screenshot download file-put volume brightness media notify type-text key mouse window-list kill-process sysinfo disk battery network wifi net-ping uptime shutdown restart shutdown-cancel lock sleep file-search file-hash dir-size recent-files zip unzip mkdir rename copy-file trash-file services service-control delete-file wake shell ui-tree ui-click ui-set-text ui-read browser-open browser-search browser-fetch voice-command voice-wake-status screenshot-translate memory-put memory-get memory-list plugin-list plugin-run model-config-export model-config-import voice-call-start voice-call-stop voice-call-status voice-speak clash
-v2.1 界面版暂只真支持 ping/status/help/capabilities，其余 kind 如实返回暂不支持，旧模块保留在仓库。
+v2.2 全部 75 种 kind 已接回执行层；平台/工具不支持的 kind（如非 Windows 的 ui-*）如实报错，不假报成功。

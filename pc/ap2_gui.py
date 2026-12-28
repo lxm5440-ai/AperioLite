@@ -1,0 +1,1167 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""AP 电脑端 v2.2 界面：新界面 + 手机遥控执行层接回。
+聊天/模型/记忆/联网/文件工具/手机连接/75种遥控kind/内置Clash。模型是主、工具辅助；
+结果简短，过程不上屏。密钥 Windows 上用系统 DPAPI 加密存本机。"""
+import base64, hashlib, html, json, os, platform, re, secrets, shutil, socket
+import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+
+from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
+                    execute,
+                    start_remote_background)
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOME_PATH = Path.home()
+BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+CFG_PATH = BASE / "ap_pc_config.json"
+MEM = BASE / "ap_pc_memory.json"
+CHATS = BASE / "ap_pc_chats.json"
+PAIR_PORT = 18766
+
+PRESETS = {
+    "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", ["聊天", "工具"]),
+    "DeepSeek": ("https://api.deepseek.com/v1", "deepseek-chat", ["聊天", "工具", "长文本"]),
+    "硅基流动": ("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct", ["聊天", "图片"]),
+    "OpenAI": ("https://api.openai.com/v1", "gpt-4o-mini", ["聊天", "工具", "图片"]),
+    "自定义接口": ("", "", ["聊天"]),
+}
+SYSTEM = ("你是 AP 电脑端助手。直接办、简短答。需要实时信息就用工具查一次，"
+          "查到就给结果，不要整屏贴网页原文，不要长篇解释卡点，失败自动换方法。"
+          "地址给可复制纯文本。追问承接上下文。付款、下单、转账最后一步必须等用户确认。")
+
+def load_json(p, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+def save_json(p, data):
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+# ---------- 密钥存储：Windows DPAPI 加密，其它系统本地混淆兜底 ----------
+def _dpapi(data: bytes, protect: bool):
+    import ctypes
+    from ctypes import wintypes
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    dst = Blob()
+    fn = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+        raise OSError("DPAPI 失败")
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(dst.pbData)
+
+def _local_key():
+    seed = f"{platform.node()}|{HOME_PATH}|ap-pc".encode()
+    return hashlib.sha256(seed).digest()
+
+def encrypt_secret(text: str) -> str:
+    if not text:
+        return ""
+    raw = text.encode()
+    if sys.platform == "win32":
+        return "dpapi:" + base64.b64encode(_dpapi(raw, True)).decode()
+    key = _local_key()
+    return "local:" + base64.b64encode(bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))).decode()
+
+def decrypt_secret(text: str) -> str:
+    if not text:
+        return ""
+    try:
+        if text.startswith("dpapi:"):
+            return _dpapi(base64.b64decode(text[6:]), False).decode()
+        if text.startswith("local:"):
+            raw = base64.b64decode(text[6:]); key = _local_key()
+            return bytes(b ^ key[i % len(key)] for i, b in enumerate(raw)).decode()
+    except Exception:
+        return ""
+    return text  # 旧版明文，读出来后保存时自动转加密
+
+def load_cfg():
+    cfg = load_json(CFG_PATH, {})
+    base = {"preset": "智谱 GLM", "base_url": PRESETS["智谱 GLM"][0],
+            "model": PRESETS["智谱 GLM"][1], "api_key": "",
+            "tools": {"web": True, "file": True, "system": True},
+            "theme": "浅色", "font_size": "标准",
+            "sync": {"chats": True, "memory": True, "files": False},
+            "remote_execute": True, "phone_name": "", "phone_token": "",
+            "phone_last_sync": ""}
+    base.update(cfg)
+    base["tools"] = {**{"web": True, "file": True, "system": True}, **cfg.get("tools", {})}
+    base["sync"] = {**{"chats": True, "memory": True, "files": False}, **cfg.get("sync", {})}
+    if cfg.get("api_key_enc"):
+        base["api_key"] = decrypt_secret(cfg["api_key_enc"])
+    return base
+
+def save_cfg(cfg):
+    data = dict(cfg)
+    key = data.pop("api_key", "")
+    data["api_key_enc"] = encrypt_secret(key)
+    save_json(CFG_PATH, data)
+
+# ---------- 工具 ----------
+def http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AP-PC"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+def strip_tags(s):
+    s = re.sub(r"(?is)<(script|style).*?</\1>", " ", s or "")
+    s = re.sub(r"(?s)<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+
+def _search_bing(q):
+    url = "https://www.bing.com/search?format=rss&q=" + urllib.parse.quote(q)
+    root = ET.fromstring(http_get(url))
+    out = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        desc = strip_tags(item.findtext("description") or "")
+        if title and link:
+            out.append(f"{title}\n{desc[:160]}\n{link}")
+        if len(out) >= 8:
+            break
+    return out
+
+def _search_ddg(q):
+    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
+    page = http_get(url)
+    out = []
+    for m in re.finditer(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page):
+        link = html.unescape(m.group(1))
+        mm = re.search(r"uddg=([^&]+)", link)
+        if mm:
+            link = urllib.parse.unquote(mm.group(1))
+        out.append(f"{strip_tags(m.group(2))}\n{link}")
+        if len(out) >= 8:
+            break
+    return out
+
+def tool_web_search(q):
+    """必应 RSS 优先，失败/为空自动换 DuckDuckGo；都失败才说明。"""
+    errors = []
+    for fn in (_search_bing, _search_ddg):
+        try:
+            out = fn(q)
+            if out:
+                return "\n\n".join(out)
+            errors.append(f"{fn.__name__} 无结果")
+        except Exception as e:
+            errors.append(f"{fn.__name__}: {e}")
+    return "没搜到结果（两个搜索源都失败：" + "；".join(errors) + "）"
+
+def tool_web_fetch(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host in ("169.254.169.254", "metadata.google.internal"):
+        return "这个地址是云服务器内部地址，没打开"
+    return strip_tags(http_get(url))[:6000]
+
+def tool_github_trending():
+    page = http_get("https://github.com/trending")
+    lines, seen = [], set()
+    # 按每个项目卡片切分，标题链接和简介在同一块里，不会串行
+    for block in re.split(r'class="Box-row"', page)[1:]:
+        m = re.search(r'<h2[^>]*>\s*<a[^>]+href="/([\w.-]+/[\w.-]+)"', block)
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        d = re.search(r'<p class="col-9[^"]*">\s*(.*?)\s*</p>', block, re.S)
+        desc = strip_tags(d.group(1)) if d else ""
+        lines.append(f"{m.group(1)} {desc}\nhttps://github.com/{m.group(1)}")
+        if len(lines) >= 15:
+            break
+    return "\n\n".join(lines) or "没拿到榜单"
+
+def safe_path(p):
+    return Path(os.path.expandvars(os.path.expanduser(p or "~"))).resolve()
+
+_SYSTEM_DIRS = ["/etc", "/usr", "/bin", "/sbin", "/boot", "/sys", "/proc",
+                "c:\\windows", "c:\\program files", "c:\\program files (x86)"]
+def _is_system_path(p: Path):
+    s = str(p).lower().replace("/", "\\") if sys.platform == "win32" else str(p)
+    return any(s == d or s.startswith(d + ("\\" if sys.platform == "win32" else "/"))
+               for d in _SYSTEM_DIRS)
+
+def tool_file_list(p="~"):
+    d = safe_path(p)
+    if not d.is_dir():
+        return f"不是文件夹：{d}"
+    items = sorted(d.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))[:200]
+    return "\n".join(("📁 " if x.is_dir() else "📄 ") + x.name for x in items) or "空文件夹"
+
+def tool_file_read(p):
+    f = safe_path(p)
+    if not f.is_file():
+        return f"文件不存在：{f}"
+    if f.stat().st_size > 512 * 1024:
+        return "文件太大，只读 512KB 以内"
+    return f.read_text(encoding="utf-8", errors="ignore")[:8000]
+
+def tool_file_write(p, content):
+    f = safe_path(p)
+    if _is_system_path(f):
+        return f"这是系统目录，没写入以免误伤系统：{f}。换个普通文件夹再写"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(content, encoding="utf-8")
+    return f"已写入 {f}（{len(content)} 字）"
+
+def tool_system_info():
+    import shutil
+    du = shutil.disk_usage(HOME_PATH)
+    return (f"{platform.node()} {platform.system()} {platform.release()}\n"
+            f"时间 {time.strftime('%Y-%m-%d %H:%M')}\n"
+            f"磁盘剩余 {du.free//2**30}GB / 共 {du.total//2**30}GB")
+
+class Memory:
+    def __init__(self):
+        self.items = load_json(MEM, [])
+    def put(self, text):
+        if text and text not in self.items:
+            self.items.append(text); save_json(MEM, self.items)
+        return f"已记住（共 {len(self.items)} 条）"
+    def list(self):
+        return "\n".join(f"- {x}" for x in self.items) or "暂无记忆"
+    def clear(self):
+        self.items = []; save_json(MEM, self.items)
+    def context(self):
+        return ("\n长期记忆：\n" + self.list()) if self.items else ""
+
+MEMORY = Memory()
+TOOLS = [
+    {"type": "function", "function": {"name": "web_search", "description": "联网搜索", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}}},
+    {"type": "function", "function": {"name": "web_fetch", "description": "打开网页读正文", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {"name": "github_trending", "description": "GitHub今日热门项目", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "file_list", "description": "列文件夹", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "file_read", "description": "读文本文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "file_write", "description": "写文本文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "system_info", "description": "电脑状态和时间", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "memory_put", "description": "记住一条长期记忆", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
+]
+TOOL_GROUP = {"web_search": "web", "web_fetch": "web", "github_trending": "web",
+              "file_list": "file", "file_read": "file", "file_write": "file",
+              "system_info": "system", "memory_put": None}
+DISPATCH = {
+    "web_search": lambda a: tool_web_search(a.get("q", "")),
+    "web_fetch": lambda a: tool_web_fetch(a.get("url", "")),
+    "github_trending": lambda a: tool_github_trending(),
+    "file_list": lambda a: tool_file_list(a.get("path", "~")),
+    "file_read": lambda a: tool_file_read(a.get("path", "")),
+    "file_write": lambda a: tool_file_write(a.get("path", ""), a.get("content", "")),
+    "system_info": lambda a: tool_system_info(),
+    "memory_put": lambda a: MEMORY.put(a.get("text", "")),
+}
+PAY_WORDS = ("付款", "支付", "下单", "转账", "checkout", "pay_now")
+
+def enabled_tools(cfg):
+    groups = cfg.get("tools", {})
+    return [t for t in TOOLS
+            if TOOL_GROUP.get(t["function"]["name"]) is None
+            or groups.get(TOOL_GROUP[t["function"]["name"]], True)]
+
+def _chat_request(cfg, messages, use_tools, stream):
+    url = cfg["base_url"].rstrip("/") + "/chat/completions"
+    body = {"model": cfg["model"], "messages": messages, "stream": stream}
+    if use_tools:
+        tools = enabled_tools(cfg)
+        if tools:
+            body["tools"] = tools
+    return urllib.request.Request(
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": "Bearer " + cfg.get("api_key", "")})
+
+def chat_api(cfg, messages, use_tools=True):
+    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, False), timeout=120) as r:
+        return json.loads(r.read().decode())["choices"][0]["message"]
+
+def chat_api_stream(cfg, messages, on_delta, use_tools=True):
+    """SSE 流式：逐字回调 on_delta，工具调用分片拼回完整消息。"""
+    content, calls = "", {}
+    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, True), timeout=180) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "ignore").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                delta = json.loads(data)["choices"][0].get("delta") or {}
+            except Exception:
+                continue
+            piece = delta.get("content") or ""
+            if piece:
+                content += piece
+                on_delta(content)
+            for tc in delta.get("tool_calls") or []:
+                slot = calls.setdefault(tc.get("index", 0),
+                                        {"id": "", "type": "function",
+                                         "function": {"name": "", "arguments": ""}})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                slot["function"]["name"] += fn.get("name") or ""
+                slot["function"]["arguments"] += fn.get("arguments") or ""
+    msg = {"role": "assistant", "content": content}
+    if calls:
+        msg["tool_calls"] = [calls[k] for k in sorted(calls)]
+    return msg
+
+def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
+              confirm_payment=lambda what: False):
+    msgs = [{"role": "system", "content": SYSTEM + MEMORY.context()}] + list(history)
+    streamed = [False]
+    def delta(text):
+        streamed[0] = True
+        on_delta(text)
+    for _ in range(20):
+        try:
+            m = chat_api_stream(cfg, msgs, delta)
+        except Exception:
+            if streamed[0]:
+                raise
+            try:  # 接口不支持流式或工具：降级整段/纯聊天
+                m = chat_api(cfg, msgs)
+            except Exception:
+                m = chat_api(cfg, msgs, use_tools=False)
+                return m.get("content") or ""
+        calls = m.get("tool_calls") or []
+        if not calls:
+            return m.get("content") or ""
+        msgs.append(m)
+        for c in calls:
+            name = c["function"]["name"]
+            on_status(f"正在用工具：{name}")
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except Exception:
+                args = {}
+            blob = name + " " + json.dumps(args, ensure_ascii=False)
+            if any(w in blob for w in PAY_WORDS) and not confirm_payment(blob[:120]):
+                result = "付款类操作等用户确认，未执行"
+            elif name not in DISPATCH:
+                result = f"没有这个工具：{name}，换方法或直接说明"
+            elif TOOL_GROUP.get(name) and not cfg.get("tools", {}).get(TOOL_GROUP[name], True):
+                result = "这个工具已在设置里关掉，未调用"
+            else:
+                try:
+                    result = DISPATCH[name](args)
+                except Exception as e:
+                    result = f"工具失败：{e}，换方法或直接说明"
+            msgs.append({"role": "tool", "tool_call_id": c.get("id", name),
+                         "content": str(result)[:6000]})
+    return "步数太多先停下，换个说法再试"
+
+# ---------- 手机连接：局域网配对/同步/遥控接口 ----------
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]; s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+class PhoneLink:
+    """真接口：手机 AP 对接后 POST /pair 输码拿令牌，再 /sync /execute。
+    手机端还没接时，这里只是等连接，不假报已连通。"""
+    def __init__(self, cfg, get_chats, on_change=lambda: None):
+        self.cfg, self.get_chats, self.on_change = cfg, get_chats, on_change
+        self.code, self.code_expires, self.server = "", 0, None
+        self.new_code()
+    def new_code(self):
+        self.code = f"{secrets.randbelow(900000) + 100000:06d}"
+        self.code_expires = time.time() + 300
+        return self.code
+    def code_text(self):
+        return f"{self.code[:3]} {self.code[3:]}"
+    def start(self):
+        if self.server:
+            return True
+        link = self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def _send(self, obj, code=200):
+                body = json.dumps(obj, ensure_ascii=False).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+            def _body(self):
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    return json.loads(self.rfile.read(n).decode() or "{}")
+                except Exception:
+                    return {}
+            def _authed(self):
+                token = link.cfg.get("phone_token", "")
+                return bool(token) and self.headers.get("Authorization") == "Bearer " + token
+            def do_GET(self):
+                if self.path == "/status":
+                    self._send({"ok": True, "app": "AP电脑端", "version": VERSION,
+                                "paired": bool(link.cfg.get("phone_token"))})
+                elif self.path == "/sync":
+                    if not self._authed():
+                        return self._send({"ok": False, "error": "未配对"}, 401)
+                    data = {"ok": True}
+                    if link.cfg["sync"].get("chats"):
+                        data["chats"] = link.get_chats()
+                    if link.cfg["sync"].get("memory"):
+                        data["memory"] = MEMORY.items
+                    self._send(data)
+                else:
+                    self._send({"ok": False}, 404)
+            def do_POST(self):
+                body = self._body()
+                if self.path == "/pair":
+                    if str(body.get("code", "")).replace(" ", "") != link.code \
+                            or time.time() > link.code_expires:
+                        return self._send({"ok": False, "error": "配对码不对或已过期"}, 403)
+                    token = secrets.token_urlsafe(24)
+                    link.cfg["phone_token"] = token
+                    link.cfg["phone_name"] = str(body.get("device") or "手机")[:40]
+                    link.cfg["phone_last_sync"] = time.strftime("%Y-%m-%d %H:%M")
+                    save_cfg(link.cfg); link.new_code(); link.on_change()
+                    return self._send({"ok": True, "token": token, "version": VERSION})
+                if not self._authed():
+                    return self._send({"ok": False, "error": "未配对"}, 401)
+                if self.path == "/sync":
+                    if link.cfg["sync"].get("memory") and isinstance(body.get("memory"), list):
+                        MEMORY.items = [str(x) for x in body["memory"]][:500]
+                        save_json(MEM, MEMORY.items)
+                    link.cfg["phone_last_sync"] = time.strftime("%Y-%m-%d %H:%M")
+                    save_cfg(link.cfg); link.on_change()
+                    return self._send({"ok": True})
+                if self.path == "/execute":
+                    if not link.cfg.get("remote_execute"):
+                        return self._send({"ok": False, "error": "手机遥控已关"}, 403)
+                    kind = str(body.get("kind") or "").strip()
+                    text = str(body.get("text") or "").strip()
+                    if kind:
+                        ok, result = execute(
+                            kind, text,
+                            bool(body.get("confirmed") or body.get("payment_confirmed")))
+                        return self._send({"ok": ok, "result": result},
+                                          200 if ok else 400)
+                    if not text:
+                        return self._send({"ok": False, "error": "没内容"}, 400)
+                    if any(w in text for w in PAY_WORDS) and not body.get("payment_confirmed"):
+                        return self._send({"ok": False, "need_payment_confirm": True,
+                                           "error": "付款类要你在手机上确认"}, 409)
+                    try:
+                        ans = run_agent(link.cfg, [{"role": "user", "content": text}],
+                                        confirm_payment=lambda w: bool(body.get("payment_confirmed")))
+                        return self._send({"ok": True, "answer": ans})
+                    except Exception as e:
+                        return self._send({"ok": False, "error": str(e)}, 500)
+                self._send({"ok": False}, 404)
+        try:
+            self.server = ThreadingHTTPServer(("0.0.0.0", PAIR_PORT), Handler)
+        except OSError:
+            return False
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return True
+    def disconnect(self):
+        self.cfg["phone_token"] = ""; self.cfg["phone_name"] = ""
+        self.cfg["phone_last_sync"] = ""
+        save_cfg(self.cfg); self.new_code(); self.on_change()
+
+# ---------- 界面（照预览图：浅灰蓝/白卡/靛蓝，Canvas 自绘圆角） ----------
+PALETTES = {
+    "浅色": dict(bg="#eef0f7", side="#eceef8", card="#ffffff", ink="#23263a",
+                sub="#8a8fa8", line="#dde1f0", primary="#5b5bd6", primary_ink="#ffffff",
+                soft="#e6e6fb", teal="#2aa7b8", green="#22a35a", red="#d64545",
+                bubble_me="#5b5bd6", input="#ffffff"),
+    "深色": dict(bg="#171924", side="#1d1f2e", card="#232636", ink="#eceef8",
+                sub="#9aa0bd", line="#343850", primary="#6d6de0", primary_ink="#ffffff",
+                soft="#2e2f4d", teal="#2aa7b8", green="#35c46f", red="#e06666",
+                bubble_me="#5b5bd6", input="#232636"),
+}
+FONT = "Microsoft YaHei"
+
+def _round_rect(cv, x1, y1, x2, y2, r, **kw):
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return cv.create_polygon(pts, smooth=True, **kw)
+
+def gui_main():
+    import tkinter as tk
+    from tkinter import font as tkfont, messagebox
+    cfg = load_cfg()
+    chats = load_json(CHATS, [{"title": "新对话", "msgs": [], "time": ""}])
+    if not chats:
+        chats = [{"title": "新对话", "msgs": [], "time": ""}]
+    cur, busy = [0], [False]
+    P = [PALETTES.get(cfg.get("theme"), PALETTES["浅色"])]
+    FS = [12 if cfg.get("font_size") == "大" else 11]
+
+    root = tk.Tk()
+    root.title(f"AP 电脑端 v{VERSION}")
+    root.geometry("1180x760"); root.minsize(980, 640)
+    root.configure(bg=P[0]["bg"])
+
+    def F(size, bold=False):
+        return (FONT, size, "bold") if bold else (FONT, size)
+
+    class RButton(tk.Canvas):
+        """圆角按钮：Canvas 自绘，支持禁用态。"""
+        def __init__(self, parent, text, command, bg=None, fg=None, size=11,
+                     bold=True, width=None, height=38, outline=None):
+            self.text, self.command, self.enabled = text, command, True
+            self.bg_c = bg or P[0]["primary"]; self.fg_c = fg or P[0]["primary_ink"]
+            self.outline, self.size, self.height = outline, size, height
+            w = width or (tkfont.Font(family=FONT, size=size).measure(text) + 36)
+            super().__init__(parent, width=w, height=height, bg=parent.cget("bg"),
+                             highlightthickness=0, cursor="hand2")
+            self.width = w
+            self.bind("<Button-1>", self._click)
+            self.draw()
+        def draw(self):
+            self.delete("all")
+            fill = self.bg_c if self.enabled else P[0]["line"]
+            _round_rect(self, 1, 1, self.width - 1, self.height - 1, 11,
+                        fill=fill, outline=self.outline or fill, width=1)
+            self.create_text(self.width / 2, self.height / 2, text=self.text,
+                             fill=self.fg_c if self.enabled else P[0]["sub"],
+                             font=F(self.size, True))
+        def _click(self, _=None):
+            if self.enabled and self.command:
+                self.command()
+        def set_enabled(self, on):
+            self.enabled = on
+            self.configure(cursor="hand2" if on else "arrow")
+            self.draw()
+
+    def card(parent, pady=6):
+        outer = tk.Frame(parent, bg=P[0]["bg"])
+        outer.pack(fill="x", pady=pady)
+        inner = tk.Frame(outer, bg=P[0]["card"], highlightbackground=P[0]["line"],
+                         highlightthickness=1)
+        inner.pack(fill="x")
+        return inner
+
+    def row(parent, title, sub="", right=None, title_color=None, command=None):
+        f = tk.Frame(parent, bg=P[0]["card"], cursor="hand2" if command else "arrow")
+        f.pack(fill="x", padx=18, pady=9)
+        left = tk.Frame(f, bg=P[0]["card"]); left.pack(side="left", fill="x", expand=True)
+        tk.Label(left, text=title, font=F(12), fg=title_color or P[0]["ink"],
+                 bg=P[0]["card"], anchor="w").pack(anchor="w")
+        if sub:
+            tk.Label(left, text=sub, font=F(10), fg=P[0]["sub"],
+                     bg=P[0]["card"], anchor="w").pack(anchor="w")
+        if right is not None:
+            right(f)
+        if command:
+            for w in (f, left) + tuple(left.winfo_children()):
+                w.bind("<Button-1>", lambda e: command())
+        return f
+
+    def divider(parent):
+        tk.Frame(parent, bg=P[0]["line"], height=1).pack(fill="x", padx=18)
+
+    def switch(parent, get, set_):
+        cv = tk.Canvas(parent, width=52, height=30, bg=P[0]["card"],
+                       highlightthickness=0, cursor="hand2")
+        def draw():
+            cv.delete("all")
+            on = get()
+            _round_rect(cv, 1, 2, 51, 28, 13, fill=P[0]["primary"] if on else "#c9cede",
+                        outline="")
+            cx = 38 if on else 15
+            cv.create_oval(cx - 11, 4, cx + 11, 26, fill="white", outline="")
+        cv.bind("<Button-1>", lambda e: (set_(not get()), draw()))
+        draw(); cv.pack(side="right")
+        return cv
+
+    def scroll_area(parent, bg):
+        wrap = tk.Frame(parent, bg=bg); wrap.pack(fill="both", expand=True)
+        cv = tk.Canvas(wrap, bg=bg, highlightthickness=0)
+        bar = tk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(cv, bg=bg)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        def wheel(e):
+            cv.yview_scroll(int(-e.delta / 120) or (1 if e.delta < 0 else -1), "units")
+        cv.bind("<MouseWheel>", wheel); inner.bind("<MouseWheel>", wheel)
+        return cv, inner
+
+    # ----- 骨架：侧栏 + 三个页面 -----
+    side = tk.Frame(root, width=252, bg=P[0]["side"])
+    side.pack(side="left", fill="y"); side.pack_propagate(False)
+    main_f = tk.Frame(root, bg=P[0]["bg"]); main_f.pack(side="right", fill="both", expand=True)
+    views = {}
+    for name in ("chat", "settings", "connect"):
+        v = tk.Frame(main_f, bg=P[0]["bg"])
+        v.place(relx=0, rely=0, relwidth=1, relheight=1)
+        views[name] = v
+    def show_view(name):
+        views[name].tkraise()
+        if name == "connect":
+            refresh_connect()
+        if name == "settings":
+            refresh_settings()
+    link = PhoneLink(cfg, lambda: chats, lambda: root.after(0, refresh_connect))
+    link.start()
+    start_remote_background()
+
+    # ----- 侧栏 -----
+    head = tk.Frame(side, bg=P[0]["side"]); head.pack(fill="x", padx=18, pady=(18, 8))
+    tk.Label(head, text="AP", font=F(22, True), fg=P[0]["primary"],
+             bg=P[0]["side"]).pack(side="left")
+    tk.Label(head, text=" 电脑端", font=F(14, True), fg=P[0]["ink"],
+             bg=P[0]["side"]).pack(side="left", pady=(6, 0))
+    def new_chat():
+        chats.insert(0, {"title": "新对话", "msgs": [], "time": "刚刚"})
+        cur[0] = 0; save_json(CHATS, chats); refresh_list(); render_chat(); show_view("chat")
+    RButton(side, "＋  新对话", new_chat, width=216, height=42).pack(padx=18, pady=8)
+    tk.Label(side, text="最近对话", font=F(10, True), fg=P[0]["sub"],
+             bg=P[0]["side"], anchor="w").pack(fill="x", padx=20, pady=(8, 4))
+    list_cv, list_inner = scroll_area(side, P[0]["side"])
+    def refresh_list():
+        for w in list_inner.winfo_children():
+            w.destroy()
+        for i, c in enumerate(chats):
+            sel = i == cur[0]
+            bg = P[0]["card"] if sel else P[0]["side"]
+            item = tk.Frame(list_inner, bg=bg, cursor="hand2",
+                            highlightbackground=P[0]["line"] if sel else bg,
+                            highlightthickness=1)
+            item.pack(fill="x", padx=14, pady=3)
+            txt = tk.Frame(item, bg=bg); txt.pack(side="left", fill="x", expand=True, padx=10, pady=7)
+            tk.Label(txt, text=c.get("title", "新对话")[:20], font=F(11, sel),
+                     fg=P[0]["ink"], bg=bg, anchor="w").pack(anchor="w")
+            tk.Label(txt, text=c.get("time", ""), font=F(9), fg=P[0]["sub"],
+                     bg=bg, anchor="w").pack(anchor="w")
+            def pick(i=i):
+                cur[0] = i; refresh_list(); render_chat(); show_view("chat")
+            def delete(i=i):
+                if busy[0]:
+                    return
+                chats.pop(i)
+                if not chats:
+                    chats.append({"title": "新对话", "msgs": [], "time": ""})
+                cur[0] = max(0, min(cur[0], len(chats) - 1))
+                save_json(CHATS, chats); refresh_list(); render_chat()
+            dele = tk.Label(item, text="×", font=F(14), fg=P[0]["sub"], bg=bg, cursor="hand2")
+            dele.pack(side="right", padx=8)
+            dele.bind("<Button-1>", lambda e, d=delete: d())
+            for w in (item, txt) + tuple(txt.winfo_children()):
+                w.bind("<Button-1>", lambda e, p=pick: p())
+    tk.Frame(side, bg=P[0]["line"], height=1).pack(fill="x", padx=18, pady=8)
+    for label, view in (("长期记忆", "settings"), ("手机连接", "connect"), ("设置", "settings")):
+        lb = tk.Label(side, text=label, font=F(12), fg=P[0]["ink"], bg=P[0]["side"],
+                      anchor="w", cursor="hand2")
+        lb.pack(fill="x", padx=20, pady=7)
+        lb.bind("<Button-1>", lambda e, v=view: show_view(v))
+
+    # ----- 聊天页 -----
+    chat_v = views["chat"]
+    top = tk.Frame(chat_v, bg=P[0]["bg"]); top.pack(fill="x", padx=22, pady=(16, 8))
+    model_btn = RButton(top, "", lambda: show_view("settings"), bg=P[0]["soft"],
+                        fg=P[0]["primary"], size=11, width=230, height=34)
+    model_btn.pack(side="left")
+    def refresh_model_btn():
+        model_btn.text = f"{cfg.get('model') or '未选模型'}  切换"
+        model_btn.draw()
+    status = tk.StringVar(value="")
+    tk.Label(top, textvariable=status, font=F(10), fg=P[0]["sub"],
+             bg=P[0]["bg"]).pack(side="left", padx=12)
+    tk.Label(top, text="联网搜索 · 文件 · 记忆", font=F(10), fg=P[0]["sub"],
+             bg=P[0]["bg"]).pack(side="right")
+    tk.Frame(chat_v, bg=P[0]["line"], height=1).pack(fill="x", padx=22)
+    chat_cv, chat_inner = scroll_area(chat_v, P[0]["bg"])
+    stream_label = [None]
+
+    def bubble(role, content):
+        mine = role == "user"
+        wrap = tk.Frame(chat_inner, bg=P[0]["bg"])
+        wrap.pack(fill="x", padx=22, pady=7)
+        if not mine:
+            av = tk.Canvas(wrap, width=38, height=38, bg=P[0]["bg"], highlightthickness=0)
+            av.create_oval(1, 1, 37, 37, fill=P[0]["teal"], outline="")
+            av.create_text(19, 19, text="AP", fill="white", font=F(11, True))
+            av.pack(side="left", anchor="n", padx=(0, 10))
+        cv = tk.Canvas(wrap, bg=P[0]["bg"], highlightthickness=0)
+        cv.pack(side="right" if mine else "left", anchor="n")
+        font = tkfont.Font(family=FONT, size=FS[0])
+        max_w = 560
+        lines = []
+        for para in (content or "").split("\n"):
+            line = ""
+            for ch in para:
+                if font.measure(line + ch) > max_w - 36 and line:
+                    lines.append(line); line = ch
+                else:
+                    line += ch
+            lines.append(line)
+        w = min(max_w, max([font.measure(x) for x in lines] + [40]) + 36)
+        h = len(lines) * (FS[0] + 9) + 26
+        cv.configure(width=w, height=h)
+        _round_rect(cv, 1, 1, w - 1, h - 1, 14,
+                    fill=P[0]["bubble_me"] if mine else P[0]["card"],
+                    outline=P[0]["line"] if not mine else P[0]["bubble_me"])
+        cv.create_text(18, 13, text="\n".join(lines), anchor="nw", font=font,
+                       fill="white" if mine else P[0]["ink"],
+                       width=w - 36)
+        return cv
+
+    def render_chat():
+        for w in chat_inner.winfo_children():
+            w.destroy()
+        stream_label[0] = None
+        msgs = chats[cur[0]].get("msgs", [])
+        if not msgs:
+            tk.Label(chat_inner, text="跟 AP 说点什么…", font=F(12), fg=P[0]["sub"],
+                     bg=P[0]["bg"]).pack(pady=40)
+        for m in msgs:
+            bubble(m["role"], m["content"])
+        root.after(50, lambda: chat_cv.yview_moveto(1.0))
+
+    bottom = tk.Frame(chat_v, bg=P[0]["bg"]); bottom.pack(fill="x", padx=22, pady=14)
+    bar = tk.Frame(bottom, bg=P[0]["input"], highlightbackground=P[0]["line"],
+                   highlightthickness=1)
+    bar.pack(fill="x")
+    tk.Label(bar, text="＋", font=F(16), fg=P[0]["sub"], bg=P[0]["input"]).pack(side="left", padx=14)
+    entry = tk.Entry(bar, font=F(12), bg=P[0]["input"], fg=P[0]["ink"],
+                     relief="flat", insertbackground=P[0]["ink"])
+    entry.pack(side="left", fill="x", expand=True, ipady=13)
+    entry.insert(0, "跟 AP 说点什么…"); entry.configure(fg=P[0]["sub"])
+    def entry_focus(_=None):
+        if entry.get() == "跟 AP 说点什么…":
+            entry.delete(0, "end"); entry.configure(fg=P[0]["ink"])
+    def entry_blur(_=None):
+        if not entry.get():
+            entry.insert(0, "跟 AP 说点什么…"); entry.configure(fg=P[0]["sub"])
+    entry.bind("<FocusIn>", entry_focus); entry.bind("<FocusOut>", entry_blur)
+
+    def confirm_payment_ui(what):
+        done, answer = threading.Event(), [False]
+        def ask():
+            answer[0] = messagebox.askyesno("付款确认", f"这一步碰到付款类操作：\n{what}\n\n确认执行？")
+            done.set()
+        root.after(0, ask); done.wait(120)
+        return answer[0]
+
+    def send(_=None):
+        if busy[0]:
+            return
+        q = entry.get().strip()
+        if not q or q == "跟 AP 说点什么…":
+            return
+        if not cfg.get("api_key"):
+            messagebox.showwarning("AP", "先在设置里填密钥"); show_view("settings"); return
+        entry.delete(0, "end")
+        chat = chats[cur[0]]
+        chat["msgs"].append({"role": "user", "content": q})
+        chat["time"] = "刚刚"
+        if chat.get("title") in ("", "新对话"):
+            chat["title"] = q[:18]
+        save_json(CHATS, chats); refresh_list(); render_chat()
+        busy[0] = True; send_btn.set_enabled(False); status.set("思考中…")
+        live = [None]
+        def on_delta(text):
+            def upd():
+                if live[0] is None:
+                    live[0] = bubble("assistant", text)
+                else:
+                    # 流式逐字：重绘最后一只气泡
+                    parent = live[0].master
+                    live[0].destroy()
+                    # 在原位置重建：简单做法是追加新气泡并删旧容器
+                    parent.destroy()
+                    live[0] = bubble("assistant", text)
+                chat_cv.yview_moveto(1.0)
+            root.after(0, upd)
+        def work():
+            try:
+                ans = run_agent(cfg, chat["msgs"],
+                                lambda s: root.after(0, status.set, s),
+                                on_delta, confirm_payment_ui)
+            except Exception as e:
+                ans = f"没办成：{e}"
+            chat["msgs"].append({"role": "assistant", "content": ans})
+            save_json(CHATS, chats)
+            def finish():
+                busy[0] = False; send_btn.set_enabled(True); status.set("")
+                render_chat(); refresh_list()
+            root.after(0, finish)
+        threading.Thread(target=work, daemon=True).start()
+    entry.bind("<Return>", send)
+    send_btn = RButton(bar, "发送", send, width=84, height=40)
+    send_btn.pack(side="right", padx=8, pady=6)
+
+    # ----- 设置页（左分类右卡片） -----
+    set_v = views["settings"]
+    set_head = tk.Frame(set_v, bg=P[0]["bg"]); set_head.pack(fill="x", padx=22, pady=(16, 6))
+    RButton(set_head, "‹ 返回", lambda: show_view("chat"), bg=P[0]["soft"],
+            fg=P[0]["primary"], width=84, height=34).pack(side="left")
+    tk.Label(set_head, text="设置", font=F(16, True), fg=P[0]["ink"],
+             bg=P[0]["bg"]).pack(side="left", padx=14)
+    set_body = tk.Frame(set_v, bg=P[0]["bg"]); set_body.pack(fill="both", expand=True)
+    set_cats = tk.Frame(set_body, width=210, bg=P[0]["side"])
+    set_cats.pack(side="left", fill="y"); set_cats.pack_propagate(False)
+    set_cv, set_inner = scroll_area(set_body, P[0]["bg"])
+    CATS = [("模型", "当前模型与密钥"), ("记忆", "长期记忆"),
+            ("工具", "联网 · 文件 · 状态"), ("Clash", "内置代理 · 订阅"),
+            ("外观", "主题与字号"), ("关于", "版本与更新")]
+    cur_cat = ["模型"]
+    def refresh_settings():
+        for w in set_cats.winfo_children():
+            w.destroy()
+        tk.Label(set_cats, text="AP 设置", font=F(15, True), fg=P[0]["primary"],
+                 bg=P[0]["side"], anchor="w").pack(fill="x", padx=18, pady=14)
+        for name, sub in CATS:
+            sel = name == cur_cat[0]
+            bg = P[0]["card"] if sel else P[0]["side"]
+            item = tk.Frame(set_cats, bg=bg, cursor="hand2",
+                            highlightbackground=P[0]["line"] if sel else bg,
+                            highlightthickness=1)
+            item.pack(fill="x", padx=12, pady=4)
+            dot = tk.Canvas(item, width=26, height=26, bg=bg, highlightthickness=0)
+            dot.create_oval(2, 2, 24, 24, fill=P[0]["primary"] if sel else "#c9cede", outline="")
+            dot.pack(side="left", padx=(10, 8), pady=10)
+            txt = tk.Frame(item, bg=bg); txt.pack(side="left", pady=8)
+            tk.Label(txt, text=name, font=F(12, sel), fg=P[0]["ink"], bg=bg,
+                     anchor="w").pack(anchor="w")
+            tk.Label(txt, text=sub, font=F(9), fg=P[0]["sub"], bg=bg,
+                     anchor="w").pack(anchor="w")
+            def pick(n=name):
+                cur_cat[0] = n; refresh_settings()
+            for w in (item, txt, dot) + tuple(txt.winfo_children()):
+                w.bind("<Button-1>", lambda e, p=pick: p())
+        tk.Label(set_cats, text="点分类只看这一类\n开关整行都能点", font=F(9),
+                 fg=P[0]["sub"], bg=P[0]["side"], anchor="w").pack(
+                     side="bottom", fill="x", padx=18, pady=16)
+        for w in set_inner.winfo_children():
+            w.destroy()
+        pad = tk.Frame(set_inner, bg=P[0]["bg"]); pad.pack(fill="both", expand=True, padx=22, pady=10)
+        cat = cur_cat[0]
+        tk.Label(pad, text=cat, font=F(16, True), fg=P[0]["ink"], bg=P[0]["bg"],
+                 anchor="w").pack(fill="x", pady=(4, 8))
+        if cat == "模型":
+            tk.Label(pad, text="密钥只存本机，Windows 上加密保存", font=F(10),
+                     fg=P[0]["sub"], bg=P[0]["bg"], anchor="e").pack(fill="x")
+            for name, (url, model, caps) in PRESETS.items():
+                c = card(pad)
+                sel = cfg.get("preset") == name
+                def make_right(f, name=name, url=url, model=model):
+                    RButton(f, "编辑", lambda: edit_model(name, url, model),
+                            bg=P[0]["soft"], fg=P[0]["primary"], width=72,
+                            height=34).pack(side="right")
+                    for cap in reversed(caps):
+                        lb = tk.Label(f, text=f" {cap} ", font=F(10), fg=P[0]["teal"],
+                                      bg="#e8f4f6")
+                        lb.pack(side="right", padx=4)
+                row(c, ("✓ " if sel else "○ ") + name,
+                    model or "自己填地址和模型", right=make_right)
+            edit_area = tk.Frame(pad, bg=P[0]["bg"]); edit_area.pack(fill="x", pady=8)
+            def edit_model(name, url, model):
+                for w in edit_area.winfo_children():
+                    w.destroy()
+                c = card(edit_area)
+                vars_ = {}
+                fields = [("接口地址", "base_url", url if cfg.get("preset") != name else cfg.get("base_url", url), ""),
+                          ("模型", "model", model if cfg.get("preset") != name else cfg.get("model", model), ""),
+                          ("密钥", "api_key", cfg.get("api_key", "") if cfg.get("preset") == name else "", "*")]
+                for label, key, val, show_ in fields:
+                    f = tk.Frame(c, bg=P[0]["card"]); f.pack(fill="x", padx=18, pady=8)
+                    tk.Label(f, text=label, font=F(11), fg=P[0]["ink"],
+                             bg=P[0]["card"], width=10, anchor="w").pack(side="left")
+                    v = tk.StringVar(value=val); vars_[key] = v
+                    tk.Entry(f, textvariable=v, font=F(11), show=show_, relief="flat",
+                             bg=P[0]["bg"], fg=P[0]["ink"],
+                             insertbackground=P[0]["ink"]).pack(
+                                 side="left", fill="x", expand=True, ipady=7)
+                def save():
+                    cfg["preset"] = name
+                    for k, v in vars_.items():
+                        cfg[k] = v.get().strip()
+                    save_cfg(cfg); refresh_model_btn(); refresh_settings()
+                    messagebox.showinfo("AP", "已保存，密钥只存本机")
+                RButton(c, "保存并使用", save, width=140, height=40).pack(pady=12)
+            edit_model(cfg.get("preset", "智谱 GLM"),
+                       *PRESETS.get(cfg.get("preset", "智谱 GLM"), ("", "", []))[:2])
+        elif cat == "记忆":
+            c = card(pad)
+            row(c, "长期记忆", f"共 {len(MEMORY.items)} 条",
+                right=lambda f: RButton(f, "查看", lambda: messagebox.showinfo(
+                    "长期记忆", MEMORY.list()), bg=P[0]["soft"],
+                    fg=P[0]["primary"], width=72, height=34).pack(side="right"))
+            divider(c)
+            def clear_mem():
+                if messagebox.askyesno("清空记忆", "长期记忆全部清空？"):
+                    MEMORY.clear(); refresh_settings()
+            row(c, "清空记忆", "", title_color=P[0]["red"],
+                right=lambda f: RButton(f, "清空", clear_mem, bg=P[0]["soft"],
+                                        fg=P[0]["primary"], width=72,
+                                        height=34).pack(side="right"))
+        elif cat == "工具":
+            tk.Label(pad, text="关掉就不调用", font=F(10), fg=P[0]["sub"],
+                     bg=P[0]["bg"], anchor="e").pack(fill="x")
+            c = card(pad)
+            items = [("web", "联网搜索", "查实时信息"), ("file", "文件", "列出、读取、写入"),
+                     ("system", "电脑状态", "磁盘、时间、系统")]
+            for i, (key, title, sub) in enumerate(items):
+                if i:
+                    divider(c)
+                def make_switch(f, key=key):
+                    switch(f, lambda: cfg["tools"].get(key, True),
+                           lambda v: (cfg["tools"].__setitem__(key, v), save_cfg(cfg)))
+                row(c, title, sub, right=make_switch,
+                    command=lambda key=key: (cfg["tools"].__setitem__(
+                        key, not cfg["tools"].get(key, True)), save_cfg(cfg), refresh_settings()))
+        elif cat == "Clash":
+            mgr = clash_manager()
+            if mgr is None:
+                c = card(pad)
+                row(c, "Clash 模块缺失", "更新电脑端程序后再试")
+            else:
+                ok_st, status_text = mgr.status()
+                c = card(pad)
+                for i, line in enumerate(status_text.split("\n")):
+                    if i:
+                        divider(c)
+                    row(c, line, "")
+                sub_var = tk.StringVar(value="")
+                c2 = card(pad)
+                f = tk.Frame(c2, bg=P[0]["card"]); f.pack(fill="x", padx=18, pady=10)
+                tk.Label(f, text="订阅链接", font=F(11), fg=P[0]["ink"],
+                         bg=P[0]["card"], width=10, anchor="w").pack(side="left")
+                tk.Entry(f, textvariable=sub_var, font=F(11), relief="flat",
+                         bg=P[0]["bg"], fg=P[0]["ink"],
+                         insertbackground=P[0]["ink"]).pack(
+                             side="left", fill="x", expand=True, ipady=7)
+                def clash_act(action, arg=None):
+                    def run():
+                        if action == "setup":
+                            ok1, m1 = mgr.set_subscription_url(sub_var.get())
+                            if not ok1:
+                                root.after(0, lambda: messagebox.showinfo("Clash", m1))
+                                return
+                            ok2, m2 = mgr.update_subscription()
+                            msg = m1 + "\n" + m2
+                        elif action == "import":
+                            from tkinter import filedialog
+                            path = filedialog.askopenfilename(
+                                title="选订阅配置文件")
+                            if not path:
+                                return
+                            ok2, msg = mgr.import_subscription_file(path)
+                        else:
+                            ok2, msg = mgr.handle(action)
+                        root.after(0, lambda: (messagebox.showinfo("Clash", msg),
+                                               refresh_settings()))
+                    threading.Thread(target=run, daemon=True).start()
+                btns = tk.Frame(pad, bg=P[0]["bg"]); btns.pack(fill="x", pady=10)
+                for label, act in (("保存订阅并更新", "setup"), ("本地导入", "import"),
+                                   ("启动", "start"), ("停止", "stop"),
+                                   ("更新订阅", "update"), ("测连通", "test"),
+                                   ("开系统代理", "proxy-on"),
+                                   ("关系统代理", "proxy-off")):
+                    RButton(btns, label, lambda a=act: clash_act(a),
+                            bg=P[0]["soft"], fg=P[0]["primary"],
+                            width=132, height=38).pack(side="left", padx=4, pady=4)
+                tk.Label(pad, text="订阅链接只存本机，不走手机远程通道",
+                         font=F(9), fg=P[0]["sub"], bg=P[0]["bg"],
+                         anchor="w").pack(fill="x", padx=4)
+        elif cat == "外观":
+            c = card(pad)
+            def toggle_theme():
+                cfg["theme"] = "深色" if cfg.get("theme") != "深色" else "浅色"
+                save_cfg(cfg)
+                messagebox.showinfo("AP", "主题已保存，重启后生效")
+                refresh_settings()
+            row(c, "主题", "", right=lambda f: RButton(
+                f, cfg.get("theme", "浅色"), toggle_theme, bg=P[0]["soft"],
+                fg=P[0]["primary"], width=84, height=34).pack(side="right"))
+            divider(c)
+            def toggle_font():
+                cfg["font_size"] = "大" if cfg.get("font_size") != "大" else "标准"
+                FS[0] = 12 if cfg["font_size"] == "大" else 11
+                save_cfg(cfg); render_chat(); refresh_settings()
+            row(c, "字号", "", right=lambda f: RButton(
+                f, cfg.get("font_size", "标准"), toggle_font, bg=P[0]["soft"],
+                fg=P[0]["primary"], width=84, height=34).pack(side="right"))
+        else:
+            c = card(pad)
+            row(c, "版本", "", right=lambda f: tk.Label(
+                f, text=f"v{VERSION}", font=F(11), fg=P[0]["sub"],
+                bg=P[0]["card"]).pack(side="right"))
+            divider(c)
+            row(c, "检查更新", "", right=lambda f: RButton(
+                f, "检查", lambda: messagebox.showinfo(
+                    "AP", f"当前 v{VERSION}，还没接入更新源"),
+                bg=P[0]["soft"], fg=P[0]["primary"], width=72,
+                height=34).pack(side="right"))
+
+    # ----- 手机连接页 -----
+    con_v = views["connect"]
+    con_head = tk.Frame(con_v, bg=P[0]["bg"]); con_head.pack(fill="x", padx=22, pady=(16, 6))
+    RButton(con_head, "‹ 返回", lambda: show_view("chat"), bg=P[0]["soft"],
+            fg=P[0]["primary"], width=84, height=34).pack(side="left")
+    tk.Label(con_head, text="手机连接", font=F(16, True), fg=P[0]["ink"],
+             bg=P[0]["bg"]).pack(side="left", padx=14)
+    con_body = tk.Frame(con_v, bg=P[0]["bg"]); con_body.pack(fill="both", expand=True)
+    con_cats = tk.Frame(con_body, width=210, bg=P[0]["side"])
+    con_cats.pack(side="left", fill="y"); con_cats.pack_propagate(False)
+    con_cv, con_inner = scroll_area(con_body, P[0]["bg"])
+    section_y = {}
+    def refresh_connect():
+        for w in con_cats.winfo_children():
+            w.destroy()
+        tk.Label(con_cats, text="AP 连接", font=F(15, True), fg=P[0]["primary"],
+                 bg=P[0]["side"], anchor="w").pack(fill="x", padx=18, pady=14)
+        for name, sub in (("连接状态", "手机连没连上"), ("配对", "扫码或输码"),
+                          ("同步", "对话 · 记忆 · 文件"), ("遥控", "手机让电脑执行")):
+            item = tk.Frame(con_cats, bg=P[0]["side"], cursor="hand2")
+            item.pack(fill="x", padx=12, pady=4)
+            dot = tk.Canvas(item, width=26, height=26, bg=P[0]["side"], highlightthickness=0)
+            dot.create_oval(2, 2, 24, 24, fill="#c9cede", outline="")
+            dot.pack(side="left", padx=(10, 8), pady=10)
+            txt = tk.Frame(item, bg=P[0]["side"]); txt.pack(side="left", pady=8)
+            tk.Label(txt, text=name, font=F(12), fg=P[0]["ink"], bg=P[0]["side"],
+                     anchor="w").pack(anchor="w")
+            tk.Label(txt, text=sub, font=F(9), fg=P[0]["sub"], bg=P[0]["side"],
+                     anchor="w").pack(anchor="w")
+            def jump(n=name):
+                total = max(1, con_inner.winfo_height())
+                con_cv.yview_moveto(min(1.0, section_y.get(n, 0) / total))
+            for w in (item, txt, dot) + tuple(txt.winfo_children()):
+                w.bind("<Button-1>", lambda e, j=jump: j())
+        tk.Label(con_cats, text="连同一个 WiFi 就行\n开关整行都能点", font=F(9),
+                 fg=P[0]["sub"], bg=P[0]["side"], anchor="w").pack(
+                     side="bottom", fill="x", padx=18, pady=16)
+        for w in con_inner.winfo_children():
+            w.destroy()
+        pad = tk.Frame(con_inner, bg=P[0]["bg"]); pad.pack(fill="both", expand=True, padx=22, pady=10)
+        paired = bool(cfg.get("phone_token"))
+        def heading(text, right_text=""):
+            f = tk.Frame(pad, bg=P[0]["bg"]); f.pack(fill="x", pady=(12, 6))
+            tk.Label(f, text=text, font=F(15, True), fg=P[0]["ink"],
+                     bg=P[0]["bg"]).pack(side="left")
+            if right_text:
+                tk.Label(f, text=right_text, font=F(10), fg=P[0]["sub"],
+                         bg=P[0]["bg"]).pack(side="right")
+            root.after(60, lambda t=text, w=f: section_y.__setitem__(
+                t.replace("新手机", "").replace("手机遥控电脑", "遥控"),
+                w.winfo_y()))
+            return f
+        heading("连接状态")
+        c = card(pad)
+        def status_right(f):
+            lb = tk.Label(f, text=" ● 已连接 " if paired else " ○ 未连接 ",
+                          font=F(11, True),
+                          fg=P[0]["green"] if paired else P[0]["sub"],
+                          bg="#e2f5e9" if paired else P[0]["soft"])
+            lb.pack(side="right")
+        row(c, "已连接" if paired else "未连接",
+            (f"{cfg.get('phone_name') or '手机'} · 同一 WiFi · {cfg.get('phone_last_sync') or '刚刚'}同步"
+             if paired else "在手机 AP 里输入右边配对码连接"),
+            right=status_right)
+        c = card(pad)
+        row(c, "局域网直连", REMOTE_STATUS.get("lan", "") + " · " +
+            ("、".join("%s:%d" % (i, LAN_PORT) for i in REMOTE_STATUS.get("ips", []))
+             or "地址待取"))
+        divider(c)
+        row(c, "连接码", REMOTE_STATUS.get("pair_code", "") or "生成中")
+        divider(c)
+        row(c, "云端中转", REMOTE_STATUS.get("cloud", ""))
+        divider(c)
+        row(c, "遥控能力", "75 种 kind 已接回，确认类需手机确认")
+        heading("配对新手机", "在手机 AP 里完成")
+        c = card(pad)
+        f = tk.Frame(c, bg=P[0]["card"]); f.pack(fill="x", padx=18, pady=14)
+        qr = tk.Canvas(f, width=150, height=150, bg="white",
+                       highlightbackground=P[0]["line"], highlightthickness=1)
+        qr.pack(side="left")
+        # 同步配对占位格；遥控直连靠上面连接码+局域网地址
+        import random
+        rnd = random.Random(link.code)
+        for gy in range(21):
+            for gx in range(21):
+                corner = (gx < 7 and gy < 7) or (gx > 13 and gy < 7) or (gx < 7 and gy > 13)
+                if corner:
+                    on = gx in (0, 6, 14, 20) or gy in (0, 6, 14, 20) or (2 <= gx % 14 <= 4 and 2 <= gy % 14 <= 4)
+                else:
+                    on = rnd.random() < 0.42
+                if on:
+                    qr.create_rectangle(8 + gx * 6.4, 8 + gy * 6.4,
+                                        8 + (gx + 1) * 6.4, 8 + (gy + 1) * 6.4,
+                                        fill="#23263a", outline="")
+        right = tk.Frame(f, bg=P[0]["card"]); right.pack(side="left", padx=26)
+        tk.Label(right, text="或输入配对码", font=F(11), fg=P[0]["sub"],
+                 bg=P[0]["card"], anchor="w").pack(anchor="w")
+        tk.Label(right, text=link.code_text(), font=(FONT, 34, "bold"),
+                 fg=P[0]["ink"], bg=P[0]["card"], anchor="w").pack(anchor="w")
+        tk.Label(right, text="手机 AP → 连接电脑 → 输码", font=F(10),
+                 fg=P[0]["sub"], bg=P[0]["card"], anchor="w").pack(anchor="w", pady=4)
+        tk.Label(right, text=f"电脑地址 {lan_ip()}:{PAIR_PORT}", font=F(10),
+                 fg=P[0]["sub"], bg=P[0]["card"], anchor="w").pack(anchor="w")
+        btn_row = tk.Frame(right, bg=P[0]["card"]); btn_row.pack(anchor="w", pady=10)
+        RButton(btn_row, "刷新", lambda: (link.new_code(), refresh_connect()),
+                bg=P[0]["soft"], fg=P[0]["primary"], width=96, height=38).pack(side="left")
+        tk.Label(btn_row, text="  5 分钟内有效", font=F(10), fg=P[0]["sub"],
+                 bg=P[0]["card"]).pack(side="left")
+        tk.Label(pad, text="同 WiFi 用上面连接码+局域网地址；扫码/输码是同步配对", font=F(9),
+                 fg=P[0]["sub"], bg=P[0]["bg"], anchor="w").pack(fill="x", padx=4)
+        heading("同步", "关掉就不传")
+        c = card(pad)
+        sync_items = [("chats", "对话同步", "两边对话保持一致"),
+                      ("memory", "长期记忆同步", "记住的事两边共用"),
+                      ("files", "文件互传", "手机电脑互相发文件")]
+        for i, (key, title, sub) in enumerate(sync_items):
+            if i:
+                divider(c)
+            def make_switch(f, key=key):
+                switch(f, lambda: cfg["sync"].get(key, False),
+                       lambda v: (cfg["sync"].__setitem__(key, v), save_cfg(cfg)))
+            row(c, title, sub, right=make_switch,
+                command=lambda key=key: (cfg["sync"].__setitem__(
+                    key, not cfg["sync"].get(key, False)), save_cfg(cfg), refresh_connect()))
+        heading("手机遥控电脑")
+        c = card(pad)
+        row(c, "允许手机让电脑执行", "付款类仍需你在手机上确认",
+            right=lambda f: switch(f, lambda: cfg.get("remote_execute", True),
+                                   lambda v: (cfg.__setitem__("remote_execute", v), save_cfg(cfg))),
+            command=lambda: (cfg.__setitem__("remote_execute", not cfg.get("remote_execute", True)),
+                             save_cfg(cfg), refresh_connect()))
+        disc = RButton(pad, "断开连接", lambda: (link.disconnect(), refresh_connect()),
+                       bg=P[0]["card"], fg=P[0]["red"], width=760, height=48,
+                       outline="#f0c9c9")
+        disc.pack(fill="x", pady=18)
+
+    refresh_model_btn(); refresh_list(); render_chat(); show_view("chat")
+    # 验收/截图钩子：AP_PC_VIEW=settings|connect|chat，AP_PC_SHOT=路径.png
+    view = os.environ.get("AP_PC_VIEW")
+    if view in views:
+        show_view(view)
+    shot = os.environ.get("AP_PC_SHOT")
+    if shot:
+        def grab():
+            root.update_idletasks(); root.update()
+            try:
+                from PIL import ImageGrab
+                x, y = root.winfo_rootx(), root.winfo_rooty()
+                img = ImageGrab.grab(bbox=(x, y, x + root.winfo_width(),
+                                           y + root.winfo_height()))
+                img.save(shot)
+            except Exception as e:
+                Path(shot + ".err").write_text(str(e))
+            if os.environ.get("AP_PC_EXIT_AFTER_SHOT"):
+                root.destroy()
+        root.after(900, grab)
+    entry.focus()
+    root.mainloop()
+
