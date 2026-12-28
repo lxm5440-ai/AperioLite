@@ -176,6 +176,39 @@ object DeviceChatStore {
             saveLocked(ctx, peerId, updated)
         }
 
+    private fun unreadPrefs(ctx: Context) =
+        ctx.getSharedPreferences("device_chat_unread_v1", Context.MODE_PRIVATE)
+
+    fun unreadCount(ctx: Context, peerId: String): Int =
+        unreadPrefs(ctx).getInt(safeFileName(peerId), 0).coerceAtLeast(0)
+
+    fun markRead(ctx: Context, peerId: String) {
+        val prefs = unreadPrefs(ctx)
+        val key = safeFileName(peerId)
+        if (prefs.getInt(key, 0) != 0) {
+            prefs.edit().remove(key).apply()
+            changeVersion.incrementAndGet()
+        }
+    }
+
+    private fun incrementUnread(ctx: Context, peerId: String) {
+        val prefs = unreadPrefs(ctx)
+        val key = safeFileName(peerId)
+        val next = (prefs.getInt(key, 0) + 1).coerceAtMost(999)
+        prefs.edit().putInt(key, next).apply()
+    }
+
+    fun clear(ctx: Context, peerId: String) = synchronized(lock) {
+        saveLocked(ctx, peerId, emptyList())
+        markRead(ctx, peerId)
+    }
+
+    fun deleteMessage(ctx: Context, peerId: String, msgId: String) = synchronized(lock) {
+        val list = load(ctx, peerId)
+        val next = list.filterNot { it.id == msgId }
+        if (next.size != list.size) saveLocked(ctx, peerId, next)
+    }
+
     fun appendIncomingText(ctx: Context, peerId: String, requestId: String, text: String) {
         val id = requestId.ifBlank { UUID.randomUUID().toString() }
         append(
@@ -189,6 +222,7 @@ object DeviceChatStore {
                 status = DeviceMsgStatus.DELIVERED
             )
         )
+        incrementUnread(ctx, peerId)
     }
 
     fun appendIncomingFile(ctx: Context, peerId: String, file: File) {
@@ -208,5 +242,6 @@ object DeviceChatStore {
                 attachmentIsImage = isImageName(cleanName)
             )
         )
+        incrementUnread(ctx, peerId)
     }
 }

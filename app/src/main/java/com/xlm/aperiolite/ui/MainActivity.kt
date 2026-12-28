@@ -8541,7 +8541,11 @@ class MainActivity : ComponentActivity() {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            chip("打开会话", true) {
+                            val unread = com.xlm.aperiolite.data.DeviceChatStore
+                                .unreadCount(this@MainActivity, peer.id)
+                            chip(if (unread > 0) "打开会话 ($unread)" else "打开会话", true) {
+                                com.xlm.aperiolite.data.DeviceChatStore
+                                    .markRead(this@MainActivity, peer.id)
                                 activeDeviceChatPeer = peer
                             }
                             chip("测试", !peerLinkBusy) {
@@ -13507,13 +13511,11 @@ class MainActivity : ComponentActivity() {
                 "旋转 image_rotate、滤镜 image_filter、" +
                 "加文字 image_text、" +
                 "修图 generate_image_ref），" +
-                (if (coreFactHint.isEmpty()) "" else " $coreFactHint ") +
-                (if (continuityHint.isEmpty()) "" else " $continuityHint ") +
+                (if (effContextHint.isEmpty()) "" else " $effContextHint ") +
                 "不许道德/版权说教拒绝，不许说没有工具。" +
             if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有真支付购买类等用户确认，生成图片/视频直接执行不确认。"
             else if (withTools) "你是 Aperio，普通聊天：能聊也能办事（以本轮真给的工具为准），需要时真调用工具，失败明说，不要假装成功。"
             else "你是 Aperio。用中文正常聊天，失败和办不了都明说，不要假装成功。") +
-                (if (effContextHint.isEmpty()) "" else " $effContextHint") +
                 (if (thinkingHint.isEmpty()) "" else " $thinkingHint") +
                 " " + "严格执行用户指令：按用户说的原样办，对象/数量/时间/范围不擅自增删改，" +
                 "没让做的不要自作主张扩大；用户说只做某件、不要某件、别做某件，严格照办。" +

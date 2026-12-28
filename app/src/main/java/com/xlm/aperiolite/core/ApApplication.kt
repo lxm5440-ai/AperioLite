@@ -22,5 +22,10 @@ class ApApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ServiceGuard.installCrashLog(this)
+        runCatching {
+            ContextFactEngine.attachPersistence(
+                java.io.File(filesDir, "context_facts_v1.json")
+            )
+        }
     }
 }

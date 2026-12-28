@@ -68,7 +68,7 @@ object DeviceInterconnectBridge {
     val PHONE_DEFAULT_CAPABILITIES: Set<String> = setOf(
         "message", "ping", "battery", "device-info", "status",
         "notify", "clipboard", "clipboard-get", "flashlight-on", "flashlight-off",
-        "volume-up", "volume-down", "volume-mute", "volume-unmute", "volume-set",
+        "volume-up", "volume-down", "volume-mute", "volume-unmute", "volume-get", "volume-set", "brightness-set",
         "media-play-pause", "media-next", "media-prev", "media-stop",
         "ring", "ring-stop", "vibrate", "screen-wake", "open-url",
         "open-app", "list-apps", "files"

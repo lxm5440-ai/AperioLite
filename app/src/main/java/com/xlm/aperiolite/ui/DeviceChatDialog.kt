@@ -95,6 +95,7 @@ fun DeviceChatDialog(
 
     fun refreshMessages() {
         messages = DeviceChatStore.load(ctx, peer.id)
+        DeviceChatStore.markRead(ctx, peer.id)
         lastVersion = DeviceChatStore.version()
     }
 
@@ -130,7 +131,7 @@ fun DeviceChatDialog(
         }
         refreshMessages()
         AppExecutors.launch {
-            val (ok, err) = DeviceLink.sendText(peer, msg.text)
+            val (ok, err) = DeviceLink.sendText(peer, msg.text, requestId = msg.id)
             DeviceChatStore.updateStatus(
                 ctx, peer.id, msg.id,
                 if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
@@ -285,6 +286,15 @@ fun DeviceChatDialog(
                     TextButton(enabled = !checking, onClick = { probeOnline() }) {
                         Text(if (checking) "…" else "重连", fontSize = 13.sp)
                     }
+                    if (messages.isNotEmpty()) {
+                        TextButton(onClick = {
+                            DeviceChatStore.clear(ctx, peer.id)
+                            refreshMessages()
+                            statusTip = "已清空本设备会话记录"
+                        }) {
+                            Text("清空", fontSize = 13.sp, color = Color(0xFFDC2626))
+                        }
+                    }
                 }
 
                 if (statusTip.isNotBlank()) {
@@ -341,7 +351,26 @@ fun DeviceChatDialog(
                                     sendTextMsg(existing = msg)
                                 }
                             },
-                            onPreviewImage = { path -> previewImagePath = path }
+                            onPreviewImage = { path -> previewImagePath = path },
+                            onOpenFile = { path ->
+                                val f = File(path)
+                                if (!f.exists()) {
+                                    Toast.makeText(ctx, "文件已不存在", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    runCatching {
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                                            ctx, "${ctx.packageName}.fileprovider", f
+                                        )
+                                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                            .setDataAndType(uri, "*/*")
+                                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        ctx.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(ctx, "当前目录暂不支持直接打开，请在文件管理查看", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
                         )
                     }
                 }
@@ -421,7 +450,8 @@ fun DeviceChatDialog(
 private fun DeviceChatBubble(
     msg: DeviceChatMessage,
     onRetry: () -> Unit,
-    onPreviewImage: (String) -> Unit
+    onPreviewImage: (String) -> Unit,
+    onOpenFile: (String) -> Unit = {}
 ) {
     val timeText = remember(msg.atMs) {
         if (msg.atMs <= 0L) "" else SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -467,7 +497,12 @@ private fun DeviceChatBubble(
                         overflow = TextOverflow.Ellipsis
                     )
                 } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable(enabled = msg.attachmentPath.isNotBlank()) {
+                            onOpenFile(msg.attachmentPath)
+                        }
+                    ) {
                         Text("📄", fontSize = 20.sp)
                         Spacer(Modifier.width(8.dp))
                         Column {

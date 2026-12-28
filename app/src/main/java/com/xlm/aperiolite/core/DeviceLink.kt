@@ -430,14 +430,16 @@ object DeviceLink {
      * 服务端去重回放，不会把同一命令执行两遍。
      */
     fun sendCommand(store: Store, peer: PeerDevice, kind: String,
-                    text: String): Pair<Boolean, String> {
+                    text: String,
+                    requestId: String = java.util.UUID.randomUUID().toString()): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
         if (kind == "shell" && text.length > 2000)
             return false to "命令超过 2000 字，未发送（截断后执行会变义）"
         val truncated = text.length > 2000
+        val rid = requestId.trim().ifBlank { java.util.UUID.randomUUID().toString() }
         val body = JSONObject().put("kind", kind)
             .put("text", text.take(2000))
-            .put("requestId", java.util.UUID.randomUUID().toString())
+            .put("requestId", rid)
             .toString()
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         repeat(2) {
@@ -645,14 +647,16 @@ object DeviceLink {
     }
 
     /** 发一段文字到对方（通知栏+对方任务队列留档）。 */
-    fun sendText(peer: PeerDevice, text: String): Pair<Boolean, String> {
+    fun sendText(peer: PeerDevice, text: String,
+                 requestId: String = java.util.UUID.randomUUID().toString()): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
         if (text.isBlank()) return false to "先写要发的内容"
         val truncated = text.length > 2000
-        // requestId 幂等：网络异常同号重试，服务端去重不重复入队
+        val rid = requestId.trim().ifBlank { java.util.UUID.randomUUID().toString() }
+        // requestId 幂等：网络异常或手动重试同号重发，服务端去重不重复入队
         val body = JSONObject().put("what", "text")
             .put("text", text.take(2000))
-            .put("requestId", java.util.UUID.randomUUID().toString())
+            .put("requestId", rid)
             .toString()
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         repeat(2) {
@@ -924,6 +928,30 @@ object DeviceLink {
                     else ""
                     if (txt.isBlank()) true to "对方剪贴板是空的"
                     else true to txt.take(2000)
+                }
+                "volume-get" -> {
+                    val am = ctx.getSystemService(Context.AUDIO_SERVICE)
+                        as android.media.AudioManager
+                    val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val pct = Math.round(cur * 100.0 / max).toInt().coerceIn(0, 100)
+                    true to "对方当前媒体音量：${pct}%"
+                }
+                "brightness-set" -> {
+                    val pct = text.trim().toIntOrNull()
+                    if (pct == null || pct !in 0..100) {
+                        false to "亮度百分比需要 0~100 的整数"
+                    } else if (!android.provider.Settings.System.canWrite(ctx)) {
+                        false to "对方未授予修改系统设置权限，无法调节亮度"
+                    } else {
+                        val val255 = Math.round(pct * 255.0 / 100.0).toInt().coerceIn(0, 255)
+                        android.provider.Settings.System.putInt(
+                            ctx.contentResolver,
+                            android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                            val255
+                        )
+                        true to "对方屏幕亮度已设为 ${pct}%"
+                    }
                 }
                 "volume-set" -> {
                     val pct = text.trim().toIntOrNull()
