@@ -164,7 +164,7 @@ object ToolOrchestrator {
     fun buildPlan(
         intent: ClassifiedIntent,
         rankedCandidates: List<RankedCandidate>,
-        maxSteps: Int = 5
+        maxSteps: Int = Int.MAX_VALUE
     ): ExecutionPlan {
         if (rankedCandidates.isEmpty()) {
             return ExecutionPlan(intent, emptyList())
@@ -173,7 +173,7 @@ object ToolOrchestrator {
             intent.rawText.split(Regex("(?:然后|接着|并且|同时|再|[；;\\n])+"))
                 .map { it.trim() }
                 .filter { it.length >= 2 }
-                .take(maxSteps.coerceIn(1, 8))
+                .take(maxSteps.coerceAtLeast(1))
         } else {
             listOf(intent.rawText)
         }
@@ -196,7 +196,7 @@ object ToolOrchestrator {
                     segIntent.actionType == ActionType.ANALYZE) {
                     segCandidates.drop(1).map { it.candidate }
                         .filter { it.risk != Risk.BLOCK }
-                        .map { it.toolName }.distinct().take(2)
+                        .map { it.toolName }.distinct()
                 } else emptyList(),
                 fallbackRiskByTool = if (segIntent.actionType == ActionType.READ ||
                     segIntent.actionType == ActionType.ANALYZE) {
@@ -211,18 +211,13 @@ object ToolOrchestrator {
     }
 
     /** 4. 防止工具调用死循环的滑动窗口检测器。 */
-    class LoopGuard(private val maxSameCall: Int = 1, private val maxTotalCalls: Int = 12) {
+    class LoopGuard(private val maxSameCall: Int = 1) {
         private val counts = HashMap<String, Int>()
-        private var total = 0
 
         fun fingerprint(toolName: String, input: String): String =
             toolName.trim().lowercase() + "::" + input.trim().lowercase().replace(Regex("\\s+"), " ").take(160)
 
         fun allow(toolName: String, input: String): Pair<Boolean, String> {
-            total++
-            if (total > maxTotalCalls) {
-                return false to "已达单次任务工具调用上限（$maxTotalCalls 次），停止以防循环"
-            }
             val key = fingerprint(toolName, input)
             val next = (counts[key] ?: 0) + 1
             counts[key] = next
