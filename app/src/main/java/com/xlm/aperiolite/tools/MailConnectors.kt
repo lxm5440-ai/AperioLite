@@ -493,7 +493,7 @@ object MailConnectorFacade {
             )
         val limit = maxResults.coerceIn(1, 25)
         return when (provider) {
-            Provider.GMAIL -> listGmailMessages(token, limit)
+            Provider.GMAIL -> listGmailMessages(ctx, token, limit)
             Provider.OUTLOOK -> listOutlookMessages(token, limit)
         }
     }
@@ -508,7 +508,7 @@ object MailConnectorFacade {
                 "${provider.displayName} 尚未连接或令牌无效：请先在「账号与连接器」配置 OAuth 并完成授权。"
             )
         return when (provider) {
-            Provider.GMAIL -> readGmailMessage(token, cleanId)
+            Provider.GMAIL -> readGmailMessage(ctx, token, cleanId)
             Provider.OUTLOOK -> readOutlookMessage(token, cleanId)
         }
     }
@@ -567,12 +567,12 @@ object MailConnectorFacade {
         val token = readValidAccessToken(ctx, provider)
             ?: return ToolResult(false, "${provider.displayName} 尚未连接或令牌已过期，未发送。")
         return when (provider) {
-            Provider.GMAIL -> sendGmailMessage(token, recipient, cleanSubject, body)
+            Provider.GMAIL -> sendGmailMessage(ctx, token, recipient, cleanSubject, body)
             Provider.OUTLOOK -> sendOutlookMessage(token, recipient, cleanSubject, body)
         }
     }
 
-    private fun listGmailMessages(token: String, limit: Int): ToolResult {
+    private fun listGmailMessages(ctx: Context, token: String, limit: Int): ToolResult {
         val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=$limit"
         if (!HostGuard.requireHttpsForKey(url, token)) {
             return ToolResult(false, "Gmail 请求地址安全校验失败")
@@ -600,7 +600,7 @@ object MailConnectorFacade {
         }
     }
 
-    private fun readGmailMessage(token: String, messageId: String): ToolResult {
+    private fun readGmailMessage(ctx: Context, token: String, messageId: String): ToolResult {
         val url = "https://gmail.googleapis.com/gmail/v1/users/me/messages/${encode(messageId)}?format=metadata"
         if (!HostGuard.requireHttpsForKey(url, token)) {
             return ToolResult(false, "Gmail 请求地址安全校验失败")
@@ -690,7 +690,7 @@ object MailConnectorFacade {
         }
     }
 
-    private fun sendGmailMessage(token: String, to: String, subject: String, body: String): ToolResult {
+    private fun sendGmailMessage(ctx: Context, token: String, to: String, subject: String, body: String): ToolResult {
         val recipient = sanitizeEmailHeaderValue(to)
         val cleanSubject = sanitizeEmailHeaderValue(subject)
         if (!isValidRecipientAddress(recipient)) return ToolResult(false, "收件人邮箱格式不正确，未发送")
@@ -708,11 +708,10 @@ object MailConnectorFacade {
                 .header("Authorization", "Bearer $token")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
-            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 20, callSec = 45)
-                .newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return ToolResult(false, "Gmail 发送失败：HTTP ${resp.code}")
-                    ToolResult(true, "已通过 Gmail 发送邮件至 $recipient")
-                }
+            executeGmailRequest(ctx, token, req).use { resp ->
+                if (!resp.isSuccessful) return ToolResult(false, "Gmail 发送失败：HTTP ${resp.code}")
+                ToolResult(true, "已通过 Gmail 发送邮件至 $recipient")
+            }
         } catch (e: Exception) {
             ToolResult(false, "Gmail 发送失败：${ErrorText.of(e, "网络异常")}")
         }
