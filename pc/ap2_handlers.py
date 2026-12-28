@@ -1670,11 +1670,20 @@ def _do_wifi():
 
 
 def _do_brightness(text):
-    arg = text.strip()
+    arg = text.strip().lower()
     value = None
-    if arg:
+    if arg in ("up", "down"):
+        # 自然语言「调亮/调暗」：先读当前亮度再 ±10（读不到明说不瞎设）
+        ok, cur = _do_brightness("")
+        m = re.search(r"(\d{1,3})%", cur or "")
+        if not ok or not m:
+            return False, "读不到当前亮度，没法调亮/调暗：%s" % cur
+        value = max(0, min(100, int(m.group(1)) +
+                           (10 if arg == "up" else -10)))
+        arg = str(value)
+    elif arg:
         if not arg.isdigit() or not (0 <= int(arg) <= 100):
-            return False, "亮度这样发：空=查，0-100=设定（笔记本内屏）"
+            return False, "亮度这样发：空=查，0-100=设定，up/down=调亮调暗（笔记本内屏）"
         value = int(arg)
     if core.IS_WIN:
         if value is None:

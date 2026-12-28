@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME_PATH = Path.home()
+PAIR_PORT = LAN_PORT  # 手机配对/遥控同一端口（protocol.json lan_port）
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CFG_PATH = BASE / "ap_pc_config.json"
 MEM = BASE / "ap_pc_memory.json"

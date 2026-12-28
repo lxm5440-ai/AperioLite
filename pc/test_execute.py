@@ -1,19 +1,20 @@
 # v2.2 工具+遥控执行冒烟测试
+import ap2_gui as gui
 import ap2_pc as pc
 
 assert pc.VERSION == "2.2"
-assert "智谱 GLM" in pc.PRESETS
-info = pc.tool_system_info()
+assert "智谱 GLM" in gui.PRESETS
+info = gui.tool_system_info()
 assert isinstance(info, str) and info
 # 文件工具：不存在的文件给提示不崩
-assert "不存在" in pc.tool_file_read("/nonexistent_ap_pc_test.txt") or pc.tool_file_read("/nonexistent_ap_pc_test.txt")
+assert "不存在" in gui.tool_file_read("/nonexistent_ap_pc_test.txt") or gui.tool_file_read("/nonexistent_ap_pc_test.txt")
 # 系统目录写入拦截
-r = pc.tool_file_write("/etc/ap_pc_test.txt", "x") if pc.sys.platform != "win32" else pc.tool_file_write(r"C:\Windows\ap_pc_test.txt", "x")
+r = gui.tool_file_write("/etc/ap_pc_test.txt", "x") if pc.sys.platform != "win32" else gui.tool_file_write(r"C:\Windows\ap_pc_test.txt", "x")
 assert isinstance(r, str)
 # 密钥加解密往返
-enc = pc.encrypt_secret("test-placeholder")
+enc = gui.encrypt_secret("test-placeholder")
 assert "test-placeholder" not in enc
-assert pc.decrypt_secret(enc) == "test-placeholder"
+assert gui.decrypt_secret(enc) == "test-placeholder"
 print("test_execute ok")
 
 # 遥控 75 种 kind 全部有分发，不再返回暂不支持
@@ -53,9 +54,10 @@ for phrase, kind in [("查看桌面", "screenshot"), ("看桌面", "screenshot")
                      ("锁定电脑", "lock"), ("关掉电脑", "shutdown")]:
     assert pc._parse_natural_one(phrase)[0] == kind, phrase
 assert pc._parse_natural_one("查看桌面文件")[0] == "list"
-assert pc._parse_natural_one("启动记事本") == ("open", "记事本")
+assert pc._parse_natural_one("启动记事本") == ("open", "notepad")
 assert pc._parse_natural_one("把 /tmp/test.txt 发到手机") == ("file-get", "/tmp/test.txt")
-assert pc._parse_natural_one("把test.txt发我") == ("file-get", "test.txt")
+import os as _os
+assert pc._parse_natural_one("把test.txt发我") == ("file-get", _os.path.join(pc.home_dir(), "test.txt"))
 assert pc._parse_natural_one("~/a/b.pdf 传过来") == ("file-get", "~/a/b.pdf")
 print("test_natural ok")
 

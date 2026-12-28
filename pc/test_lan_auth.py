@@ -1,16 +1,18 @@
 # v2.2 手机连接配对测试：真起局域网服务，错码拒绝、正确码配对
 import json, urllib.request, urllib.error
+import ap2_gui as gui
 import ap2_pc as pc
+import ap2_transport as _tr
 
-cfg = pc.load_cfg()
+cfg = gui.load_cfg()
 cfg["phone_token"] = ""
-link = pc.PhoneLink(cfg, lambda: [])
+link = gui.PhoneLink(cfg, lambda: [])
 assert len(link.code) == 6 and link.code.isdigit()
 assert link.start()
 try:
     def post(path, obj):
         req = urllib.request.Request(
-            f"http://127.0.0.1:{pc.PAIR_PORT}{path}",
+            f"http://127.0.0.1:{gui.PAIR_PORT}{path}",
             data=json.dumps(obj).encode(),
             headers={"Content-Type": "application/json"})
         try:
@@ -31,10 +33,10 @@ print("test_lan_auth ok")
 import os
 os.environ["CODESPACE_NAME"] = "automatic-adventure-abc"
 os.environ.pop("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN", None)
-assert pc.codespace_public_url() == \
+assert _tr.codespace_public_url() == \
     "https://automatic-adventure-abc-8765.app.github.dev"
 del os.environ["CODESPACE_NAME"]
-assert pc.codespace_public_url() == ""
+assert _tr.codespace_public_url() == ""
 assert pc.is_weak_pair_code("123456")
 assert not pc.is_weak_pair_code(pc.new_pair_code())
 print("test_codespace_url ok")
