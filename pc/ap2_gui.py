@@ -354,7 +354,9 @@ def normalize_tool_args(name, raw):
                     normalized[key] = normalized[alias]
                     break
     for key, value in list(normalized.items()):
-        if isinstance(value, str):
+        # 路径/网址/搜索词去掉外围格式空格；文件正文和记忆文本
+        # 必须逐字保留，包括首尾空格与换行，不能统一 strip。
+        if key in ("path", "url", "q") and isinstance(value, str):
             normalized[key] = value.strip()
     spec = next((x["function"] for x in TOOLS
                  if x["function"]["name"] == name), {})

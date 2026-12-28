@@ -16,6 +16,11 @@ args, missing, error = ap2_gui.normalize_tool_args(
 assert not error and not missing
 assert args["content"] == "hello, world", args
 
+args, missing, error = ap2_gui.normalize_tool_args(
+    "file_write", '{"path":"a.txt","content":"  keep outer spaces  "}')
+assert not error and not missing
+assert args["content"] == "  keep outer spaces  ", args
+
 args, missing, error = ap2_gui.normalize_tool_args("file_write", '{"path":"a.txt"}')
 assert not error and missing == ["content"], (args, missing, error)
 
