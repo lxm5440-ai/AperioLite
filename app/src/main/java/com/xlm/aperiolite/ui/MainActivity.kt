@@ -13160,6 +13160,7 @@ class MainActivity : ComponentActivity() {
                 "你不能执行工具、不能打开应用、不能设提醒；用户要办事时" +
                 "告诉他自然说就行、你会结合上下文理解（如「打开微信」「明天7点提醒我」），" +
                 "不要假装已经办了。" +
+                (if (internalTextOnly) "" else com.xlm.aperiolite.core.AssistantDecision.PROMPT_RULE) +
                 com.xlm.aperiolite.core.RealtimeFacts.promptRule(false) +
                 (if (effContextHint.isEmpty()) "" else " " + effContextHint)
             // 本地模型同样不能被旧假调用历史带偏
@@ -13572,6 +13573,7 @@ class MainActivity : ComponentActivity() {
                 "差别不大时按最合理理解直接办并在回复里说明。用户中途补充或改口时，" +
                 "把原要求和补充合并理解，以最新说法为准，不重复已完成的部分。" +
                 (if (correctiveHint.isEmpty()) "" else " " + correctiveHint) +
+                (if (internalTextOnly) "" else com.xlm.aperiolite.core.AssistantDecision.PROMPT_RULE) +
                 toolPolicy))
         val hist = histPrepared
         hist.forEachIndexed { i, it ->
