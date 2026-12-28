@@ -74,10 +74,10 @@ internal object McpDynamicTools {
     }
 
     internal fun safeInputSchema(raw: String): String {
-        if (raw.length > 4000) return EMPTY_SCHEMA
+        if (raw.length > McpManager.MAX_INPUT_SCHEMA_CHARS) return EMPTY_SCHEMA
         return runCatching {
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
-                if (depth > 3) return null
+                if (depth > 8) return null
                 val type = node.optString("type")
                 if (type !in setOf("object", "string", "number", "integer", "boolean", "array"))
                     return null
@@ -128,7 +128,7 @@ internal object McpDynamicTools {
                     if (props != null) {
                         val keys = props.keys()
                         var count = 0
-                        while (keys.hasNext() && count < 48) {
+                        while (keys.hasNext() && count < 128) {
                             val key = keys.next()
                             if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) continue
                             val child = props.optJSONObject(key) ?: continue
@@ -140,7 +140,7 @@ internal object McpDynamicTools {
                     out.put("properties", safeProps)
                     val required = JSONArray()
                     node.optJSONArray("required")?.let { arr ->
-                        for (i in 0 until minOf(arr.length(), 32)) {
+                        for (i in 0 until minOf(arr.length(), 128)) {
                             val key = arr.optString(i)
                             if (safeProps.has(key)) required.put(key)
                         }
@@ -158,7 +158,7 @@ internal object McpDynamicTools {
             val root = sanitizeNode(JSONObject(raw), 0)
                 ?.takeIf { it.optString("type") == "object" }
                 ?: return EMPTY_SCHEMA
-            root.toString().take(4000)
+            root.toString().takeIf { it.length <= McpManager.MAX_INPUT_SCHEMA_CHARS } ?: EMPTY_SCHEMA
         }.getOrDefault(EMPTY_SCHEMA)
     }
 
