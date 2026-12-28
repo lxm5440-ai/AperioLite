@@ -12,23 +12,41 @@ internal data class McpAddInput(
 
 internal fun parseMcpAddInput(raw: String): McpAddInput {
     val text = raw.trim()
-    val urlMatch = Regex("""https?://[^\s，。；;]+?(?=(?:令牌|密钥|token)|[\s，。；;]|$)""", RegexOption.IGNORE_CASE)
-        .find(text) ?: return McpAddInput("", "", "", "缺少 MCP 地址")
+    // 中文令牌标记允许紧贴 URL；英文 token 必须带冒号/等号/空格，
+    // 避免把 /tokenizer、/token/... 等普通 URL 路径误判为凭据。
+    val urlMatch = Regex(
+        """https?://[^\s，。；;]+?(?=(?:令牌|密钥)(?=[^/]|$)|token(?=[:：=\s])|[\s，。；;]|$)""",
+        RegexOption.IGNORE_CASE
+    ).find(text) ?: return McpAddInput("", "", "", "缺少 MCP 地址")
     var urlPart = urlMatch.value.trimEnd('。', ',', '，', ';', '；', ')', '）', '】', '」')
     var token = ""
     var markerSeen = false
-    val marker = Regex("""(?i)(?:令牌|密钥|token)(?:[:：=\s]*)(.*)$""")
-    val inUrl = marker.find(urlPart)
+    val chineseMarker = Regex("""(?:令牌|密钥)(?:[:：=\s]*)(.*)$""")
+    val englishMarker = Regex("""(?i)token(?:[:：=\s]+)(.*)$""")
+    fun extractMarker(source: String): Pair<Int, String>? {
+        val match = chineseMarker.find(source) ?: englishMarker.find(source)
+            ?: return null
+        val markerText = match.value
+        val prefixLength = when {
+            markerText.startsWith("令牌") -> 2
+            markerText.startsWith("密钥") -> 2
+            else -> 5
+        }
+        val separator = markerText.drop(prefixLength)
+            .takeWhile { it == ':' || it == '：' || it == '=' || it.isWhitespace() }
+        return match.range.first to markerText.drop(prefixLength + separator.length)
+    }
+    val inUrl = extractMarker(urlPart)
     if (inUrl != null) {
         markerSeen = true
-        token = inUrl.groupValues[1].trim().trimEnd('。', ',', '，', ';', '；')
-        urlPart = urlPart.substring(0, inUrl.range.first)
+        token = inUrl.second.trim().trimEnd('。', ',', '，', ';', '；')
+        urlPart = urlPart.substring(0, inUrl.first)
     } else {
         val suffix = text.substring(urlMatch.range.last + 1)
-        val after = marker.find(suffix)
+        val after = extractMarker(suffix)
         if (after != null) {
             markerSeen = true
-            token = after.groupValues[1].trim().trimEnd('。', ',', '，', ';', '；')
+            token = after.second.trim().trimEnd('。', ',', '，', ';', '；')
         }
     }
     if (urlPart.isBlank()) return McpAddInput("", "", "", "MCP 地址为空或格式不完整")
