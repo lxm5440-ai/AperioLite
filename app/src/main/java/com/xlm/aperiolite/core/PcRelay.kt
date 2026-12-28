@@ -222,17 +222,23 @@ object PcRelay {
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
     fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
         if (caps == null || caps.length() == 0) return
+        // 丢弃电脑端未知 kind，避免旧/异常数据污染手机快捷入口。
         val list = (0 until caps.length()).map { caps.optString(it) }
-            .filter { it.isNotBlank() }
+            .filter { it in PcProtocol.ALL_KINDS }.distinct()
         if (list.isEmpty()) return
         store.pcCapabilities = list.joinToString(",")
-        if (version.isNotBlank()) store.pcRemoteVersion = version
+        if (version.isNotBlank()) store.pcRemoteVersion = version.take(32)
     }
 
     /** 解析 capabilities 命令的 JSON 结果并存下，解析不了不乱存。 */
     fun saveCapabilitiesJson(store: Store, json: String) {
         runCatching {
             val o = JSONObject(json)
+            if (o.has("protocol") &&
+                o.optInt("protocol", -1) != PcProtocol.PROTOCOL_VERSION) {
+                AppLog.event("PcRelay", "电脑协议版本不匹配，未更新能力清单")
+                return@runCatching
+            }
             saveCapabilities(store, o.optJSONArray("capabilities"),
                 o.optString("version"))
         }.onFailure { AppLog.swallowed("PcRelay", it) }
@@ -548,6 +554,54 @@ object PcRelay {
                 LanAuth.MODE_PAIR, method, path, nonce, resp.code,
                 LanAuth.bodySha256Hex(bodyBytes), sig)
         }
+        // 电脑首次接入或升级后，自动拉取并校准能力清单。
+        // 只有版本提示变化/本地没有能力表时才额外请求，不增加常规命令延迟。
+        // 版本提示头只用来触发刷新；真正的版本、协议和能力必须来自
+        // HMAC 验证通过的 /capabilities 正文。
+        var pingPcVersion = ""
+        fun refreshCapabilitiesIfNeeded(): String? {
+            val hintedVersion = pingPcVersion
+            if (store.pcCapabilities.isNotBlank() &&
+                (hintedVersion.isBlank() ||
+                    hintedVersion == store.pcRemoteVersion)) return null
+            if (Stop.shouldAbort()) return "已停止同步电脑端能力信息"
+            val capPath = "/capabilities"
+            val (builder, capNonce) = signedReq(capPath, "GET", ByteArray(0))
+            val call = client.newCall(builder.build())
+            val unregisterStop = Stop.addListener { call.cancel() }
+            try {
+                call.execute().use { response ->
+                    val body = response.peekBody(65537L).bytes()
+                    if (!response.isSuccessful || body.size > 65536 ||
+                        !respSigOk(response, "GET", capPath, capNonce, body))
+                        return null
+                    val json = runCatching {
+                        JSONObject(String(body, Charsets.UTF_8))
+                    }.getOrNull() ?: return null
+                    val remoteProtocol = json.optInt("protocol", -1)
+                    if (remoteProtocol != PcProtocol.PROTOCOL_VERSION) {
+                        return "手机与电脑协议版本不一致（手机 " +
+                            PcProtocol.PROTOCOL_VERSION + "，电脑 " +
+                            remoteProtocol + "），请将电脑端更新到与手机配套的版本"
+                    }
+                    val caps = json.optJSONArray("capabilities")
+                        ?: return null
+                    val version = json.optString("version")
+                    val headerVersion = response.header("X-AP2-PC-Version")
+                    if (version.isBlank() || caps.length() == 0 ||
+                        (headerVersion != null && headerVersion != version))
+                        return null
+                    saveCapabilities(store, caps, version)
+                }
+            } catch (e: Exception) {
+                if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+                    return "已停止同步电脑端能力信息"
+                AppLog.swallowed("PcRelay.capabilities", e)
+            } finally {
+                unregisterStop()
+            }
+            return null
+        }
         val t0 = System.currentTimeMillis()
         var pingOk = false
         // 首次连接探测是只读 GET：只对超时/IO 瞬断补探测一次，
@@ -583,6 +637,9 @@ object PcRelay {
                             val valid = bytes.size <= 4096 &&
                                 body.startsWith("电脑在线") &&
                                 respSigOk(resp, "GET", "/ping", nonce, bytes)
+                            if (valid) pingPcVersion =
+                                resp.header("X-AP2-PC-Version")?.trim()
+                                    ?.take(32).orEmpty()
                             if (!valid) lanDiagnostic.set(
                                 if (resp.header(LanAuth.H_RESPONSE_SIGNATURE).isNullOrBlank())
                                     "在线探测回执缺少签名或格式不匹配"
@@ -615,6 +672,8 @@ object PcRelay {
         // 已收到带有效 HMAC 的在线探测回包：即时刷新在线时间，
         // 不再让 UI 只看云端心跳而把实际可控的电脑显示成离线。
         store.pcRemoteOnlineAt = System.currentTimeMillis()
+        val capabilityError = refreshCapabilitiesIfNeeded()
+        if (capabilityError != null) return false to capabilityError
         val latency = System.currentTimeMillis() - t0
         val bodyBytes = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed)
