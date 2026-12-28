@@ -62,6 +62,27 @@ class McpManagerTest {
             .optJSONObject("properties")!!.has("field_63"))
     }
 
+    @Test fun parseToolsDoesNotAdvertiseUnsupportedOrOversizedSchemasAsEmptyTools() {
+        val properties = JSONObject()
+        repeat(180) { index ->
+            properties.put("field_$index", JSONObject().put("type", "string")
+                .put("description", "large description ".repeat(12)))
+        }
+        val oversized = JSONObject().put("type", "object")
+            .put("properties", properties)
+        assertTrue(oversized.toString().length > McpManager.MAX_INPUT_SCHEMA_CHARS)
+        val result = JSONObject().put("tools", JSONArray()
+            .put(JSONObject().put("name", "too_large").put("inputSchema", oversized))
+            .put(JSONObject().put("name", "valid").put("inputSchema",
+                JSONObject().put("type", "object").put("properties",
+                    JSONObject().put("query", JSONObject().put("type", "string"))))))
+        val parsed = McpManager.parseTools(result)
+        assertEquals(1, parsed.size)
+        assertEquals("valid", parsed.single().name)
+        assertTrue(JSONObject(parsed.single().inputSchemaJson)
+            .optJSONObject("properties")!!.has("query"))
+    }
+
     @Test fun rejectsUserInfoAndCloudMetadataTargets() {
         assertNotNull(McpManager.validateUrl("https://user:pass@example.com/mcp", true))
         assertNotNull(McpManager.validateUrl("https://metadata.google.internal/mcp", false))
