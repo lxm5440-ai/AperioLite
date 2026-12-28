@@ -186,17 +186,17 @@ object ToolOrchestrator {
         var currentGroupBase = emptyList<String>()
         rawSegments.forEachIndexed { idx, _ ->
             if (idx == 0) {
-                dependencies += emptyList()
+                dependencies.add(emptyList())
                 currentGroup = mutableListOf("step_1")
                 currentGroupBase = emptyList()
             } else {
                 val separator = separators.getOrNull(idx - 1).orEmpty()
                 if (separator == "同时" || separator == "并且") {
-                    dependencies += currentGroupBase
-                    currentGroup += "step_${idx + 1}"
+                    dependencies.add(currentGroupBase)
+                    currentGroup.add("step_${idx + 1}")
                 } else {
                     val deps = currentGroup.toList()
-                    dependencies += deps
+                    dependencies.add(deps)
                     currentGroupBase = deps
                     currentGroup = mutableListOf("step_${idx + 1}")
                 }

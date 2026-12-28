@@ -85,20 +85,23 @@ internal object GithubConnector {
         if (cleanToken.isNotEmpty() && store.accountSecret("github") != cleanToken) {
             return false to "令牌加密保存失败，请稍后重试"
         }
-        val encryptedRefresh = if (refreshToken.isNotBlank())
-            SecretStore.encrypt(refreshToken.trim())?.takeIf { it.isNotBlank() }
-                ?: return false to "GitHub Refresh Token 加密保存失败"
-        else ""
-        val expiry = if (encryptedRefresh.isNotBlank() && expiresInSeconds > 0L)
-            (System.currentTimeMillis() + expiresInSeconds * 1000L).toString() else ""
-        val refreshExpiry = if (encryptedRefresh.isNotBlank() && refreshTokenExpiresInSeconds > 0L)
-            (System.currentTimeMillis() + refreshTokenExpiresInSeconds * 1000L).toString() else ""
-        if (!Store.putStringSync(ctx, "github_oauth_refresh_token_enc", encryptedRefresh) ||
-            !Store.putStringSync(ctx, "github_oauth_access_expires_at", expiry) ||
-            !Store.putStringSync(ctx, "github_oauth_refresh_expires_at", refreshExpiry)) {
-            return false to "GitHub 令牌已保存，但自动续期信息保存失败，请重新连接"
+        // 用户未输入新 token 时只更新用户名，不清除现有 OAuth 自动续期凭据。
+        if (cleanToken.isNotEmpty() || refreshToken.isNotBlank()) {
+            val encryptedRefresh = if (refreshToken.isNotBlank())
+                SecretStore.encrypt(refreshToken.trim())?.takeIf { it.isNotBlank() }
+                    ?: return false to "GitHub Refresh Token 加密保存失败"
+            else ""
+            val expiry = if (encryptedRefresh.isNotBlank() && expiresInSeconds > 0L)
+                (System.currentTimeMillis() + expiresInSeconds * 1000L).toString() else ""
+            val refreshExpiry = if (encryptedRefresh.isNotBlank() && refreshTokenExpiresInSeconds > 0L)
+                (System.currentTimeMillis() + refreshTokenExpiresInSeconds * 1000L).toString() else ""
+            if (!Store.putStringSync(ctx, "github_oauth_refresh_token_enc", encryptedRefresh) ||
+                !Store.putStringSync(ctx, "github_oauth_access_expires_at", expiry) ||
+                !Store.putStringSync(ctx, "github_oauth_refresh_expires_at", refreshExpiry)) {
+                return false to "GitHub 令牌已保存，但自动续期信息保存失败，请重新连接"
+            }
+            Store.putStringSync(ctx, "github_oauth_refresh_retry_after", "")
         }
-        Store.putStringSync(ctx, "github_oauth_refresh_retry_after", "")
         return true to "GitHub 凭据已加密保存"
     }
 
@@ -316,6 +319,9 @@ internal object GithubConnector {
             }
         }
     }
+
+    /** Shared token accessor so every GitHub tool path uses the same rotation logic. */
+    internal fun currentAccessToken(ctx: Context): String = token(ctx)
 
     private fun request(ctx: Context, method: String, path: String,
         body: JSONObject? = null): ToolResult {

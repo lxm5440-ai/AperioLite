@@ -378,7 +378,7 @@ internal fun githubQuery(ctx: Context, text: String): ToolResult {
     if (target.apiPath.isEmpty() && target.rawUrl.isEmpty())
         return ToolResult(false, target.note.ifEmpty {
             "这个链接查不了，未查询" })
-    val token = Store(ctx).accountSecret("github")
+    val token = GithubConnector.currentAccessToken(ctx)
     val url = target.rawUrl.ifEmpty {
         "https://api.github.com/" + target.apiPath }
     return try {

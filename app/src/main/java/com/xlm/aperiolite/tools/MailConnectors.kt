@@ -279,6 +279,7 @@ object MailConnectorFacade {
         if (accountEmail.isNotBlank()) obj.put("accountEmail", accountEmail.trim())
         obj.put("lastError", "")
         obj.put("lastOnlineError", "")
+        obj.remove("refreshRetryAfterMs")
         obj.remove("lastOnlineCheckAtMs")
         return saveRecord(ctx, provider, obj)
     }
@@ -756,6 +757,11 @@ object MailConnectorFacade {
         val config = getConfig(ctx, provider)
             ?: return false to "${provider.displayName} 未配置 OAuth Client ID，无法刷新令牌"
         val record = loadRecord(ctx, provider)
+        val now = System.currentTimeMillis()
+        val retryAfter = record.optLong("refreshRetryAfterMs", 0L)
+        if (retryAfter > now) {
+            return false to "${provider.displayName} 刚刚刷新失败，暂缓重复请求；请稍后重试或重新授权"
+        }
         val refreshEnc = record.optString("refreshTokenEnc").trim()
         if (refreshEnc.isBlank()) {
             return false to "${provider.displayName} 未保存 Refresh Token，请重新授权"
@@ -787,6 +793,10 @@ object MailConnectorFacade {
                             .ifBlank { json.optString("error") }
                             .ifBlank { "HTTP ${resp.code}" }
                         record.put("lastError", "刷新失败：${msg.take(120)}")
+                            .put("refreshRetryAfterMs", System.currentTimeMillis() + 120_000L)
+                        if (json.optString("error") in setOf("invalid_grant", "invalid_token")) {
+                            record.remove("refreshTokenEnc")
+                        }
                         saveRecord(ctx, provider, record)
                         return false to "${provider.displayName} 令牌刷新失败：${msg.take(180)}"
                     }
@@ -800,6 +810,9 @@ object MailConnectorFacade {
                 }
         } catch (e: Exception) {
             AppLog.swallowed("MailConnectorTokenRefresh", e)
+            record.put("lastError", "刷新异常：${ErrorText.of(e, "网络异常").take(100)}")
+                .put("refreshRetryAfterMs", System.currentTimeMillis() + 60_000L)
+            saveRecord(ctx, provider, record)
             false to "${provider.displayName} 令牌刷新异常：${ErrorText.of(e, "网络异常")}"
         }
     }
