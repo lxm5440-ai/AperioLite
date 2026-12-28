@@ -131,6 +131,16 @@ def _win_type_text(text):
     codes = [int.from_bytes(units[i:i + 2], "little")
              for i in range(0, len(units), 2)]
     user32 = ctypes.windll.user32
+    # 记录真实前台窗口，避免只回「已打字」却不知道文字发给了哪里。
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        raise OSError("电脑当前没有可接收输入的前台窗口，请先点开并选中目标窗口")
+    title_len = user32.GetWindowTextLengthW(hwnd)
+    title_buf = ctypes.create_unicode_buffer(max(1, title_len + 1))
+    user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
+    title = title_buf.value.strip()
+    if user32.IsIconic(hwnd):
+        raise OSError("目标窗口处于最小化状态，请先恢复并选中目标窗口")
     for code in codes:
         for flags in (0x0004, 0x0006):  # UNICODE 按下 / 抬起
             inp = INPUT(type=1)  # INPUT_KEYBOARD
@@ -140,6 +150,7 @@ def _win_type_text(text):
                               "管理员权限程序，普通权限打不进去）")
         if code == 0x0A:
             time.sleep(0.05)
+    return title or "标题为空的前台窗口"
 
 
 _VK = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
@@ -348,8 +359,13 @@ def _do_type_text(text):
     if len(text) > core.TYPE_TEXT_MAX:
         return False, "一次最多打 %d 字" % core.TYPE_TEXT_MAX
     if core.IS_WIN:
-        _win_type_text(text)
-        return True, "已向电脑当前窗口打入 %d 字" % len(text)
+        try:
+            target = _win_type_text(text)
+        except Exception as e:
+            return False, "电脑打字未完成：" + str(e)[:240]
+        return True, ("已向前台窗口「%s」发送 %d 字输入事件；"
+                      "这表示系统已接收输入，不代表目标程序已保存内容"
+                      % (target[:100], len(text)))
     if core.IS_MAC:
         rc, out = core.run_cmd(["osascript", "-e",
                            "tell application \"System Events\" to keystroke %s"
