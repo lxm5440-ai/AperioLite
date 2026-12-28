@@ -9908,6 +9908,26 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(false)
             }
             var screenKeyboardText by remember(kind) { mutableStateOf("") }
+            var screenKeyCombo by remember(kind) { mutableStateOf("") }
+            var screenClickButton by remember(kind) { mutableStateOf("left") }
+            var screenGestureMode by remember(kind) { mutableStateOf("scroll") }
+            // 全屏远控自动切到横屏，退出时恢复用户原来的屏幕方向设置。
+            val screenActivity = androidx.compose.ui.platform.LocalContext.current
+                as? android.app.Activity
+            DisposableEffect(showScreenFullscreen) {
+                val activity = screenActivity
+                val previousOrientation = activity?.requestedOrientation
+                    ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (showScreenFullscreen) {
+                    activity?.requestedOrientation =
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+                onDispose {
+                    if (showScreenFullscreen && activity != null) {
+                        activity.requestedOrientation = previousOrientation
+                    }
+                }
+            }
             // 桌面预览与队列回执共用一个后台轮询者，避免两个
             // 常驻线程同时打 GitHub/电脑；只对聊天可见的最近 200 条
             // 计算增量指纹，状态未变不触发 Compose 重建。
@@ -10186,7 +10206,7 @@ class MainActivity : ComponentActivity() {
                         Image(bitmap = desktopBitmap.asImageBitmap(),
                             contentDescription = "电脑桌面，可点按控制鼠标，长按右键，上下滑动滚动",
                             modifier = Modifier.fillMaxSize()
-                                .pointerInput(desktopBitmap) {
+                                .pointerInput(desktopBitmap, screenClickButton) {
                                     detectTapGestures(
                                         onTap = { point ->
                                             val scale = minOf(
@@ -10202,7 +10222,7 @@ class MainActivity : ComponentActivity() {
                                                     .roundToInt().coerceIn(0, 10000)
                                                 val ny = (((point.y - top) / drawH) * 10000)
                                                     .roundToInt().coerceIn(0, 10000)
-                                                sendPcCommand("mouse", "tap-rel $nx $ny left", true)
+                                                sendPcCommand("mouse", "tap-rel $nx $ny $screenClickButton", true)
                                             }
                                         },
                                         onLongPress = { point ->
@@ -10223,7 +10243,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         })
                                 }
-                                .pointerInput(desktopBitmap) {
+                                .pointerInput(desktopBitmap, screenGestureMode) {
                                     var startX = 0f
                                     var startY = 0f
                                     var endX = 0f
@@ -10262,18 +10282,24 @@ class MainActivity : ComponentActivity() {
                                             if (validStart) {
                                                 val dx = endX - startX
                                                 val dy = endY - startY
-                                                if (kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.35f &&
-                                                    kotlin.math.abs(dy) >= 36f) {
-                                                    val steps = (dy / 80f).roundToInt().coerceIn(-50, 50)
+                                                if (screenGestureMode == "scroll" &&
+                                                    kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.15f &&
+                                                    kotlin.math.abs(dy) >= 24f) {
+                                                    val steps = (dy / 64f).roundToInt().coerceIn(-50, 50)
                                                     if (steps != 0)
                                                         sendPcCommand("mouse", "scroll $steps", true)
-                                                } else if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= 24.0) {
-                                                    val start = normalizedPoint(startX, startY)
+                                                } else if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= 18.0) {
                                                     val end = normalizedPoint(endX, endY)
-                                                    if (start != null && end != null) {
+                                                    if (screenGestureMode == "move" && end != null) {
                                                         sendPcCommand("mouse",
-                                                            "drag-rel ${start.first} ${start.second} ${end.first} ${end.second}",
-                                                            true)
+                                                            "move-rel \${end.first} \${end.second}", true)
+                                                    } else {
+                                                        val start = normalizedPoint(startX, startY)
+                                                        if (start != null && end != null) {
+                                                            sendPcCommand("mouse",
+                                                                "drag-rel \${start.first} \${start.second} \${end.first} \${end.second}",
+                                                                true)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -10291,17 +10317,78 @@ class MainActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()) {
+                                modifier = Modifier.fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())) {
                                 listOf("Enter" to "ENTER", "Tab" to "TAB",
                                     "Esc" to "ESC", "⌫" to "BACKSPACE",
-                                    "Ctrl+C" to "CTRL+C", "Alt+Tab" to "ALT+TAB")
+                                    "Ctrl+C" to "CTRL+C", "Ctrl+V" to "CTRL+V",
+                                    "Alt+Tab" to "ALT+TAB", "Alt+F4" to "ALT+F4",
+                                    "Win+D" to "WIN+D", "Win+E" to "WIN+E",
+                                    "Win+R" to "WIN+R", "Ctrl+L" to "CTRL+L",
+                                    "Ctrl+Shift+Esc" to "CTRL+SHIFT+ESC",
+                                    "Ctrl+T" to "CTRL+T", "Ctrl+W" to "CTRL+W",
+                                    "F5" to "F5", "PrtSc" to "PRINTSCREEN")
                                     .forEach { (label, key) ->
                                         Text(label, color = Color.White, fontSize = 11.sp,
+                                            maxLines = 1, softWrap = false,
                                             modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                                 .background(Color(0xFF383838))
                                                 .clickable { sendPcCommand("key", key, true) }
-                                                .padding(horizontal = 8.dp, vertical = 9.dp))
+                                                .padding(horizontal = 9.dp, vertical = 9.dp))
                                     }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (screenClickButton == "left") "左键模式" else "中键模式",
+                                    color = Color.White, fontSize = 11.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF383838))
+                                        .clickable {
+                                            screenClickButton =
+                                                if (screenClickButton == "left") "middle" else "left"
+                                        }.padding(horizontal = 10.dp, vertical = 8.dp))
+                                Text(when (screenGestureMode) {
+                                    "scroll" -> "手势：滚动"
+                                    "drag" -> "手势：拖拽"
+                                    else -> "手势：移动"
+                                }, color = Color.White, fontSize = 11.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF383838))
+                                        .clickable {
+                                            screenGestureMode = when (screenGestureMode) {
+                                                "scroll" -> "drag"
+                                                "drag" -> "move"
+                                                else -> "scroll"
+                                            }
+                                        }.padding(horizontal = 10.dp, vertical = 8.dp))
+                                Text("长按右键", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                                Spacer(Modifier.weight(1f))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = screenKeyCombo,
+                                    onValueChange = { if (it.length <= 80) screenKeyCombo = it },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text("自定义快捷键，如 ctrl+shift+esc") },
+                                    singleLine = true
+                                )
+                                Button(
+                                    enabled = screenKeyCombo.isNotBlank() && !pcRemoteBusy,
+                                    onClick = {
+                                        val combo = screenKeyCombo.trim()
+                                        sendPcCommand("key", combo, true) { ok ->
+                                            if (ok && screenKeyCombo.trim() == combo)
+                                                screenKeyCombo = ""
+                                        }
+                                    }
+                                ) { Text("按下") }
+                                Text("窗口", color = Color.White, fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF383838))
+                                        .clickable {
+                                            sendPcCommand("window-list", "", true)
+                                        }.padding(horizontal = 10.dp, vertical = 10.dp))
                             }
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
