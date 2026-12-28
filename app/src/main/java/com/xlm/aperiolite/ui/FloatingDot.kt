@@ -2787,6 +2787,10 @@ class FloatingDotService : Service() {
                 sendTypedFromWake()
                 if (draft.isNotBlank()) wakeInput?.setText(draft)
             }
+            button.maxLines = 3
+            button.ellipsize = null
+            button.gravity = Gravity.CENTER_VERTICAL
+            button.textSize = 13f
             row.addView(button, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2808,7 +2812,6 @@ class FloatingDotService : Service() {
             .parse(shownAnswer)
         val visibleAnswer = decision?.body ?: shownAnswer
         wakeAnswer?.text = visibleAnswer
-        renderWakeDecisionCard(decision)
         if (FloatingPanelStateLogic.shouldSyncReplyToPanel(mode.name, wakeKeepPanelGeometry)) {
             setStatus("在线 · 陪你一起 ☁")
             setBody(visibleAnswer)
@@ -2816,6 +2819,7 @@ class FloatingDotService : Service() {
         }
         wakeChipsRow?.visibility = View.VISIBLE
         if ((mode == Mode.WAKE || wakeKeepPanelGeometry) && !liveCallMode) showWakeSheet(expanded = true)
+        renderWakeDecisionCard(decision)
         val speech = if (decision != null) {
             "需要你选择：${decision.card.title}。" +
                 decision.card.options.joinToString("；") {
