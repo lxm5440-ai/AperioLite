@@ -589,12 +589,8 @@ object PcRelay {
                     val json = runCatching {
                         JSONObject(String(body, Charsets.UTF_8))
                     }.getOrNull() ?: return null
-                    val remoteProtocol = json.optInt("protocol", -1)
-                    if (remoteProtocol != PcProtocol.PROTOCOL_VERSION) {
-                        return "手机与电脑协议版本不一致（手机 " +
-                            PcProtocol.PROTOCOL_VERSION + "，电脑 " +
-                            remoteProtocol + "），请将电脑端更新到与手机配套的版本"
-                    }
+                    val remoteProtocol = if (json.has("protocol"))
+                        json.optInt("protocol", -1) else null
                     val caps = json.optJSONArray("capabilities")
                         ?: return null
                     val version = json.optString("version")
@@ -602,6 +598,13 @@ object PcRelay {
                     if (version.isBlank() || caps.length() == 0 ||
                         (headerVersion != null && headerVersion != version))
                         return null
+                    if (remoteProtocol != null &&
+                        remoteProtocol != PcProtocol.PROTOCOL_VERSION) {
+                        saveCapabilities(store, caps, version, remoteProtocol)
+                        return "手机与电脑协议版本不一致（手机 " +
+                            PcProtocol.PROTOCOL_VERSION + "，电脑 " +
+                            remoteProtocol + "），请将电脑端更新到与手机配套的版本"
+                    }
                     saveCapabilities(store, caps, version, remoteProtocol)
                 }
             } catch (e: Exception) {
