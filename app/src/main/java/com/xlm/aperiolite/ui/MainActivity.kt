@@ -161,6 +161,8 @@ class MainActivity : ComponentActivity() {
     private var externalBlockedTick by mutableStateOf(0)
     // 回到前台就让能力扫描失效重扫：用户刚在系统设置里开完悬浮窗/权限，状态要立刻对
     internal var resumeTick by mutableStateOf(0)
+    // 独立于权限扫描状态：仅 Activity 真正回到前台时触发输入键盘恢复。
+    private var imeResumeTick by mutableStateOf(0)
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -299,6 +301,7 @@ class MainActivity : ComponentActivity() {
         DisplayRefresh.applyTo(this) // 回前台重申高刷，防系统切回60
         CapabilityScanner.invalidateIfOlderThan(60_000L)
         resumeTick++
+        imeResumeTick++
         warmModel()
         // 权限守护：回前台真检测，root/悬浮窗/小窗掉了自动补，
         // 补完刷新界面状态，不再显示假的「待开启」
@@ -10996,7 +10999,7 @@ class MainActivity : ComponentActivity() {
             // 在窗口重新 resume 后补一次 IME show，避免焦点存在但键盘没弹。
             val chatKeyboard = LocalSoftwareKeyboardController.current
             var chatInputFocused by remember { mutableStateOf(false) }
-            LaunchedEffect(chatInputFocused, resumeTick) {
+            LaunchedEffect(chatInputFocused, imeResumeTick) {
                 if (chatInputFocused) {
                     kotlinx.coroutines.delay(120L)
                     chatKeyboard?.show()
