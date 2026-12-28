@@ -94,12 +94,44 @@ internal object McpDynamicTools {
                     }
                 }
                 val items = node.optJSONObject("items")
-                return items != null && exceedsSchemaDepth(items, depth + 1)
+                if (items != null && exceedsSchemaDepth(items, depth + 1)) return true
+                val alternatives = node.optJSONArray("oneOf")
+                if (alternatives != null) {
+                    if (alternatives.length() !in 1..4) return true
+                    for (i in 0 until alternatives.length()) {
+                        val alternative = alternatives.optJSONObject(i) ?: return true
+                        if (exceedsSchemaDepth(alternative, depth + 1)) return true
+                    }
+                }
+                return false
             }
             val source = JSONObject(raw)
             if (exceedsSchemaDepth(source, 0)) return null
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
                 if (depth > 8) return null
+                // Agent-VScreen uses oneOf<string, array<string>> for repeatable
+                // command flags. Normalize that safe, narrow union to array<string>:
+                // its argv adapter accepts JSON arrays and AP validates arrays natively.
+                val alternatives = node.optJSONArray("oneOf")
+                if (alternatives != null) {
+                    if (alternatives.length() != 2) return null
+                    val first = alternatives.optJSONObject(0) ?: return null
+                    val second = alternatives.optJSONObject(1) ?: return null
+                    val candidates = listOf(first, second)
+                    val scalar = candidates.singleOrNull { it.optString("type") == "string" }
+                    val array = candidates.singleOrNull {
+                        it.optString("type") == "array" &&
+                            it.optJSONObject("items")?.optString("type") == "string"
+                    }
+                    if (scalar == null || array == null) return null
+                    val out = JSONObject()
+                        .put("type", "array")
+                        .put("items", JSONObject().put("type", "string"))
+                    McpManager.sanitizeToolDescription(node.optString("description"))
+                        .take(240).takeIf { it.isNotBlank() }
+                        ?.let { out.put("description", it) }
+                    return out
+                }
                 val declaredType = node.optString("type")
                 val type = when {
                     declaredType in setOf("object", "string", "number", "integer", "boolean", "array") -> declaredType
