@@ -1076,6 +1076,10 @@ def gui_main():
              or "地址待取"))
         divider(c)
         row(c, "连接码", REMOTE_STATUS.get("pair_code", "") or "生成中")
+        if REMOTE_STATUS.get("cloud_url"):
+            divider(c)
+            row(c, "云电脑地址", REMOTE_STATUS["cloud_url"] +
+                "（手机连接电脑页填这个+上面连接码）")
         divider(c)
         row(c, "云端中转", REMOTE_STATUS.get("cloud", ""))
         divider(c)
@@ -1114,7 +1118,7 @@ def gui_main():
                 bg=P[0]["soft"], fg=P[0]["primary"], width=96, height=38).pack(side="left")
         tk.Label(btn_row, text="  5 分钟内有效", font=F(10), fg=P[0]["sub"],
                  bg=P[0]["card"]).pack(side="left")
-        tk.Label(pad, text="同 WiFi 用上面连接码+局域网地址；扫码/输码是同步配对", font=F(9),
+        tk.Label(pad, text="同 WiFi 用连接码+局域网地址；云电脑用连接码+云电脑地址；扫码/输码是同步配对", font=F(9),
                  fg=P[0]["sub"], bg=P[0]["bg"], anchor="w").pack(fill="x", padx=4)
         heading("同步", "关掉就不传")
         c = card(pad)

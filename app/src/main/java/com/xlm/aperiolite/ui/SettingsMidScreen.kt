@@ -1205,7 +1205,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                 , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("扫码连接电脑") }
                                 Text("或手填（兜底）", color = SubInk, fontSize = 13.sp)
                                 OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
-                                    label = { Text("电脑端地址，如 192.168.1.10:8765") },
+                                    label = { Text("电脑地址：局域网 192.168.1.10:8765 / 云电脑 https 域名") },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(999.dp))
                                 SecretOutlinedTextField(pcPairCode,

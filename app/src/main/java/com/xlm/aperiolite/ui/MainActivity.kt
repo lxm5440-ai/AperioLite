@@ -782,9 +782,11 @@ class MainActivity : ComponentActivity() {
         // 电脑连接测试：扫码和手填共用；只动电脑连接，不影响 远程中转
         fun testPcConnection(addrRaw: String, codeRaw: String) {
             val addr = addrRaw.trim()
-            // 地址只认 主机:端口：塞 @/路径会把请求发到别的地址
-            if (!DeviceLink.isValidPeerAddress(addr)) {
-                pcStatus = "地址不对：填 地址:端口，如 192.168.1.10:8765"
+            // 局域网 地址:端口 / 云电脑 https 转发域名都认
+            val base = PcRelay.normalizePcBase(addr)
+            if (base == null) {
+                pcStatus = "地址不对：局域网填 192.168.1.10:8765，" +
+                    "云电脑填 https://xxx-8765.app.github.dev"
                 return
             }
             pcAddress = addr
@@ -812,7 +814,7 @@ class MainActivity : ComponentActivity() {
                 // 返回 请求 to nonce（验响应签名用）；GET 正文为空
                 fun pcReq(path: String): Pair<Request, String> {
                     val nonce = LanAuth.newNonce()
-                    val rb = Request.Builder().url("http://" + addr + path)
+                    val rb = Request.Builder().url(base + path)
                     LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
                         LanAuth.bodySha256Hex(ByteArray(0)),
                         nonce = nonce)
@@ -7285,8 +7287,10 @@ class MainActivity : ComponentActivity() {
                 if (uri == null) return@rememberLauncherForActivityResult
                 val addr = pcAddress.trim()
                 if (addr.isEmpty()) { pcStatus = "先填电脑端地址，再传文件"; return@rememberLauncherForActivityResult }
-                if (!DeviceLink.isValidPeerAddress(addr)) {
-                    pcStatus = "电脑端地址不对：填 地址:端口，如 192.168.1.10:8765，未传"
+                val base = PcRelay.normalizePcBase(addr)
+                if (base == null) {
+                    pcStatus = "电脑端地址不对：局域网填 地址:8765，" +
+                        "云电脑填 https 转发域名，未传"
                     return@rememberLauncherForActivityResult
                 }
                 pcBusy = true; pcStatus = "正在传文件到 " + addr + "…"
@@ -7325,7 +7329,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             val body = bytes.toRequestBody(
                                 "application/octet-stream".toMediaType())
-                            val url = "http://" + addr +
+                            val url = base +
                                 "/upload?filename=" +
                                 java.net.URLEncoder.encode(name, "UTF-8")
                             val httpUrl = Request.Builder().url(url)

@@ -80,6 +80,42 @@ object PcRelay {
         }
     }
 
+    /**
+     * 电脑端地址归一化：局域网填 192.168.1.10:8765（http）；
+     * 云电脑填转发域名 https://xxx-8765.app.github.dev 或裸域名
+     * xxx-8765.app.github.dev（自动 https）。只认主机[:端口]，
+     * 带 @/路径/查询一律拒绝，防连接码发到别的地址。
+     */
+    fun normalizePcBase(raw: String): String? {
+        var s = raw.trim().trimEnd('/')
+        if (s.isEmpty()) return null
+        var scheme = ""
+        when {
+            s.startsWith("https://", true) -> { scheme = "https"; s = s.substring(8) }
+            s.startsWith("http://", true) -> { scheme = "http"; s = s.substring(7) }
+        }
+        if (s.contains('@') || s.contains('/') || s.contains('?') ||
+            s.contains('#') || s.contains(' ')) return null
+        val host = s.substringBefore(':')
+        val port = s.substringAfter(':', "")
+        if (!host.matches(Regex("[A-Za-z0-9.\\-]+")) ||
+            host.startsWith('.') || host.endsWith('.') ||
+            host.contains("..")) return null
+        if (port.isNotEmpty() &&
+            (port.toIntOrNull() !in 1..65535)) return null
+        if (scheme.isEmpty()) {
+            scheme = if (host.endsWith(".app.github.dev")) "https"
+                else "http"
+        }
+        // https 云端域名不带端口（转发层 443）；http 没端口补 8765
+        val suffix = when {
+            port.isNotEmpty() -> ":$port"
+            scheme == "https" -> ""
+            else -> ":8765"
+        }
+        return "$scheme://$host$suffix"
+    }
+
     fun ensureSecret(store: Store): String {
         if (store.pcRelaySecret.isNotEmpty()) return store.pcRelaySecret
         val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
@@ -366,9 +402,8 @@ object PcRelay {
 
     private fun lanCommand(store: Store, kind: String, text: String,
                            confirmed: Boolean): Pair<Boolean, String>? {
-        val addr = store.pcAddress.trim()
-        // 地址只认 主机:端口：塞 @/路径会把连接码发到别的地址
-        if (!DeviceLink.isValidPeerAddress(addr)) return null
+        // 局域网 http 主机:端口 / 云电脑 https 转发域名都认
+        val base = normalizePcBase(store.pcAddress) ?: return null
         // 没设连接码不走局域网：否则同网任何设备冒充电脑都能
         // 收到命令并回假成功。没码就落到云端中转（有密钥校验）
         if (store.pcPairCode.isEmpty()) return null
@@ -377,7 +412,7 @@ object PcRelay {
         fun signedReq(path: String, method: String,
                       bodyBytes: ByteArray): Pair<Request.Builder, String> {
             val nonce = LanAuth.newNonce()
-            val builder = Request.Builder().url("http://$addr$path")
+            val builder = Request.Builder().url(base + path)
             LanAuth.headers(store.pcPairCode, LanAuth.MODE_PAIR,
                 method, path, LanAuth.bodySha256Hex(bodyBytes),
                 nonce = nonce).forEach { (k, v) -> builder.header(k, v) }

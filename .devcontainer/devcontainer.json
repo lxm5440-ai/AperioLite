@@ -1,1 +1,42 @@
-{"build":{"context":".","dockerfile":"Dockerfile"},"containerEnv":{"DISPLAY":":1"},"customizations":{"vscode":{"extensions":[]}},"forwardPorts":[6080],"init":true,"name":"AP电脑端云桌面","overrideCommand":false,"portsAttributes":{"6080":{"label":"云桌面","onAutoForward":"openBrowser","protocol":"http"}},"postCreateCommand":"bash .devcontainer/setup.sh || true","postStartCommand":"bash .devcontainer/check-desktop.sh || true","remoteUser":"vscode","runArgs":["--shm-size=1g","--security-opt","seccomp=unconfined"]}
+{
+  "build": {
+    "context": ".",
+    "dockerfile": "Dockerfile"
+  },
+  "containerEnv": {
+    "DISPLAY": ":1"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": []
+    }
+  },
+  "forwardPorts": [
+    6080,
+    8765
+  ],
+  "init": true,
+  "name": "AP电脑端云桌面",
+  "overrideCommand": false,
+  "portsAttributes": {
+    "6080": {
+      "label": "云桌面",
+      "onAutoForward": "openBrowser",
+      "protocol": "http"
+    },
+    "8765": {
+      "label": "AP手机配对遥控",
+      "onAutoForward": "silent",
+      "protocol": "http",
+      "visibility": "public"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh || true",
+  "postStartCommand": "bash .devcontainer/check-desktop.sh || true",
+  "remoteUser": "vscode",
+  "runArgs": [
+    "--shm-size=1g",
+    "--security-opt",
+    "seccomp=unconfined"
+  ]
+}

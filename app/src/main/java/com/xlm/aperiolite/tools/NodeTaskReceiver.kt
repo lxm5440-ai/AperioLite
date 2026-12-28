@@ -37,13 +37,13 @@ class NodeTaskReceiver : BroadcastReceiver() {
         AppExecutors.launch("node-task") {
             try {
                 val store = Store(ctx)
-                val addr = store.pcAddress.trim()
-                // 地址只认 主机:端口，防 @ 把连接码发到别的地址
+                // 局域网 http / 云电脑 https 转发域名都认
+                val base = com.xlm.aperiolite.core.PcRelay
+                    .normalizePcBase(store.pcAddress)
                 if (store.pcPairCode.length < 6) {
                     AppLog.log("节点任务",
                         "连接码至少 6 位才能签名发送，命令未发送")
-                } else if (com.xlm.aperiolite.core.DeviceLink
-                        .isValidPeerAddress(addr)) {
+                } else if (base != null) {
                     val client = SharedHttp.base.newBuilder()
                         .connectTimeout(10, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS).build()
@@ -51,7 +51,7 @@ class NodeTaskReceiver : BroadcastReceiver() {
                         .toString().toByteArray(Charsets.UTF_8)
                     val nonce = LanAuth.newNonce()
                     val rb = Request.Builder()
-                        .url("http://$addr/task")
+                        .url(base + "/task")
                         .post(bodyBytes.toRequestBody(
                             "application/json".toMediaType()))
                     LanAuth.headers(store.pcPairCode,

@@ -26,3 +26,15 @@ finally:
     if link.server:
         link.server.shutdown()
 print("test_lan_auth ok")
+
+# 云电脑转发地址：有 CODESPACE_NAME 才拼，没有返回空
+import os
+os.environ["CODESPACE_NAME"] = "automatic-adventure-abc"
+os.environ.pop("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN", None)
+assert pc.codespace_public_url() == \
+    "https://automatic-adventure-abc-8765.app.github.dev"
+del os.environ["CODESPACE_NAME"]
+assert pc.codespace_public_url() == ""
+assert pc.is_weak_pair_code("123456")
+assert not pc.is_weak_pair_code(pc.new_pair_code())
+print("test_codespace_url ok")

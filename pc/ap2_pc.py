@@ -1157,7 +1157,20 @@ def _execute_inner(kind, text, confirmed):
 
 
 # ---------- 遥控后台：局域网/打洞/云端队列（界面模式自动起） ----------
-REMOTE_STATUS = {"lan": "未启动", "cloud": "未启动", "pair_code": "", "ips": []}
+REMOTE_STATUS = {"lan": "未启动", "cloud": "未启动", "pair_code": "",
+                 "ips": [], "cloud_url": ""}
+
+def codespace_public_url(port=None):
+    """Codespaces 里拼手机可达的转发地址；不在云电脑返回空。
+    转发域名 https://<codespace>-<port>.app.github.dev，
+    端口须在 .devcontainer 里设 public，手机靠签名+加密鉴权。"""
+    name = os.environ.get("CODESPACE_NAME", "").strip()
+    if not name:
+        return ""
+    domain = os.environ.get(
+        "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN",
+        "app.github.dev").strip() or "app.github.dev"
+    return "https://%s-%d.%s" % (name, port or LAN_PORT, domain)
 _remote_started = False
 
 def load_remote_config_gui():
@@ -1179,7 +1192,8 @@ def load_remote_config_gui():
         cfg["secret"] = base64.urlsafe_b64encode(
             secrets.token_bytes(24)).decode().rstrip("=")
         changed = True
-    if len(str(cfg.get("pair_code") or "")) < PAIR_CODE_MIN:
+    # 没码或旧短码偏弱：自动升级 16 位强码，手机端同步改
+    if is_weak_pair_code(cfg.get("pair_code")):
         cfg["pair_code"] = new_pair_code()
         cfg["pair_code_rotated_at"] = int(time.time())
         changed = True
@@ -1196,6 +1210,7 @@ def load_remote_config_gui():
     CFG = cfg
     SECRET = cfg.get("secret", "")
     REMOTE_STATUS["pair_code"] = cfg.get("pair_code", "")
+    REMOTE_STATUS["cloud_url"] = codespace_public_url()
     return cfg
 
 def _cloud_loop():
