@@ -539,6 +539,14 @@ object ToolOrchestrator {
         if (ids.toSet().size != ids.size) return "任务计划包含重复步骤 ID，已整体拒绝执行。"
         val indexById = ids.withIndex().associate { it.value to it.index }
         plan.steps.forEachIndexed { index, step ->
+            if (step.toolName.isBlank())
+                return "步骤 ${step.id} 未指定执行工具，已整体拒绝执行。"
+            if (step.fallbackTools.any { it.isBlank() })
+                return "步骤 ${step.id} 包含空回退工具名称，已整体拒绝执行。"
+            if (step.fallbackRiskByTool.keys.any { it !in step.fallbackTools })
+                return "步骤 ${step.id} 的回退风险配置引用了未声明的回退工具，已整体拒绝执行。"
+            if (step.timeoutMs <= 0L)
+                return "步骤 ${step.id} 的超时时间必须大于 0，已整体拒绝执行。"
             val dependencies = step.dependsOn.map { it.trim() }
             if (dependencies.any { it.isEmpty() })
                 return "步骤 ${step.id} 包含空依赖 ID，已整体拒绝执行。"
