@@ -86,12 +86,12 @@ internal fun AgentVScreenCard() {
                         Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                 ))
                 status = "已请求打开副屏，正在等待本机服务启动…"
-                repeat(6) {
+                for (attempt in 0 until 6) {
                     delay(700)
                     refresh()
                     if (running) {
                         status = "副屏已启动，MCP 接口在线"
-                        return@repeat
+                        break
                     }
                 }
                 if (!running) status =
