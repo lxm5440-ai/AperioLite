@@ -7,6 +7,8 @@ on:
       - '.github/workflows/pc-build.yml'
       - 'tools/check_pc_protocol.py'
       - 'tools/gen_pc_protocol.py'
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -48,8 +50,23 @@ jobs:
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
         # 缺任意一项都会导致 exe 离线运行时无法加载协议或对应能力。
         run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
+      - name: Publish permanent PC release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "pc-build-${{ github.run_number }}"
+          $notes = @"
+          AP2 Windows x64 portable build
+
+          Commit: ${{ github.sha }}
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          This release contains the tested standalone AP2-PC.exe.
+          "@
+          gh release create $tag pc/dist/AP2-PC.exe --repo ${{ github.repository }} --title "AP2 PC build ${{ github.run_number }}" --notes $notes --prerelease
       - uses: actions/upload-artifact@v4
         with:
           name: ap2-pc-exe
           path: pc/dist/AP2-PC.exe
-          retention-days: 3
+          retention-days: 90
