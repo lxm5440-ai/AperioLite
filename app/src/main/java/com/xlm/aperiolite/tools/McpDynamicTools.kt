@@ -77,17 +77,20 @@ internal object McpDynamicTools {
         safeInputSchemaOrNull(raw) ?: EMPTY_SCHEMA
 
     /**
-     * 严格转换远端 Schema：预算/深度/字段超限时拒绝整份定义，
-     * 不静默删字段后再把错误结构交给模型。
+     * 远端 Schema 白名单化。跳过单个不支持字段、危险默认值和非数值边界，
+     * 但遇到整体预算/深度超限时拒绝整份定义，绝不静默截断 JSON。
      */
     internal fun safeInputSchemaOrNull(raw: String): String? {
         if (raw.length > McpManager.MAX_INPUT_SCHEMA_CHARS) return null
         return runCatching {
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
                 if (depth > 8) return null
-                val type = node.optString("type")
-                if (type !in setOf("object", "string", "number", "integer", "boolean", "array"))
-                    return null
+                val declaredType = node.optString("type")
+                val type = when {
+                    declaredType in setOf("object", "string", "number", "integer", "boolean", "array") -> declaredType
+                    declaredType.isBlank() && (node.has("properties") || node.has("required")) -> "object"
+                    else -> return null
+                }
                 val out = JSONObject().put("type", type)
                 McpManager.sanitizeToolDescription(node.optString("description"))
                     .take(240).takeIf { it.isNotBlank() }
@@ -101,12 +104,10 @@ internal object McpDynamicTools {
                         out.put(bound, value)
                 }
                 if (node.has("default") && !node.isNull("default")) {
-                    val value = node.opt("default")
-                    when (value) {
-                        is String -> if (value.length <= 1024) out.put("default", value) else return null
+                    when (val value = node.opt("default")) {
+                        is String -> if (value.length <= 240) out.put("default", value)
                         is Boolean -> out.put("default", value)
-                        is Number -> if (value.toDouble().isFinite()) out.put("default", value) else return null
-                        else -> return null
+                        is Number -> if (value.toDouble().isFinite()) out.put("default", value)
                     }
                 }
                 val enum = node.optJSONArray("enum")
@@ -131,9 +132,10 @@ internal object McpDynamicTools {
                         val keys = props.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            if (key.isBlank() || key.length > 128 || key.any { it.isISOControl() }) return null
-                            val child = props.optJSONObject(key) ?: return null
-                            val safeChild = sanitizeNode(child, depth + 1) ?: return null
+                            if (key.isBlank() || key.length > 128 || key.any { it.isISOControl() })
+                                return null
+                            val child = props.optJSONObject(key) ?: continue
+                            val safeChild = sanitizeNode(child, depth + 1) ?: continue
                             safeProps.put(key, safeChild)
                         }
                     }
@@ -143,11 +145,11 @@ internal object McpDynamicTools {
                         if (arr.length() > 128) return null
                         for (i in 0 until arr.length()) {
                             val key = arr.optString(i)
-                            if (key.isBlank() || key.length > 128 || key.any { it.isISOControl() }) return null
-                            required.put(key)
+                            if (key.isNotBlank() && safeProps.has(key)) required.put(key)
                         }
                     }
-                    if (required.length() > 0) out.put("required", required)
+                    if (required.length() > 0 || node.has("required"))
+                        out.put("required", required)
                     out.put("additionalProperties", false)
                 } else if (type == "array") {
                     val items = node.optJSONObject("items")
