@@ -200,7 +200,7 @@ object McpManager {
             val result = runCatching {
                 McpClient.call(server, "tools/list", JSONObject())
             }.getOrElse { e ->
-                val msg = ErrorText.of(e, "握手失败")
+                val msg = mcpFailureDetail(e)
                 return McpOpResult(false, "连接验证失败，未添加：$msg")
             }
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
