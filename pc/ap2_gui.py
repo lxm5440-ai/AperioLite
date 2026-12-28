@@ -243,11 +243,29 @@ TOOLS = [
     {"type": "function", "function": {"name": "file_read", "description": "读文本文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {"name": "file_write", "description": "写文本文件", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
     {"type": "function", "function": {"name": "system_info", "description": "电脑状态和时间", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "process_list", "description": "查看电脑正在运行的进程，可按关键词筛选", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "process_info", "description": "查看指定进程或 PID 的详细信息", "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}}},
+    {"type": "function", "function": {"name": "window_list", "description": "列出当前桌面窗口及标题", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "browser_open", "description": "在电脑默认浏览器打开用户指定的网址", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {"name": "clipboard_get", "description": "读取电脑当前剪贴板文本，仅在用户明确要求时使用", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "screenshot", "description": "截取电脑当前桌面并保存到 AP 接收目录，返回文件位置", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "file_search", "description": "在电脑指定目录按文件名搜索", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}}},
     {"type": "function", "function": {"name": "memory_put", "description": "记住一条长期记忆", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
 ]
 TOOL_GROUP = {"web_search": "web", "web_fetch": "web", "github_trending": "web",
               "file_list": "file", "file_read": "file", "file_write": "file",
-              "system_info": "system", "memory_put": None}
+              "file_search": "file",
+              "system_info": "system", "process_list": "system",
+              "process_info": "system", "window_list": "system",
+              "browser_open": "system", "clipboard_get": "system",
+              "screenshot": "system", "memory_put": None}
+
+def _pc_tool(kind, text=""):
+    """把已存在且经过手机遥控协议测试的 Windows/桌面能力接入 PC Agent；
+    统一保留执行成功标志，避免把失败的命令描述成已完成。"""
+    ok, result = pc_core.execute(kind, text, False)
+    return ("已完成：" if ok else "未完成：") + str(result)
+
 DISPATCH = {
     "web_search": lambda a: tool_web_search(a.get("q", "")),
     "web_fetch": lambda a: tool_web_fetch(a.get("url", "")),
@@ -256,6 +274,13 @@ DISPATCH = {
     "file_read": lambda a: tool_file_read(a.get("path", "")),
     "file_write": lambda a: tool_file_write(a.get("path", ""), a.get("content", "")),
     "system_info": lambda a: tool_system_info(),
+    "process_list": lambda a: _pc_tool("processes", a.get("q", "")),
+    "process_info": lambda a: _pc_tool("process-info", a.get("target", "")),
+    "window_list": lambda a: _pc_tool("window-list"),
+    "browser_open": lambda a: _pc_tool("browser-open", a.get("url", "")),
+    "clipboard_get": lambda a: _pc_tool("clipboard-get"),
+    "screenshot": lambda a: _pc_tool("screenshot"),
+    "file_search": lambda a: _pc_tool("file-search", a.get("q", "")),
     "memory_put": lambda a: MEMORY.put(a.get("text", "")),
 }
 PAY_WORDS = ("付款", "支付", "下单", "转账", "checkout", "pay_now")
