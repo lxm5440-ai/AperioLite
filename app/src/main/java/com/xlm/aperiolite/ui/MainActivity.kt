@@ -10067,18 +10067,79 @@ class MainActivity : ComponentActivity() {
                     properties = DialogProperties(usePlatformDefaultWidth = false)
                 ) {
                     Box(Modifier.fillMaxSize().background(Color.Black)) {
-                        Image(bitmap = screenFrame!!.asImageBitmap(),
-                            contentDescription = "全屏电脑桌面",
-                            modifier = Modifier.fillMaxSize(),
+                        val desktopBitmap = screenFrame!!
+                        Image(bitmap = desktopBitmap.asImageBitmap(),
+                            contentDescription = "电脑桌面，可点按控制鼠标，长按右键，上下滑动滚动",
+                            modifier = Modifier.fillMaxSize()
+                                .pointerInput(desktopBitmap) {
+                                    detectTapGestures(
+                                        onTap = { point ->
+                                            val scale = minOf(
+                                                size.width.toFloat() / desktopBitmap.width,
+                                                size.height.toFloat() / desktopBitmap.height)
+                                            val drawW = desktopBitmap.width * scale
+                                            val drawH = desktopBitmap.height * scale
+                                            val left = (size.width - drawW) / 2f
+                                            val top = (size.height - drawH) / 2f
+                                            if (point.x in left..(left + drawW) &&
+                                                point.y in top..(top + drawH)) {
+                                                val nx = (((point.x - left) / drawW) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                val ny = (((point.y - top) / drawH) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                sendPcCommand("mouse", "tap-rel $nx $ny left", false)
+                                            }
+                                        },
+                                        onLongPress = { point ->
+                                            val scale = minOf(
+                                                size.width.toFloat() / desktopBitmap.width,
+                                                size.height.toFloat() / desktopBitmap.height)
+                                            val drawW = desktopBitmap.width * scale
+                                            val drawH = desktopBitmap.height * scale
+                                            val left = (size.width - drawW) / 2f
+                                            val top = (size.height - drawH) / 2f
+                                            if (point.x in left..(left + drawW) &&
+                                                point.y in top..(top + drawH)) {
+                                                val nx = (((point.x - left) / drawW) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                val ny = (((point.y - top) / drawH) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                sendPcCommand("mouse", "tap-rel $nx $ny right", false)
+                                            }
+                                        })
+                                }
+                                .pointerInput(desktopBitmap) {
+                                    var scrollDistance = 0f
+                                    androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                                        onVerticalDrag = { change, amount ->
+                                            scrollDistance += amount
+                                            change.consume()
+                                        },
+                                        onDragEnd = {
+                                            val steps = (scrollDistance / 80f).roundToInt()
+                                                .coerceIn(-50, 50)
+                                            if (steps != 0)
+                                                sendPcCommand("mouse", "scroll $steps", false)
+                                            scrollDistance = 0f
+                                        },
+                                        onDragCancel = { scrollDistance = 0f })
+                                },
                             contentScale = ContentScale.Fit)
-                        Text("关闭", color = Color.White, fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.align(Alignment.TopEnd)
-                                .padding(18.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0x99000000))
-                                .clickable { showScreenFullscreen = false }
-                                .padding(horizontal = 18.dp, vertical = 10.dp))
+                        Column(Modifier.align(Alignment.TopEnd).padding(14.dp),
+                            horizontalAlignment = Alignment.End) {
+                            Text("关闭", color = Color.White, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0x99000000))
+                                    .clickable { showScreenFullscreen = false }
+                                    .padding(horizontal = 18.dp, vertical = 10.dp))
+                            Text("点按左键 · 长按右键 · 上下滑动滚动",
+                                color = Color.White, fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 8.dp)
+                                    .background(Color(0x88000000),
+                                        RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
                     }
                 }
             }
