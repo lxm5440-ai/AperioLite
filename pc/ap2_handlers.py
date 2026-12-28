@@ -2055,26 +2055,59 @@ def _do_ui_read(text):
     return True, out.strip()[:8000] or "（空）"
 
 # ---------- 浏览器通道（学 Browser Use：打开/搜索/抓正文） ----------
+def _launch_browser_url(url):
+    """非阻塞请求系统浏览器打开；不等待网页加载，避免命令线程卡死。"""
+    if core.IS_WIN:
+        command = ["cmd", "/c", "start", "", url]
+    elif core.IS_MAC:
+        command = ["open", url]
+    else:
+        launcher = shutil.which("xdg-open")
+        if not launcher:
+            return False, "这台 Linux 没找到 xdg-open，无法启动浏览器"
+        command = [launcher, url]
+    try:
+        proc = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=core.home_dir(),
+            **({"creationflags": subprocess.CREATE_NO_WINDOW}
+               if core.IS_WIN else {"start_new_session": True}))
+        # 只等待启动器短暂返回，不等待浏览器页面加载。
+        try:
+            code = proc.wait(timeout=1.5)
+            if code != 0:
+                return False, "系统浏览器启动器返回错误（" + str(code) + "）"
+        except subprocess.TimeoutExpired:
+            pass
+        return True, "系统已接收浏览器打开请求"
+    except Exception as e:
+        return False, "启动电脑浏览器失败：" + str(e)[:180]
+
+
 def _do_browser_open(text):
     url = text.strip()
     if not url:
         return False, "说清打开哪个网址"
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    import webbrowser
-    if not webbrowser.open(url):
-        return False, "电脑浏览器没打开：" + url
-    return True, "已在电脑浏览器打开：" + url
+    ok, detail = _launch_browser_url(url)
+    if not ok:
+        return False, "电脑浏览器没打开：" + detail
+    return True, detail + "：" + url
+
 
 def _do_browser_search(text):
     q = text.strip()
     if not q:
         return False, "说清搜什么"
-    import urllib.parse, webbrowser
+    import urllib.parse
     url = "https://www.bing.com/search?q=" + urllib.parse.quote(q)
-    if not webbrowser.open(url):
-        return False, "电脑浏览器没打开搜索页"
-    return True, "已在电脑浏览器搜索：" + q
+    ok, detail = _launch_browser_url(url)
+    if not ok:
+        return False, "电脑浏览器没打开搜索页：" + detail
+    return True, detail + "，搜索词：" + q
+
 
 def _do_browser_fetch(text):
     url = text.strip()
