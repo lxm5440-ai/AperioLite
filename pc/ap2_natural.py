@@ -677,7 +677,7 @@ def _parse_natural_one(t):
         target = _clean_target(m.group(2))
         target = re.sub(r"(应用|软件|程序|app)$", "", target,
                         flags=re.I).strip()
-        if target in ("浏览器", ""):
+        if target in ("浏览器", "默认浏览器", "网页浏览器", "上网浏览器", ""):
             return "browser-open", "https://www.bing.com"
         if target.lower() in _APP_ALIASES:
             alias = _APP_ALIASES[target.lower()]
@@ -1061,9 +1061,15 @@ def _split_natural(t):
                 r"弹个通知|通知电脑|提醒我|记住|朗读|念|复制到剪贴板|"
                 r"批量执行|一起执行)", t, re.I) or "填" in t and "框" in t:
         return [t]
-    parts = [x.strip(" ，,。") for x in re.split(
-        r"[；;\n]|，?再|，?然后|，?并且|，?顺便|，?还有|，?接着|，?同时",
-        t) if x.strip(" ，,。")]
+    # 「截屏后把截屏发给我」这类结果承接句：只在明确的
+    # 电脑动作词后拆“后”，避免把“下班后/之后再说”误切。
+    staged = re.split(
+        r"(?<=(?:截屏|截图|抓屏|下载文件|下载|打开浏览器|列出文件|列一下文件))后(?=(?:把|将|发|传|打开|查看|继续|再|然后))", t)
+    parts = []
+    for stage in staged:
+        parts.extend(x.strip(" ，,。") for x in re.split(
+            r"[；;\n]|，?再|，?然后|，?并且|，?并|，?顺便|，?还有|，?接着|，?同时|，?之后",
+            stage) if x.strip(" ，,。"))
     return parts or [t]
 
 

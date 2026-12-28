@@ -218,6 +218,13 @@ CASES = [
     ("删除刚才那个文件", "delete-file", ""),
     ("定位刚才的", "reveal", ""), ("算刚才的哈希", "file-hash", ""),
     ("把剪贴板图片发给我", "file-get", ""),
+    # 追加口语同义词与复合句边界回归
+    ("抓一下电脑屏幕", "screenshot", ""),
+    ("给我看电脑画面", "screenshot", ""),
+    ("屏幕快照", "screenshot", ""),
+    ("打开默认浏览器", "browser-open", "https://www.bing.com"),
+    ("把文件传给手机", "file-get", ""),
+    ("把下载的文件发给我", "file-get", ""),
 ]
 
 fails = []
@@ -251,6 +258,10 @@ ok, r = pc.execute("shell", "电脑在吗，然后看电量")
 assert "电脑在线" in r and "电量" in r or "电池" in r, r
 parts = pc._split_natural("截屏；看进程；然后看磁盘")
 assert len(parts) == 3, parts
+assert pc._split_natural("截屏后把截屏发给我") == [
+    "截屏", "把截屏发给我"]
+assert pc._split_natural("打开浏览器并搜索天气") == [
+    "打开浏览器", "搜索天气"]
 # payload 带逗号不拆
 assert pc._split_natural("输入你好，世界") == ["输入你好，世界"]
 

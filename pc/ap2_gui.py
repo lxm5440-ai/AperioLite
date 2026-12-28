@@ -1166,3 +1166,8 @@ def gui_main():
     entry.focus()
     root.mainloop()
 
+# 兼容用户/桌面快捷方式误直接启动 ap2_gui.py：统一回到 ap2_pc.py
+# 正式入口，保证配置加载、单实例和 8765 遥控服务按同一顺序启动。
+if __name__ == "__main__":
+    raise SystemExit(pc_core.main())
+
