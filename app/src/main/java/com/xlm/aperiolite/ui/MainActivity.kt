@@ -858,7 +858,7 @@ class MainActivity : ComponentActivity() {
                     nodeInboxTick++
                     pcStatus = if (ok) "已连通电脑端 " + addr
                         else "连不上 " + addr + "：检查电脑端服务、地址端口、网络和 16 位配对码；确认电脑端已更新到支持 HMAC 签名鉴权的版本"
-                    if (ok) openPeerChat("pc")"
+                    if (ok) openPeerChat("pc")
                 }
             }
         }
