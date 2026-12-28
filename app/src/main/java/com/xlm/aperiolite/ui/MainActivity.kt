@@ -900,6 +900,8 @@ class MainActivity : ComponentActivity() {
                 }.onFailure { AppLog.swallowed("MainActivity", it) }
                 runOnUiThread {
                     pcBusy = false
+                    if (ok) store.pcRemoteOnlineAt =
+                        System.currentTimeMillis()
                     nodeInboxTick++
                     pcStatus = if (ok) "已连通电脑端 " + addr
                         else "连接失败 " + addr + "：" +
