@@ -2095,8 +2095,8 @@ private fun httpTool() = Ap1Tool(
                         val raw = SharedHttp.limitedTruncate(r,
                             512 * 1024)
                         ToolResult(r.isSuccessful,
-                            method + " " + url + " → HTTP " + r.code +
-                                "\n" + raw.take(6000)
+                            method + " " + LogRedact.redact(url) + " → HTTP " + r.code +
+                                "\n" + LogRedact.redact(raw).take(6000)
                                     .ifBlank { "（无正文）" })
                     }
                 } catch (e: Exception) {
