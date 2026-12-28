@@ -196,13 +196,26 @@ object McpManager {
         var discoveredTools: List<McpToolInfo> = emptyList()
         var latencyMs: Long? = null
         if (verifyConnection) {
+            validateRuntimeTarget(cleanUrl, cleanToken.isNotBlank())?.let {
+                return McpOpResult(false, it)
+            }
             val started = System.currentTimeMillis()
-            validateRuntimeTarget(cleanUrl, cleanToken.isNotBlank())?.let { return McpOpResult(false, it) }
             val result = runCatching {
                 McpClient.call(server, "tools/list", JSONObject())
             }.getOrElse { e ->
+                val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+                // 先安全保存服务器配置和加密令牌。握手失败也保留
+                // 可重试状态，用户说「重试MCP 名称」即可复用凭据，
+                // 不让模型重新索要或重建已提供的令牌。
+                if (!McpClient.save(ctx, existing + server))
+                    return McpOpResult(false, "连接验证失败且 MCP 配置保存失败：" + mcpFailureDetail(e))
                 val msg = mcpFailureDetail(e)
-                return McpOpResult(false, "连接验证失败，未添加：$msg")
+                saveMetaEntry(ctx, cleanName, 0, latency, msg)
+                syncDynamicCatalog(ctx)
+                val view = listServers(ctx).firstOrNull { it.name == cleanName }
+                return McpOpResult(false,
+                    "连接验证失败；「$cleanName」的地址和加密令牌已安全保存，可直接说「重试MCP $cleanName」，无需重新提供令牌。$msg",
+                    view)
             }
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             discoveredTools = parseTools(result)
@@ -345,7 +358,7 @@ object McpManager {
             McpTestResult(true, server.name, latency, tools.size, tools)
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
-            val err = ErrorText.of(e, "连接失败")
+            val err = mcpFailureDetail(e)
             saveMetaEntry(ctx, server.name, 0, latency, err)
             syncDynamicCatalog(ctx)
             McpTestResult(false, server.name, latency, 0, emptyList(), err)
