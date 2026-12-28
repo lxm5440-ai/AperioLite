@@ -180,6 +180,7 @@ object PcRelay {
                     return@use ScreenFetchResult(message = "电脑返回的画面格式无效")
                 }
                 store.pcRoute = "lan"
+                store.pcRemoteOnlineAt = System.currentTimeMillis()
                 ScreenFetchResult(bytes = bytes, message = "实时桌面 · 自动刷新")
             }
         }.onFailure { AppLog.swallowed("PcRelay.screen", it) }
@@ -498,6 +499,9 @@ object PcRelay {
                 }
         }.getOrDefault(false)
         if (!pingOk) return null
+        // 已收到带有效 HMAC 的在线探测回包：即时刷新在线时间，
+        // 不再让 UI 只看云端心跳而把实际可控的电脑显示成离线。
+        store.pcRemoteOnlineAt = System.currentTimeMillis()
         val latency = System.currentTimeMillis() - t0
         val bodyBytes = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed)
