@@ -1760,9 +1760,11 @@ internal object McpClient {
 
 private fun mcpTool() = Ap1Tool(
     "MCP客户端", "mcp_client",
-    "连接 MCP 服务器：添加/列出/看工具/调用工具/重试连接/删除。" +
-        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名；重试MCP 名字",
-    listOf("MCP", "mcp"), Risk.CONFIRM, contentBody = true
+    "管理 MCP 服务器并动态发现远程工具；也可专门接入同机 Agent-VScreen 副屏。" +
+        "副屏：检测副屏；连接副屏；连接副屏 令牌: <Agent-VScreen长期令牌>。" +
+        "连接后自动握手、发现副屏操作工具并加入 AP 工具目录；调用前仍遵循副屏自身权限和确认策略。" +
+        "通用 MCP：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名；重试MCP 名字",
+    listOf("MCP", "mcp", "副屏", "Agent-VScreen"), Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
     if (paymentConfirmNeeded("mcp_client", text))
         return@Ap1Tool ToolResult(false, "这一步碰到付款/下单，先确认付款再执行，未调用")
@@ -1770,6 +1772,36 @@ private fun mcpTool() = Ap1Tool(
     val servers = McpManager.listServers(ctx)
     try {
         when {
+            listOf("检测副屏", "副屏状态", "检测 Agent-VScreen").any { it in t } -> {
+                val state = AgentVScreenIntegration.probe()
+                if (state.ok) ToolResult(true,
+                    "Agent-VScreen 已在线，版本 " + state.version +
+                        "；本机 MCP 地址：" + AgentVScreenIntegration.DEFAULT_MCP_URL +
+                        "。如果尚未接入 AP，请从副屏 App 的「接入」创建长期 Agent 令牌，再说「连接副屏 令牌: <令牌>」。")
+                else ToolResult(false,
+                    state.detail + "。请打开 Agent-VScreen，并在「接入/本机 API」中启动本机服务后再检测。")
+            }
+            "连接副屏" in t || "接入副屏" in t -> {
+                val token = Regex("""(?i)(?:令牌|token)\\s*[:：=]\\s*([A-Za-z0-9._~-]{8,})""")
+                    .find(t)?.groupValues?.getOrNull(1).orEmpty()
+                val existing = servers.firstOrNull {
+                    it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
+                }
+                if (token.isNotBlank()) {
+                    val result = AgentVScreenIntegration.connect(ctx, token)
+                    ToolResult(result.ok, result.message)
+                } else if (existing != null) {
+                    val tested = McpManager.testConnection(ctx, existing.name)
+                    if (tested.ok) ToolResult(true,
+                        "Agent-VScreen 已接入并验证成功，发现 " + tested.toolCount +
+                            " 个副屏工具（" + tested.latencyMs + " ms）。AP 已可动态调用这些工具。")
+                    else ToolResult(false,
+                        "副屏已有配置，但验证失败：" + tested.error +
+                            "。如令牌已变更，请重新提供 Agent-VScreen 长期令牌。")
+                } else ToolResult(false,
+                    "先在 Agent-VScreen 打开「接入」→「接入新的 agent」，选择本机 MCP/HTTP，创建长期令牌并复制。然后把令牌交给 AP，使用「连接副屏 令牌: <令牌>」完成加密保存、MCP 握手和工具自动发现。默认本机地址为 " +
+                        AgentVScreenIntegration.DEFAULT_MCP_URL + "；如果副屏 App 显示了其他端口，以它显示的地址为准。")
+            }
             listOf("列出", "有哪些", "查看").any { it in t } && "添加" !in t && "工具" !in t ->
                 if (servers.isEmpty()) ToolResult(true, "还没有 MCP 服务器。说「添加MCP 名字 https://…/mcp」添加")
                 else ToolResult(true, "MCP 服务器共 " + servers.size + " 个：\n" + servers.joinToString("\n") {
