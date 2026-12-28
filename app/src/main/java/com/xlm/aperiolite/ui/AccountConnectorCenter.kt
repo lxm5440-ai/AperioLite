@@ -396,11 +396,12 @@ fun AccountConnectorCenter(
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
-                        gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
+                        gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isBlank() -> "在线正常"
+                        gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已授权"
                         gmailReady -> "一键授权"
                         else -> "去配置"
                     },
-                    connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED,
+                    connected = gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isBlank(),
                     ready = gmailReady,
                     accentColor = accentColor,
                     inkColor = inkColor,
@@ -812,10 +813,11 @@ fun AccountConnectorCenter(
             val st = remember(refreshTick, provider) { MailConnectorFacade.status(ctx, provider) }
             val isBusy = mailBusyId == provider.id
             val expanded = expandedMailProvider == provider
-            val statusColor = when (st.state) {
-                MailConnectorFacade.HealthState.CONNECTED -> Color(0xFF238653)
-                MailConnectorFacade.HealthState.TOKEN_UNREADABLE,
-                MailConnectorFacade.HealthState.ERROR -> dangerColor
+            val statusColor = when {
+                st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank() -> dangerColor
+                st.onlineCheckedAtMs > 0L -> Color(0xFF238653)
+                st.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
+                    st.state == MailConnectorFacade.HealthState.ERROR -> dangerColor
                 else -> subInkColor
             }
             Column(Modifier.fillMaxWidth()) {
