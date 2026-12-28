@@ -12,7 +12,7 @@ internal data class McpAddInput(
 
 internal fun parseMcpAddInput(raw: String): McpAddInput {
     val text = raw.trim()
-    val urlMatch = Regex("""https?://[^\s，。；;]+""", RegexOption.IGNORE_CASE)
+    val urlMatch = Regex("""https?://[^\s，。；;]+?(?=(?:令牌|密钥|token(?:[:：=\s]|$))|[\s，。；;]|$)""", RegexOption.IGNORE_CASE)
         .find(text) ?: return McpAddInput("", "", "", "缺少 MCP 地址")
     var urlPart = urlMatch.value.trimEnd('。', ',', '，', ';', '；', ')', '）', '】', '」')
     var token = ""
