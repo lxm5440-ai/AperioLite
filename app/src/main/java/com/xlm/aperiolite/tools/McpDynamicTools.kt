@@ -73,8 +73,15 @@ internal object McpDynamicTools {
         return (prefix + remote + suffix).take(64)
     }
 
-    internal fun safeInputSchema(raw: String): String {
-        if (raw.length > McpManager.MAX_INPUT_SCHEMA_CHARS) return EMPTY_SCHEMA
+    internal fun safeInputSchema(raw: String): String =
+        safeInputSchemaOrNull(raw) ?: EMPTY_SCHEMA
+
+    /**
+     * 严格转换远端 Schema：预算/深度/字段超限时拒绝整份定义，
+     * 不静默删字段后再把错误结构交给模型。
+     */
+    internal fun safeInputSchemaOrNull(raw: String): String? {
+        if (raw.length > McpManager.MAX_INPUT_SCHEMA_CHARS) return null
         return runCatching {
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
                 if (depth > 8) return null
@@ -88,61 +95,56 @@ internal object McpDynamicTools {
                 node.optString("format")
                     .takeIf { it in setOf("date", "date-time", "time", "uri", "email") }
                     ?.let { out.put("format", it) }
-                // 保留执行层 ArgNormalize 真正支持的约束字段；
-                // 否则 MCP schema 看似展示了约束，运行前却被清洗掉。
                 for (bound in listOf("minimum", "maximum")) {
                     val value = node.opt(bound)
                     if (value is Number && value.toDouble().isFinite())
                         out.put(bound, value)
                 }
-                // 默认值仅接受有限标量，拒绝对象/数组及超长字符串，
-                // 避免远端 schema 借默认值塞入任意复杂负载。
                 if (node.has("default") && !node.isNull("default")) {
                     val value = node.opt("default")
                     when (value) {
-                        is String -> if (value.length <= 240)
-                            out.put("default", value)
+                        is String -> if (value.length <= 240) out.put("default", value) else return null
                         is Boolean -> out.put("default", value)
-                        is Number -> if (value.toDouble().isFinite())
-                            out.put("default", value)
+                        is Number -> if (value.toDouble().isFinite()) out.put("default", value) else return null
+                        else -> return null
                     }
                 }
                 val enum = node.optJSONArray("enum")
-                if (enum != null && enum.length() in 1..40) {
+                if (enum != null) {
+                    if (enum.length() !in 1..40) return null
                     val safeEnum = JSONArray()
                     for (i in 0 until enum.length()) {
-                        val item = enum.opt(i)
-                        when (item) {
-                            is String -> if (item.length <= 120)
-                                safeEnum.put(item)
+                        when (val item = enum.opt(i)) {
+                            is String -> if (item.length <= 120) safeEnum.put(item) else return null
                             is Boolean -> safeEnum.put(item)
-                            is Number -> if (item.toDouble().isFinite())
-                                safeEnum.put(item)
+                            is Number -> if (item.toDouble().isFinite()) safeEnum.put(item) else return null
+                            else -> return null
                         }
                     }
-                    if (safeEnum.length() > 0) out.put("enum", safeEnum)
+                    out.put("enum", safeEnum)
                 }
                 if (type == "object") {
                     val props = node.optJSONObject("properties")
                     val safeProps = JSONObject()
                     if (props != null) {
+                        if (props.length() > 128) return null
                         val keys = props.keys()
-                        var count = 0
-                        while (keys.hasNext() && count < 128) {
+                        while (keys.hasNext()) {
                             val key = keys.next()
-                            if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) continue
-                            val child = props.optJSONObject(key) ?: continue
-                            sanitizeNode(child, depth + 1)?.let {
-                                safeProps.put(key, it); count++
-                            }
+                            if (!key.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,63}"))) return null
+                            val child = props.optJSONObject(key) ?: return null
+                            val safeChild = sanitizeNode(child, depth + 1) ?: return null
+                            safeProps.put(key, safeChild)
                         }
                     }
                     out.put("properties", safeProps)
                     val required = JSONArray()
                     node.optJSONArray("required")?.let { arr ->
-                        for (i in 0 until minOf(arr.length(), 128)) {
+                        if (arr.length() > 128) return null
+                        for (i in 0 until arr.length()) {
                             val key = arr.optString(i)
-                            if (safeProps.has(key)) required.put(key)
+                            if (key.isBlank() || key.length > 64) return null
+                            required.put(key)
                         }
                     }
                     if (required.length() > 0) out.put("required", required)
@@ -157,9 +159,11 @@ internal object McpDynamicTools {
             }
             val root = sanitizeNode(JSONObject(raw), 0)
                 ?.takeIf { it.optString("type") == "object" }
-                ?: return EMPTY_SCHEMA
-            root.toString().takeIf { it.length <= McpManager.MAX_INPUT_SCHEMA_CHARS } ?: EMPTY_SCHEMA
-        }.getOrDefault(EMPTY_SCHEMA)
+                ?: return null
+            root.toString().takeIf {
+                it.length <= McpManager.MAX_INPUT_SCHEMA_CHARS
+            }
+        }.getOrNull()
     }
 
     private fun slug(raw: String, max: Int): String =
