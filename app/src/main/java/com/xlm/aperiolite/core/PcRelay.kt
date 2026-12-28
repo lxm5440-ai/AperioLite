@@ -61,6 +61,8 @@ object PcRelay {
         var holding = false
         try {
             while (System.currentTimeMillis() < deadlineMs) {
+                if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+                    return null
                 if (!holding) holding = pollGate.compareAndSet(false, true)
                 // 轮询者按退避等再 sync；等待者只短睡查本地，
                 // 结果被轮询者带回后 1 秒内就发现，不陪等长退避
@@ -68,7 +70,13 @@ object PcRelay {
                     if (holding) pollBackoffMs(attempt++) else 1_000L,
                     (deadlineMs - System.currentTimeMillis())
                         .coerceAtLeast(1L))
-                Thread.sleep(wait)
+                try {
+                    Thread.sleep(wait)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
+                if (Stop.shouldAbort()) return null
                 check()?.let { return it }
                 if (holding) {
                     if (sync(store).first) onProgress()
@@ -474,6 +482,8 @@ object PcRelay {
         pollUntil(store, deadline, onProgress) {
             resultOf(store, id)
         }?.let { return finish(store, kind, it) }
+        if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+            return false to "已停止等待电脑回执；命令可能已送达，执行结果未确认"
         val diagnostic = lanDiagnostic.get()?.let {
             "；局域网诊断：" + it
         }.orEmpty()
@@ -586,10 +596,13 @@ object PcRelay {
         return runCatching {
             val (builder, nonce) = signedReq("/command", "POST",
                 bodyBytes)
-            client.newCall(builder
+            val call = client.newCall(builder
                 .post(bodyBytes.toRequestBody(
                     "application/json".toMediaType())).build())
-                .execute().use { resp ->
+            // Stop 必须取消真实 OkHttp Call，而不只是让工具线程继续等超时。
+            val unregisterStop = Stop.addListener { call.cancel() }
+            try {
+                call.execute().use { resp ->
                     val respBytes = resp.peekBody(2 * 1024 * 1024 + 1L)
                         .bytes()
                     val out = String(respBytes, Charsets.UTF_8)
@@ -632,7 +645,12 @@ object PcRelay {
                         "电脑回了空结果，未确认是否执行"
                     else true to out
                 }
+            } finally {
+                unregisterStop()
+            }
         }.getOrElse {
+            if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+                return false to "已停止等待电脑回执；命令可能已送达，执行结果未确认"
             // ping 通了、命令已发出后断线/超时：电脑可能已执行，
             // 绝不返回 null 让上层换云端路线把同一条再执行一遍
             false to "命令已发给电脑但没收到回执，未确认是否执行；" +
