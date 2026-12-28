@@ -6,9 +6,9 @@
 import base64, hashlib, html, json, os, platform, re, secrets, shutil, socket
 import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
+import ap2_pc as pc_core
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
-                    execute,
-                    start_remote_background)
+                    execute, start_remote_background)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,7 +17,6 @@ BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__
 CFG_PATH = BASE / "ap_pc_config.json"
 MEM = BASE / "ap_pc_memory.json"
 CHATS = BASE / "ap_pc_chats.json"
-PAIR_PORT = 18766
 
 PRESETS = {
     "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", ["聊天", "工具"]),
@@ -612,8 +611,7 @@ def gui_main():
             refresh_connect()
         if name == "settings":
             refresh_settings()
-    link = PhoneLink(cfg, lambda: chats, lambda: root.after(0, refresh_connect))
-    link.start()
+    # 手机只使用主遥控服务的 16 位配对码；不再启动旧 6 位 /pair 服务。
     start_remote_background()
 
     # ----- 侧栏 -----
@@ -1006,145 +1004,142 @@ def gui_main():
                 bg=P[0]["soft"], fg=P[0]["primary"], width=72,
                 height=34).pack(side="right"))
 
-    # ----- 手机连接页 -----
+    # ----- 手机连接 / 电脑控制入口：统一使用主遥控服务的 16 位配对码 -----
     con_v = views["connect"]
-    con_head = tk.Frame(con_v, bg=P[0]["bg"]); con_head.pack(fill="x", padx=22, pady=(16, 6))
+    con_head = tk.Frame(con_v, bg=P[0]["bg"])
+    con_head.pack(fill="x", padx=22, pady=(16, 10))
     RButton(con_head, "‹ 返回", lambda: show_view("chat"), bg=P[0]["soft"],
             fg=P[0]["primary"], width=84, height=34).pack(side="left")
-    tk.Label(con_head, text="手机连接", font=F(16, True), fg=P[0]["ink"],
-             bg=P[0]["bg"]).pack(side="left", padx=14)
-    con_body = tk.Frame(con_v, bg=P[0]["bg"]); con_body.pack(fill="both", expand=True)
-    con_cats = tk.Frame(con_body, width=210, bg=P[0]["side"])
-    con_cats.pack(side="left", fill="y"); con_cats.pack_propagate(False)
+    tk.Label(con_head, text="手机控制电脑", font=F(17, True),
+             fg=P[0]["ink"], bg=P[0]["bg"]).pack(side="left", padx=14)
+    con_body = tk.Frame(con_v, bg=P[0]["bg"])
+    con_body.pack(fill="both", expand=True)
     con_cv, con_inner = scroll_area(con_body, P[0]["bg"])
-    section_y = {}
+    screen_status_ref = [None]
+
     def refresh_connect():
-        for w in con_cats.winfo_children():
-            w.destroy()
-        tk.Label(con_cats, text="AP 连接", font=F(15, True), fg=P[0]["primary"],
-                 bg=P[0]["side"], anchor="w").pack(fill="x", padx=18, pady=14)
-        for name, sub in (("连接状态", "手机连没连上"), ("配对", "扫码或输码"),
-                          ("同步", "对话 · 记忆 · 文件"), ("遥控", "手机让电脑执行")):
-            item = tk.Frame(con_cats, bg=P[0]["side"], cursor="hand2")
-            item.pack(fill="x", padx=12, pady=4)
-            dot = tk.Canvas(item, width=26, height=26, bg=P[0]["side"], highlightthickness=0)
-            dot.create_oval(2, 2, 24, 24, fill="#c9cede", outline="")
-            dot.pack(side="left", padx=(10, 8), pady=10)
-            txt = tk.Frame(item, bg=P[0]["side"]); txt.pack(side="left", pady=8)
-            tk.Label(txt, text=name, font=F(12), fg=P[0]["ink"], bg=P[0]["side"],
-                     anchor="w").pack(anchor="w")
-            tk.Label(txt, text=sub, font=F(9), fg=P[0]["sub"], bg=P[0]["side"],
-                     anchor="w").pack(anchor="w")
-            def jump(n=name):
-                total = max(1, con_inner.winfo_height())
-                con_cv.yview_moveto(min(1.0, section_y.get(n, 0) / total))
-            for w in (item, txt, dot) + tuple(txt.winfo_children()):
-                w.bind("<Button-1>", lambda e, j=jump: j())
-        tk.Label(con_cats, text="连同一个 WiFi 就行\n开关整行都能点", font=F(9),
-                 fg=P[0]["sub"], bg=P[0]["side"], anchor="w").pack(
-                     side="bottom", fill="x", padx=18, pady=16)
         for w in con_inner.winfo_children():
             w.destroy()
-        pad = tk.Frame(con_inner, bg=P[0]["bg"]); pad.pack(fill="both", expand=True, padx=22, pady=10)
-        paired = bool(cfg.get("phone_token"))
-        def heading(text, right_text=""):
-            f = tk.Frame(pad, bg=P[0]["bg"]); f.pack(fill="x", pady=(12, 6))
-            tk.Label(f, text=text, font=F(15, True), fg=P[0]["ink"],
-                     bg=P[0]["bg"]).pack(side="left")
-            if right_text:
-                tk.Label(f, text=right_text, font=F(10), fg=P[0]["sub"],
-                         bg=P[0]["bg"]).pack(side="right")
-            root.after(60, lambda t=text, w=f: section_y.__setitem__(
-                t.replace("新手机", "").replace("手机遥控电脑", "遥控"),
-                w.winfo_y()))
-            return f
-        heading("连接状态")
-        c = card(pad)
-        def status_right(f):
-            lb = tk.Label(f, text=" ● 已连接 " if paired else " ○ 未连接 ",
-                          font=F(11, True),
-                          fg=P[0]["green"] if paired else P[0]["sub"],
-                          bg="#e2f5e9" if paired else P[0]["soft"])
-            lb.pack(side="right")
-        row(c, "已连接" if paired else "未连接",
-            (f"{cfg.get('phone_name') or '手机'} · 同一 WiFi · {cfg.get('phone_last_sync') or '刚刚'}同步"
-             if paired else "在手机 AP 里输入右边配对码连接"),
-            right=status_right)
-        c = card(pad)
-        row(c, "局域网直连", REMOTE_STATUS.get("lan", "") + " · " +
-            ("、".join("%s:%d" % (i, LAN_PORT) for i in REMOTE_STATUS.get("ips", []))
-             or "地址待取"))
-        divider(c)
-        row(c, "连接码", REMOTE_STATUS.get("pair_code", "") or "生成中")
-        if REMOTE_STATUS.get("cloud_url"):
-            divider(c)
-            row(c, "云电脑地址", REMOTE_STATUS["cloud_url"] +
-                "（手机连接电脑页填这个+上面连接码）")
-        divider(c)
-        row(c, "云端中转", REMOTE_STATUS.get("cloud", ""))
-        divider(c)
-        row(c, "遥控能力", "75 种 kind 已接回，确认类需手机确认")
-        heading("配对新手机", "在手机 AP 里完成")
-        c = card(pad)
-        f = tk.Frame(c, bg=P[0]["card"]); f.pack(fill="x", padx=18, pady=14)
-        qr = tk.Canvas(f, width=150, height=150, bg="white",
-                       highlightbackground=P[0]["line"], highlightthickness=1)
-        qr.pack(side="left")
-        # 同步配对占位格；遥控直连靠上面连接码+局域网地址
-        import random
-        rnd = random.Random(link.code)
-        for gy in range(21):
-            for gx in range(21):
-                corner = (gx < 7 and gy < 7) or (gx > 13 and gy < 7) or (gx < 7 and gy > 13)
-                if corner:
-                    on = gx in (0, 6, 14, 20) or gy in (0, 6, 14, 20) or (2 <= gx % 14 <= 4 and 2 <= gy % 14 <= 4)
-                else:
-                    on = rnd.random() < 0.42
-                if on:
-                    qr.create_rectangle(8 + gx * 6.4, 8 + gy * 6.4,
-                                        8 + (gx + 1) * 6.4, 8 + (gy + 1) * 6.4,
-                                        fill="#23263a", outline="")
-        right = tk.Frame(f, bg=P[0]["card"]); right.pack(side="left", padx=26)
-        tk.Label(right, text="或输入配对码", font=F(11), fg=P[0]["sub"],
-                 bg=P[0]["card"], anchor="w").pack(anchor="w")
-        tk.Label(right, text=link.code_text(), font=(FONT, 34, "bold"),
-                 fg=P[0]["ink"], bg=P[0]["card"], anchor="w").pack(anchor="w")
-        tk.Label(right, text="手机 AP → 连接电脑 → 输码", font=F(10),
-                 fg=P[0]["sub"], bg=P[0]["card"], anchor="w").pack(anchor="w", pady=4)
-        tk.Label(right, text=f"电脑地址 {lan_ip()}:{PAIR_PORT}", font=F(10),
-                 fg=P[0]["sub"], bg=P[0]["card"], anchor="w").pack(anchor="w")
-        btn_row = tk.Frame(right, bg=P[0]["card"]); btn_row.pack(anchor="w", pady=10)
-        RButton(btn_row, "刷新", lambda: (link.new_code(), refresh_connect()),
-                bg=P[0]["soft"], fg=P[0]["primary"], width=96, height=38).pack(side="left")
-        tk.Label(btn_row, text="  5 分钟内有效", font=F(10), fg=P[0]["sub"],
-                 bg=P[0]["card"]).pack(side="left")
-        tk.Label(pad, text="同 WiFi 用连接码+局域网地址；云电脑用连接码+云电脑地址；扫码/输码是同步配对", font=F(9),
-                 fg=P[0]["sub"], bg=P[0]["bg"], anchor="w").pack(fill="x", padx=4)
-        heading("同步", "关掉就不传")
-        c = card(pad)
-        sync_items = [("chats", "对话同步", "两边对话保持一致"),
-                      ("memory", "长期记忆同步", "记住的事两边共用"),
-                      ("files", "文件互传", "手机电脑互相发文件")]
-        for i, (key, title, sub) in enumerate(sync_items):
-            if i:
-                divider(c)
-            def make_switch(f, key=key):
-                switch(f, lambda: cfg["sync"].get(key, False),
-                       lambda v: (cfg["sync"].__setitem__(key, v), save_cfg(cfg)))
-            row(c, title, sub, right=make_switch,
-                command=lambda key=key: (cfg["sync"].__setitem__(
-                    key, not cfg["sync"].get(key, False)), save_cfg(cfg), refresh_connect()))
-        heading("手机遥控电脑")
-        c = card(pad)
-        row(c, "允许手机让电脑执行", "付款类仍需你在手机上确认",
-            right=lambda f: switch(f, lambda: cfg.get("remote_execute", True),
-                                   lambda v: (cfg.__setitem__("remote_execute", v), save_cfg(cfg))),
-            command=lambda: (cfg.__setitem__("remote_execute", not cfg.get("remote_execute", True)),
-                             save_cfg(cfg), refresh_connect()))
-        disc = RButton(pad, "断开连接", lambda: (link.disconnect(), refresh_connect()),
-                       bg=P[0]["card"], fg=P[0]["red"], width=760, height=48,
-                       outline="#f0c9c9")
-        disc.pack(fill="x", pady=18)
+        pad = tk.Frame(con_inner, bg=P[0]["bg"])
+        pad.pack(fill="both", expand=True, padx=26, pady=16)
+        ips = REMOTE_STATUS.get("ips") or []
+        host = ips[0] if ips else lan_ip()
+        address = "%s:%d" % (host, LAN_PORT)
+        code = str(REMOTE_STATUS.get("pair_code") or pc_core.CFG.get("pair_code") or "")
+        grouped_code = "-".join(code[i:i + 4] for i in range(0, len(code), 4))
+        screen_enabled = bool(pc_core.CFG.get("allow_screen_view", True))
+        control_enabled = bool(pc_core.CFG.get("allow_phone_control", True))
+
+        card_top = card(pad)
+        tk.Label(card_top, text="手机扫码，或输入配对码",
+                 font=F(15, True), fg=P[0]["ink"], bg=P[0]["card"]).pack(
+                     anchor="w", padx=18, pady=(16, 4))
+        tk.Label(card_top, text="与手机连接同一 Wi-Fi 效果最好；跨网络连接走已配置的云端中转。",
+                 font=F(10), fg=P[0]["sub"], bg=P[0]["card"]).pack(
+                     anchor="w", padx=18, pady=(0, 12))
+        row_frame = tk.Frame(card_top, bg=P[0]["card"])
+        row_frame.pack(fill="x", padx=18, pady=(0, 16))
+        qr_frame = tk.Frame(row_frame, bg="white", width=190, height=190,
+                            highlightbackground=P[0]["line"], highlightthickness=1)
+        qr_frame.pack(side="left", padx=(0, 22))
+        qr_frame.pack_propagate(False)
+        payload = json.dumps({"app": "AP2", "kind": "pc",
+                              "address": address, "code": code},
+                             ensure_ascii=False, separators=(",", ":"))
+        try:
+            import qrcode
+            from PIL import ImageTk
+            qr_image = qrcode.make(payload).resize((176, 176))
+            qr_photo = ImageTk.PhotoImage(qr_image)
+            qr_label = tk.Label(qr_frame, image=qr_photo, bg="white")
+            qr_label.image = qr_photo
+            qr_label.pack(expand=True)
+        except Exception:
+            tk.Label(qr_frame, text="二维码组件不可用\n可手动输入配对信息",
+                     font=F(10), fg=P[0]["sub"], bg="white",
+                     justify="center").pack(expand=True)
+
+        info = tk.Frame(row_frame, bg=P[0]["card"])
+        info.pack(side="left", fill="both", expand=True)
+        tk.Label(info, text="电脑局域网地址", font=F(10),
+                 fg=P[0]["sub"], bg=P[0]["card"]).pack(anchor="w")
+        tk.Label(info, text=address, font=F(13, True),
+                 fg=P[0]["ink"], bg=P[0]["card"]).pack(anchor="w", pady=(2, 12))
+        tk.Label(info, text="16 位安全配对码", font=F(10),
+                 fg=P[0]["sub"], bg=P[0]["card"]).pack(anchor="w")
+        tk.Label(info, text=grouped_code or "正在生成…", font=(FONT, 22, "bold"),
+                 fg=P[0]["primary"], bg=P[0]["card"]).pack(anchor="w", pady=(2, 8))
+        actions = tk.Frame(info, bg=P[0]["card"])
+        actions.pack(anchor="w", pady=6)
+        RButton(actions, "复制地址", lambda: (
+            root.clipboard_clear(), root.clipboard_append(address)),
+            bg=P[0]["soft"], fg=P[0]["primary"], width=92, height=34).pack(side="left", padx=(0, 6))
+        RButton(actions, "复制配对码", lambda: (
+            root.clipboard_clear(), root.clipboard_append(code)),
+            bg=P[0]["soft"], fg=P[0]["primary"], width=104, height=34).pack(side="left")
+        def rotate_code():
+            if not messagebox.askyesno("更换配对码",
+                    "更换后旧配对码立即失效，手机需要重新配对。继续吗？"):
+                return
+            new_code = pc_core.new_pair_code()
+            pc_core.CFG["pair_code"] = new_code
+            pc_core.CFG["pair_code_rotated_at"] = int(time.time())
+            pc_core._save_config(pc_core.CFG)
+            REMOTE_STATUS["pair_code"] = new_code
+            refresh_connect()
+        RButton(info, "更换配对码", rotate_code, bg=P[0]["card"],
+                fg=P[0]["red"], width=108, height=34,
+                outline=P[0]["line"]).pack(anchor="w", pady=(8, 0))
+
+        status_card = card(pad)
+        tk.Label(status_card, text="连接与控制状态", font=F(14, True),
+                 fg=P[0]["ink"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=(14, 8))
+        tk.Label(status_card, text="局域网：" + str(REMOTE_STATUS.get("lan", "未启动")),
+                 font=F(10), fg=P[0]["sub"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=3)
+        tk.Label(status_card, text="云端：" + str(REMOTE_STATUS.get("cloud", "未启动")),
+                 font=F(10), fg=P[0]["sub"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=3)
+        tk.Label(status_card, text="电脑：" + platform.node(),
+                 font=F(10), fg=P[0]["sub"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=3)
+        screen_status = tk.Label(status_card, text="",
+                 font=F(10, True), fg=P[0]["green"], bg=P[0]["card"])
+        screen_status.pack(anchor="w", padx=18, pady=(4, 12))
+        screen_status_ref[0] = screen_status
+
+        control_card = card(pad)
+        tk.Label(control_card, text="手机远程权限", font=F(14, True),
+                 fg=P[0]["ink"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=(14, 8))
+        row(control_card, "允许手机发送电脑指令",
+            "关闭后手机仍可查看连接状态，但不能执行电脑操作",
+            right=lambda f: switch(
+                f, lambda: bool(pc_core.CFG.get("allow_phone_control", True)),
+                lambda v: set_remote_option("allow_phone_control", v)))
+        divider(control_card)
+        row(control_card, "允许手机查看电脑屏幕",
+            "手机打开实时画面时才采集；离开画面后停止请求",
+            right=lambda f: switch(
+                f, lambda: bool(pc_core.CFG.get("allow_screen_view", True)),
+                lambda v: set_remote_option("allow_screen_view", v)))
+        tk.Label(pad, text="屏幕画面仅通过已配对的签名通道传输，不保存截图文件。",
+                 font=F(9), fg=P[0]["sub"], bg=P[0]["bg"]).pack(
+                     anchor="w", padx=4, pady=(8, 4))
+
+    def set_remote_option(key, value):
+        pc_core.CFG[key] = bool(value)
+        pc_core._save_config(pc_core.CFG)
+        refresh_connect()
+
+    def update_screen_status():
+        label = screen_status_ref[0]
+        if label is not None and label.winfo_exists():
+            if not pc_core.CFG.get("allow_screen_view", True):
+                text, color = "● 屏幕共享已关闭", P[0]["red"]
+            else:
+                last = float(REMOTE_STATUS.get("screen_last_request", 0) or 0)
+                active = last > 0 and time.time() - last < 8
+                text = "● 手机正在查看电脑桌面" if active else "○ 等待手机打开实时画面"
+                color = P[0]["green"] if active else P[0]["sub"]
+            label.configure(text=text, fg=color)
+        root.after(1500, update_screen_status)
 
     refresh_model_btn(); refresh_list(); render_chat(); show_view("chat")
     # 验收/截图钩子：AP_PC_VIEW=settings|connect|chat，AP_PC_SHOT=路径.png
