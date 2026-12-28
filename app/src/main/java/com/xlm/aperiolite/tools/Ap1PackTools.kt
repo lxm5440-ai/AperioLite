@@ -1784,11 +1784,14 @@ private fun mcpTool() = Ap1Tool(
             "连接副屏" in t || "接入副屏" in t -> {
                 val token = Regex("""(?i)(?:令牌|token)\s*[:：=]\s*([A-Za-z0-9._~-]{8,})""")
                     .find(t)?.groupValues?.getOrNull(1).orEmpty()
+                val endpoint = Regex("""https?://[^\s，。；;]+""")
+                    .find(t)?.value?.trimEnd('。', ',', '，', ';', '；')
+                    ?: AgentVScreenIntegration.DEFAULT_MCP_URL
                 val existing = servers.firstOrNull {
                     it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
                 }
                 if (token.isNotBlank()) {
-                    val result = AgentVScreenIntegration.connect(ctx, token)
+                    val result = AgentVScreenIntegration.connect(ctx, token, endpoint)
                     ToolResult(result.ok, result.message)
                 } else if (existing != null) {
                     val tested = McpManager.testConnection(ctx, existing.name)
