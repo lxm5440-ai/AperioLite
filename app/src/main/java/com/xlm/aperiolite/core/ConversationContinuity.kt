@@ -86,6 +86,6 @@ object ConversationContinuity {
     fun routingQuery(history: List<Msg>, userText: String): String {
         val hint = buildHint(history, userText)
         return if (hint.isBlank()) userText else
-            (userText + "\\n" + hint).take(2_600)
+            (userText + "\n" + hint).take(2_600)
     }
 }
