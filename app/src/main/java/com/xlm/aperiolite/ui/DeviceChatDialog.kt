@@ -544,7 +544,7 @@ fun DeviceChatDialog(
                         placeholder = {
                             Text(
                                 if (commandMode) "发给 ${peer.name} 的指令（如：打开相机 / 截屏 / 电量）"
-                                else "发给 ${peer.name}…",
+                                else "发给 ${peer.name}…（也可直接说：打开相机、查电量、截屏）",
                                 fontSize = 13.sp
                             )
                         },
@@ -557,8 +557,14 @@ fun DeviceChatDialog(
                     Button(
                         enabled = draft.isNotBlank(),
                         onClick = {
-                            if (commandMode) sendCommandMsg("agent-task", draft, draft)
-                            else sendTextMsg()
+                            val isNaturalCommand =
+                                com.xlm.aperiolite.core.DeviceDialogController
+                                    .parseNaturalCommand(draft) != null
+                            if (commandMode || isNaturalCommand) {
+                                sendCommandMsg("agent-task", draft, draft)
+                            } else {
+                                sendTextMsg()
+                            }
                         },
                         shape = RoundedCornerShape(22.dp)
                     ) {

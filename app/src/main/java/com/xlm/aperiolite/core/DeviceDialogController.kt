@@ -66,80 +66,136 @@ object DeviceDialogController {
 
     /** 把自然语言短指令映射为 (kind, text) 结构化 AP->AP 命令。 */
     fun parseNaturalCommand(raw: String): Pair<String, String>? {
-        val t = raw.trim()
+        val t = raw.trim().trimEnd('。', '！', '!', '?', '？')
         if (t.isEmpty()) return null
         val lower = t.lowercase()
+        val compact = t.replace(Regex("[\\s，,。！？!?；;：:]+"), "")
+
+        // 先识别信息获取/回传类意图，避免「把屏幕截图发过来」被
+        // 泛化成普通文本或打开应用；自然语言允许礼貌语和设备指代。
         return when {
-            "最新照片" in t || "发照片" in t || "照片发过来" in t || "相册最新" in t ->
+            listOf("最新照片", "最近照片", "最新拍的照片", "最近拍的照片",
+                "发照片", "照片发过来", "相册最新", "把照片传过来")
+                .any { it in compact } ->
                 "latest-photo" to ""
-            "截屏" in t || "截图" in t || "看屏幕" in t || "当前屏幕" in t || "查看屏幕" in t ->
+            listOf("截屏", "截图", "看屏幕", "当前屏幕", "查看屏幕",
+                "看看屏幕", "屏幕发过来", "屏幕截图", "当前画面",
+                "看一下画面", "看看桌面", "桌面截图")
+                .any { it in compact } ->
                 "screen-capture" to ""
-            "打开相机" in t || "开相机" in t || "启动相机" in t ->
+            listOf("读取剪贴板", "查看剪贴板", "剪贴板内容",
+                "复制板内容", "对方复制了什么")
+                .any { it in compact } ->
+                "clipboard-get" to ""
+            "剪贴板" in compact && listOf("复制", "写入", "粘贴")
+                .any { it in compact } -> {
+                val payload = t.substringAfter('：', t.substringAfter(':', ""))
+                    .trim().takeIf { it.isNotEmpty() }
+                if (payload != null) "clipboard" to payload
+                else null
+            }
+            listOf("打开相机", "开相机", "启动相机", "拍照界面")
+                .any { it in compact } ->
                 "open-camera" to ""
-            "打开ap" in lower || "打开aperio" in lower || "打开本应用" in t ->
+            listOf("打开ap", "打开aperio", "打开本应用", "启动ap")
+                .any { it in lower.replace(" ", "") } ->
                 "open-ap" to ""
-            "能力" in t || "支持什么" in t || "权限状态" in t ->
+            listOf("支持什么", "设备能力", "能力列表", "权限状态")
+                .any { it in compact } ->
                 "capabilities" to ""
-            "电量" in t || "还有多少电" in t ->
+            listOf("电量", "电池电量", "剩余电量", "还剩多少电",
+                "电量多少", "电池百分比")
+                .any { it in compact } ->
                 "battery" to ""
-            "状态" in t || "在线" in t ->
+            listOf("设备状态", "手机状态", "平板状态", "在线状态",
+                "设备是否在线", "当前状态")
+                .any { it in compact } || compact == "状态" || compact == "在线" ->
                 "device-info" to ""
-            "手电" in t && ("关" in t || "灭" in t) ->
-                "flashlight-off" to ""
-            "手电" in t ->
-                "flashlight-on" to ""
-            "停响铃" in t || "别响了" in t || "停止响铃" in t ->
+            listOf("停止响铃", "停响铃", "别响了", "关闭响铃")
+                .any { it in compact } ->
                 "ring-stop" to ""
-            "响铃" in t || "找手机" in t || "找机" in t ->
+            listOf("响铃", "让它响", "让手机响", "找手机", "找平板", "找设备")
+                .any { it in compact } ->
                 "ring" to ""
-            "震动" in t ->
+            "手电" in compact || "闪光灯" in compact ->
+                if (listOf("关闭", "关掉", "关上", "熄灭", "关闭它")
+                    .any { it in compact }) "flashlight-off" to ""
+                else "flashlight-on" to ""
+            "震动" in compact || "振动" in compact ->
                 "vibrate" to "400"
-            "唤醒屏幕" in t || "亮屏" in t ->
+            listOf("唤醒屏幕", "亮屏", "点亮屏幕")
+                .any { it in compact } ->
                 "screen-wake" to ""
-            "当前音量" in t || "查音量" in t ->
+            listOf("当前音量", "查音量", "音量多少", "声音多大")
+                .any { it in compact } ->
                 "volume-get" to ""
-            "静音" in t ->
+            "静音" in compact && "取消静音" !in compact ->
                 "volume-mute" to ""
-            "取消静音" in t ->
+            "取消静音" in compact || "恢复声音" in compact ->
                 "volume-unmute" to ""
-            "音量" in t -> {
-                val pct = Regex("""(\d{1,3})""").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            "音量" in compact || "声音" in compact -> {
+                val pct = Regex("""(\\d{1,3})\\s*%?""").find(t)
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull()
                 when {
                     pct != null && pct in 0..100 -> "volume-set" to pct.toString()
-                    "大" in t || "加" in t || "高" in t || "+" in t -> "volume-up" to ""
-                    "小" in t || "减" in t || "低" in t || "-" in t -> "volume-down" to ""
+                    listOf("调大", "大一点", "提高", "增大", "调高", "加大")
+                        .any { it in compact } -> "volume-up" to ""
+                    listOf("调小", "小一点", "降低", "减小", "调低")
+                        .any { it in compact } -> "volume-down" to ""
                     else -> "volume-get" to ""
                 }
             }
-            "亮度" in t -> {
-                val pct = Regex("""(\d{1,3})""").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            "亮度" in compact -> {
+                val pct = Regex("""(\\d{1,3})\\s*%?""").find(t)
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (pct != null && pct in 0..100) "brightness-set" to pct.toString()
                 else null
             }
-            "返回" == t || "返回键" in t -> "ui-key" to "BACK"
-            "回桌面" in t || "桌面" == t || "home" == lower -> "ui-key" to "HOME"
+            listOf("播放音乐", "继续播放", "继续听")
+                .any { it in compact } -> "media-play-pause" to ""
+            listOf("暂停音乐", "暂停播放")
+                .any { it in compact } -> "media-play-pause" to ""
+            "下一首" in compact || "切下一首" in compact -> "media-next" to ""
+            "上一首" in compact || "切上一首" in compact -> "media-prev" to ""
+            "返回" == compact || "返回键" in compact || "按返回" in compact ->
+                "ui-key" to "BACK"
+            "回桌面" in compact || "返回桌面" in compact || compact == "home" ->
+                "ui-key" to "HOME"
             "点击" in t -> {
-                val nums = Regex("""(\d{1,5})\s*[,，\s]\s*(\d{1,5})""").find(t)
-                if (nums != null) "ui-click" to "${nums.groupValues[1]} ${nums.groupValues[2]}"
-                else null
+                val nums = Regex("""(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})""").find(t)
+                if (nums != null) "ui-click" to
+                    "${nums.groupValues[1]} ${nums.groupValues[2]}" else null
             }
             "滑动" in t -> {
-                val nums = Regex("""(\d{1,5})\s*[,，\s]\s*(\d{1,5})\s*[,，\s]\s*(\d{1,5})\s*[,，\s]\s*(\d{1,5})""").find(t)
-                if (nums != null) {
-                    "ui-swipe" to "${nums.groupValues[1]} ${nums.groupValues[2]} ${nums.groupValues[3]} ${nums.groupValues[4]}"
-                } else null
+                val nums = Regex("""(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})""").find(t)
+                if (nums != null) "ui-swipe" to
+                    "${nums.groupValues[1]} ${nums.groupValues[2]} ${nums.groupValues[3]} ${nums.groupValues[4]}"
+                else null
             }
             t.startsWith("输入 ") || t.startsWith("输入：") || t.startsWith("输入:") -> {
                 val txt = t.drop(2).trimStart('：', ':', ' ').trim()
                 if (txt.isNotEmpty()) "ui-input" to txt else null
             }
-            t.startsWith("打开") && t.length in 3..20 -> {
-                val app = t.removePrefix("打开").trim().trimEnd('。', '！', '!')
-                if (app.isNotEmpty()) "open-app" to app else null
+            else -> {
+                // 允许「帮我在另一台设备打开微信」「把微信打开」等口语。
+                val app = Regex(
+                    """(?:请|麻烦|帮我|请帮我)?(?:在(?:对方|另一台)?(?:手机|平板|设备)?上?)?(?:把)?(?:打开|启动|运行|拉起)(?:一下)?(.{1,24})"""
+                ).find(t)?.groupValues?.getOrNull(1)
+                    ?.trim()?.trimEnd('吧', '呀', '。', '！', '!', '？', '?')
+                    ?.takeIf { it.isNotBlank() && it !in setOf("应用", "它", "这个", "那个") }
+                if (app != null && !listOf("手电", "相机", "Aperio", "AP")
+                        .any { app.equals(it, true) }) {
+                    "open-app" to app
+                } else {
+                    val url = Regex("""https?://[^\\s，,。！？!?]+""",
+                        RegexOption.IGNORE_CASE).find(t)?.value
+                        ?.trimEnd(')', '）', ']', '】', '。', '，', ',')
+                    when {
+                        url != null -> "open-url" to url
+                        else -> null
+                    }
+                }
             }
-            t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true) ->
-                "open-url" to t
-            else -> null
         }
     }
 
