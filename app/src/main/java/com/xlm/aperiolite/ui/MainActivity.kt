@@ -10087,7 +10087,7 @@ class MainActivity : ComponentActivity() {
                                                     .roundToInt().coerceIn(0, 10000)
                                                 val ny = (((point.y - top) / drawH) * 10000)
                                                     .roundToInt().coerceIn(0, 10000)
-                                                sendPcCommand("mouse", "tap-rel $nx $ny left", false)
+                                                sendPcCommand("mouse", "tap-rel $nx $ny left", true)
                                             }
                                         },
                                         onLongPress = { point ->
@@ -10104,7 +10104,7 @@ class MainActivity : ComponentActivity() {
                                                     .roundToInt().coerceIn(0, 10000)
                                                 val ny = (((point.y - top) / drawH) * 10000)
                                                     .roundToInt().coerceIn(0, 10000)
-                                                sendPcCommand("mouse", "tap-rel $nx $ny right", false)
+                                                sendPcCommand("mouse", "tap-rel $nx $ny right", true)
                                             }
                                         })
                                 }
@@ -10119,7 +10119,7 @@ class MainActivity : ComponentActivity() {
                                             val steps = (scrollDistance / 80f).roundToInt()
                                                 .coerceIn(-50, 50)
                                             if (steps != 0)
-                                                sendPcCommand("mouse", "scroll $steps", false)
+                                                sendPcCommand("mouse", "scroll $steps", true)
                                             scrollDistance = 0f
                                         },
                                         onDragCancel = { scrollDistance = 0f })
