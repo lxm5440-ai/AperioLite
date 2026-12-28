@@ -35,7 +35,7 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
 
-// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+// 常量正则只编译一次；MCP/HTTP 地址和参数边界由独立解析器处理。
 private val cachedRegexAp1PackTools1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
         "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
         "[\\w\\-./\\u4e00-\\u9fa5（）()]+") }
@@ -45,12 +45,10 @@ private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|
 private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
 private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
 private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。；;]+?(?=(?:Authorization(?=[:：=\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\s]))|[\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
-private val cachedRegexAp1PackTools8 by lazy { Regex("""(?i)(?:令牌|密钥)(?:[:：=\s]*)(\S+)|(?:token)(?:[:：=\s]+)(\S+)""") }
 private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
                         RegexOption.DOT_MATCHES_ALL) }
 private val cachedRegexAp1PackTools10 by lazy { Regex("\\{.*\\}",
                     RegexOption.DOT_MATCHES_ALL) }
-private val cachedRegexAp1PackTools11 by lazy { Regex("([A-Za-z][A-Za-z0-9-]{1,40})[:：]\\s*([^\\s，。{]+)") }
 private val cachedRegexAp1PackTools12 by lazy { Regex("\\s+") }
 private val cachedRegexAp1PackTools13 by lazy { Regex("<[^>]+>") }
 private val cachedRegexAp1PackTools14 by lazy { Regex(
