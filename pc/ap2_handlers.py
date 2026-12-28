@@ -131,6 +131,15 @@ def _win_type_text(text):
     codes = [int.from_bytes(units[i:i + 2], "little")
              for i in range(0, len(units), 2)]
     user32 = ctypes.windll.user32
+    # 明确 HWND 的指针宽度，避免 64 位 Windows 默认 c_int 截断句柄。
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.IsIconic.argtypes = [ctypes.c_void_p]
+    user32.IsIconic.restype = ctypes.c_int
     # 记录真实前台窗口，避免只回「已打字」却不知道文字发给了哪里。
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
