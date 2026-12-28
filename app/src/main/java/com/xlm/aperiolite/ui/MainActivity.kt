@@ -873,6 +873,9 @@ class MainActivity : ComponentActivity() {
                 } catch (e: java.net.SocketTimeoutException) {
                     probeError = "连接超时：电脑端服务可能没启动、8765 未监听或端口转发不可达"
                     false
+                } catch (e: java.net.ConnectException) {
+                    probeError = "连接被拒绝：电脑端服务没启动或 8765 端口未监听"
+                    false
                 } catch (e: java.io.IOException) {
                     probeError = "网络连接失败：" + (e.message ?: "电脑端不可达")
                     false
