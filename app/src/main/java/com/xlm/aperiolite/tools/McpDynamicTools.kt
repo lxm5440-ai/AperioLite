@@ -83,6 +83,21 @@ internal object McpDynamicTools {
     internal fun safeInputSchemaOrNull(raw: String): String? {
         if (raw.length > McpManager.MAX_INPUT_SCHEMA_CHARS) return null
         return runCatching {
+            fun exceedsSchemaDepth(node: JSONObject, depth: Int): Boolean {
+                if (depth > 8) return true
+                val props = node.optJSONObject("properties")
+                if (props != null) {
+                    val keys = props.keys()
+                    while (keys.hasNext()) {
+                        val child = props.optJSONObject(keys.next()) ?: continue
+                        if (exceedsSchemaDepth(child, depth + 1)) return true
+                    }
+                }
+                val items = node.optJSONObject("items")
+                return items != null && exceedsSchemaDepth(items, depth + 1)
+            }
+            val source = JSONObject(raw)
+            if (exceedsSchemaDepth(source, 0)) return null
             fun sanitizeNode(node: JSONObject, depth: Int): JSONObject? {
                 if (depth > 8) return null
                 val declaredType = node.optString("type")
