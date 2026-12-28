@@ -15,7 +15,6 @@ import org.json.JSONObject
  */
 internal object McpDynamicTools {
     private const val PREFIX = "mcp_server_"
-    private const val MAX_TOOLS_PER_SERVER = 40
 
     fun clear() {
         PluginRegistry.manifests()
@@ -36,7 +35,6 @@ internal object McpDynamicTools {
                 server.lastCheckedAtMs, server.lastError)
         }.forEach { server ->
             val tools = McpManager.cachedTools(ctx, server.name)
-                .take(MAX_TOOLS_PER_SERVER)
             if (tools.isEmpty()) return@forEach
             val packId = PREFIX + slug(server.name, 28) + "_" +
                 stableSuffix(server.name)
