@@ -1672,6 +1672,21 @@ class Store(ctx: Context) {
         }
     }
 
+    // 设备会话独立留档，不与待处理任务队列混用。
+    private fun deviceChatKey(peerId: String) =
+        "device_chat_" + peerId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(80)
+    fun loadDeviceChat(peerId: String): JSONArray = try {
+        JSONArray(str(deviceChatKey(peerId), "[]"))
+    } catch (apErr: Exception) { AppLog.swallowed("Store.deviceChat", apErr); JSONArray() }
+    fun saveDeviceChat(peerId: String, messages: JSONArray) {
+        val trimmed = JSONArray()
+        for (i in maxOf(0, messages.length() - 200) until messages.length())
+            trimmed.put(messages.opt(i))
+        val raw = trimmed.toString()
+        if (raw != str(deviceChatKey(peerId), "[]"))
+            sp.edit().putString(deviceChatKey(peerId), raw).apply()
+    }
+
     fun loadPcQueue(): JSONArray = try {
         JSONArray(str("pc_queue", "[]"))
     } catch (apErr: Exception) { AppLog.swallowed("Store", apErr); JSONArray() }
