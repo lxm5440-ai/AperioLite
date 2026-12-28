@@ -8253,6 +8253,19 @@ class MainActivity : ComponentActivity() {
             val peers = store.loadPeerDevices()
             val hosts = store.loadHostDevices()
             var peerVisibleCount by rememberSaveable { mutableIntStateOf(12) }
+            var deviceChatUnreadVersion by remember {
+                mutableLongStateOf(DeviceChatStore.version())
+            }
+            LaunchedEffect(settingsSection) {
+                while (true) {
+                    kotlinx.coroutines.delay(1200L)
+                    val current = DeviceChatStore.version()
+                    if (current != deviceChatUnreadVersion) {
+                        deviceChatUnreadVersion = current
+                    }
+                }
+            }
+            val unreadRefreshVersion = deviceChatUnreadVersion
             var hostVisibleCount by rememberSaveable { mutableIntStateOf(12) }
             var discoveredVisibleCount by rememberSaveable { mutableIntStateOf(8) }
             var peerFileVisibleCount by rememberSaveable { mutableIntStateOf(20) }
@@ -8541,8 +8554,9 @@ class MainActivity : ComponentActivity() {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val unread = com.xlm.aperiolite.data.DeviceChatStore
-                                .unreadCount(this@MainActivity, peer.id)
+                            val unread = if (unreadRefreshVersion >= 0L) {
+                                DeviceChatStore.unreadCount(this@MainActivity, peer.id)
+                            } else 0
                             chip(if (unread > 0) "打开会话 ($unread)" else "打开会话", true) {
                                 com.xlm.aperiolite.data.DeviceChatStore
                                     .markRead(this@MainActivity, peer.id)

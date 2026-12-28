@@ -163,11 +163,15 @@ object DeviceChatStore {
         changeVersion.incrementAndGet()
     }
 
-    fun append(ctx: Context, msg: DeviceChatMessage) = synchronized(lock) {
+    fun append(ctx: Context, msg: DeviceChatMessage): Boolean = synchronized(lock) {
         val list = load(ctx, msg.peerId)
-        if (list.any { it.id == msg.id }) return@synchronized
+        if (list.any { it.id == msg.id }) return@synchronized false
         saveLocked(ctx, msg.peerId, list + msg)
+        true
     }
+
+    fun findMessage(ctx: Context, peerId: String, messageId: String): DeviceChatMessage? =
+        load(ctx, peerId).firstOrNull { it.id == messageId }
 
     fun updateStatus(ctx: Context, peerId: String, msgId: String, status: DeviceMsgStatus) =
         synchronized(lock) {
@@ -211,7 +215,7 @@ object DeviceChatStore {
 
     fun appendIncomingText(ctx: Context, peerId: String, requestId: String, text: String) {
         val id = requestId.ifBlank { UUID.randomUUID().toString() }
-        append(
+        val inserted = append(
             ctx,
             DeviceChatMessage(
                 id = id,
@@ -222,15 +226,20 @@ object DeviceChatStore {
                 status = DeviceMsgStatus.DELIVERED
             )
         )
-        incrementUnread(ctx, peerId)
+        if (inserted) incrementUnread(ctx, peerId)
     }
 
-    fun appendIncomingFile(ctx: Context, peerId: String, file: File) {
+    fun appendIncomingFile(
+        ctx: Context,
+        peerId: String,
+        file: File,
+        messageId: String = UUID.randomUUID().toString()
+    ): Boolean {
         val cleanName = file.name.ifBlank { "收到文件" }
-        append(
+        val inserted = append(
             ctx,
             DeviceChatMessage(
-                id = UUID.randomUUID().toString(),
+                id = messageId.ifBlank { UUID.randomUUID().toString() },
                 peerId = peerId,
                 fromMe = false,
                 text = "",
@@ -242,6 +251,7 @@ object DeviceChatStore {
                 attachmentIsImage = isImageName(cleanName)
             )
         )
-        incrementUnread(ctx, peerId)
+        if (inserted) incrementUnread(ctx, peerId)
+        return inserted
     }
 }

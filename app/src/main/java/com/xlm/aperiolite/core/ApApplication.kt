@@ -26,6 +26,6 @@ class ApApplication : Application() {
             ContextFactEngine.attachPersistence(
                 java.io.File(filesDir, "context_facts_v1.json")
             )
-        }
+        }.onFailure { AppLog.swallowed("ContextFactEngine", it) }
     }
 }

@@ -1398,7 +1398,27 @@ object NodeServer {
                         f?.delete()
                         reply(out, 400, JSONObject().put("ok", false)
                             .put("error", "文件没传完整，未保存").toString())
-                    } else if (!run {
+                    } else {
+                        val incomingPeerId = hostDevice?.id ?: "legacy"
+                        val incomingRequestId = validRequestId(
+                            query["requestId"].orEmpty())
+                        val existingIncoming = if (
+                            path == "/device/upload" &&
+                            incomingRequestId.isNotEmpty()
+                        ) com.xlm.aperiolite.data.DeviceChatStore.findMessage(
+                            ctx, incomingPeerId, incomingRequestId
+                        ) else null
+                        if (existingIncoming != null) {
+                            f?.delete()
+                            reply(out, 200, JSONObject()
+                                .put("ok", true)
+                                .put("name", existingIncoming.attachmentName)
+                                .put("size", existingIncoming.attachmentSize)
+                                .put("duplicate", true)
+                                .toString())
+                            return
+                        }
+                        if (!run {
                             // 原子提交：锁里选唯一名+改名，
                             // 并发同名上传不互相覆盖
                             val tempFile = f
@@ -1433,6 +1453,12 @@ object NodeServer {
                             exported =
                                 DeviceLink.exportToDownloads(ctx, committed)
                             val from = hostDevice?.name ?: "对方设备"
+                            // 先持久化独立会话；写入失败就不回成功回执。
+                            // requestId 作为消息 ID，网络重试不会重复入会话。
+                            com.xlm.aperiolite.data.DeviceChatStore.appendIncomingFile(
+                                ctx, hostDevice?.id ?: "legacy", committed,
+                                incomingRequestId
+                            )
                             DeviceLink.notify(ctx,
                                 "「" + from + "」传来文件",
                                 committed.name + if (exported)
@@ -1449,11 +1475,6 @@ object NodeServer {
                                     .put("status", "已收到")
                                     .put("at", System.currentTimeMillis()))
                                 store.saveNodeInbox(arr)
-                            }
-                            runCatching {
-                                com.xlm.aperiolite.data.DeviceChatStore.appendIncomingFile(
-                                    ctx, hostDevice?.id ?: "legacy", committed
-                                )
                             }
                         }
                         // 导出失败是部分完成：ok=false 明说，
@@ -1826,6 +1847,11 @@ object NodeServer {
                                                 "未发送；换个请求号")
                                     } else {
                                       try {
+                                        // 会话落盘成功后才通知和回成功，避免
+                                        // 发送端看到已送达、接收端却没有聊天记录。
+                                        com.xlm.aperiolite.data.DeviceChatStore.appendIncomingText(
+                                            ctx, hostDevice?.id ?: "legacy", requestId, text
+                                        )
                                         DeviceLink.notify(ctx,
                                             "来自「" + from + "」", text)
                                         MuseRelay.locked {
@@ -1848,11 +1874,6 @@ object NodeServer {
                                                 .put("at", System
                                                     .currentTimeMillis()))
                                             store.saveNodeInbox(arr)
-                                        }
-                                        runCatching {
-                                            com.xlm.aperiolite.data.DeviceChatStore.appendIncomingText(
-                                                ctx, hostDevice?.id ?: "legacy", requestId, text
-                                            )
                                         }
                                         val respBody = JSONObject()
                                             .put("ok", true)

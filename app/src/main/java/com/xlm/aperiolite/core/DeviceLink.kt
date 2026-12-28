@@ -468,8 +468,13 @@ object DeviceLink {
     }
 
     /** 传文件给对方（先落临时文件再流式发，不整包进内存，上限 50MB）。 */
-    fun uploadFile(ctx: Context, store: Store, peer: PeerDevice,
-                   uri: Uri): Pair<Boolean, String> {
+    fun uploadFile(
+        ctx: Context,
+        store: Store,
+        peer: PeerDevice,
+        uri: Uri,
+        requestId: String = java.util.UUID.randomUUID().toString()
+    ): Pair<Boolean, String> {
         if (!isValidPeerAddress(peer.address))
             return false to "对方地址不对，未传：重新配对再试"
         if (peerExpired(peer)) return false to expiredText(peer)
@@ -511,8 +516,10 @@ object DeviceLink {
                     digest.update(buf, 0, n)
                 }
             }
+            val rid = requestId.trim().ifBlank { java.util.UUID.randomUUID().toString() }
             val url = "http://" + peer.address + "/device/upload?filename=" +
-                java.net.URLEncoder.encode(name, "UTF-8")
+                java.net.URLEncoder.encode(name, "UTF-8") +
+                "&requestId=" + java.net.URLEncoder.encode(rid, "UTF-8")
             val signed = signedReq(url, newTokenHash(peer.token),
                 LanAuth.MODE_DEVICE, "POST", digest.hex(),
                 altSecret = tokenHash(peer.token,

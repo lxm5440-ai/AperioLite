@@ -9,4 +9,7 @@
          （external-path "."）都开给 FileProvider，
          免得任一拿到授权的应用能顺路径读别的文件 -->
     <cache-path name="share" path="share/"/>
+    <!-- Received and outgoing device-chat attachments only. -->
+    <files-path name="device-files" path="device-files/"/>
+    <files-path name="device-chat-media" path="device_chat_media/"/>
 </paths>

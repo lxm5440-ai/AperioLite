@@ -172,7 +172,9 @@ fun DeviceChatDialog(
         }
         refreshMessages()
         AppExecutors.launch {
-            val (ok, err) = DeviceLink.uploadFile(ctx, store, peer, Uri.fromFile(file))
+            val (ok, err) = DeviceLink.uploadFile(
+                ctx, store, peer, Uri.fromFile(file), requestId = msgId
+            )
             DeviceChatStore.updateStatus(
                 ctx, peer.id, msgId,
                 if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
