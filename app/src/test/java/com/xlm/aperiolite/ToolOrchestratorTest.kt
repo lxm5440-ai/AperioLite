@@ -183,10 +183,30 @@ class ToolOrchestratorTest {
         Thread.interrupted() // restore test thread state for following tests
     }
 
-    @Test fun loopGuardBlocksRepeatedCalls() {
-        val guard = ToolOrchestrator.LoopGuard(maxTotalCalls = 10)
+    @Test fun loopGuardAllowsUnboundedDistinctCallsButBlocksExactDuplicates() {
+        val guard = ToolOrchestrator.LoopGuard()
+        repeat(32) { index ->
+            assertTrue("distinct call $index should remain available",
+                guard.allow("tool_$index", "parameter_$index").first)
+        }
         assertTrue(guard.allow("list_repos", "owner/repo").first)
         assertFalse(guard.allow("list_repos", "owner/repo").first)
+    }
+
+    @Test fun buildPlanDoesNotTruncateLongMultiStepRequestsOrFallbackChoices() {
+        val request = (1..10).joinToString("；") { "查询 GitHub 仓库 $it" }
+        val intent = ToolOrchestrator.classifyIntent(request)
+        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+            ToolOrchestrator.ToolCandidate("gh_primary", "github", setOf("github", "仓库")),
+            ToolOrchestrator.ToolCandidate("gh_fallback_1", "github", setOf("github", "仓库")),
+            ToolOrchestrator.ToolCandidate("gh_fallback_2", "github", setOf("github", "仓库")),
+            ToolOrchestrator.ToolCandidate("gh_fallback_3", "github", setOf("github", "仓库"))
+        ))
+        val plan = ToolOrchestrator.buildPlan(intent, ranked)
+        assertEquals(10, plan.steps.size)
+        val readIntent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库")
+        val readPlan = ToolOrchestrator.buildPlan(readIntent, ranked)
+        assertEquals(3, readPlan.steps.single().fallbackTools.size)
     }
 
     @Test fun executePlanFallsBackAndRecordsLearningFeedback() {
