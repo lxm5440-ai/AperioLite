@@ -45,3 +45,13 @@ assert ok and "中文ok" in r, r
 ok, r = pc.execute("shell", "关机")
 assert not ok and "确认" in r, r
 print("test_natural ok")
+
+
+# Normalized drag commands must reject malformed or out-of-range coordinates.
+ok, r = pc.execute("mouse", "drag-rel -1 0 5000 5000", True)
+assert not ok and "0..10000" in r, r
+ok, r = pc.execute("mouse", "drag-rel 0 0 10001 10000", True)
+assert not ok and "0..10000" in r, r
+ok, r = pc.execute("mouse", "drag-rel 0 0", True)
+assert not ok and "参数" in r, r
+print("test_mouse_drag_validation ok")
