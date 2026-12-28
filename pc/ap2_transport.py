@@ -9,6 +9,7 @@
 import base64
 import hashlib
 import hmac
+import mimetypes
 import json
 import os
 import platform
@@ -487,12 +488,14 @@ class LanHandler(BaseHTTPRequestHandler):
             return True
         return hmac.compare_digest(self._auth_body_hash, actual_hex)
 
-    def _send(self, code, body):
+    def _send(self, code, body, content_type=None, download_name=None):
         if isinstance(body, str):
             body = body.encode()
         self.send_response(code)
         self.send_header("X-AP2-PC-Version", core.PC_VERSION)
-        if (urlparse(self.path).path == "/screen" and
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        elif (urlparse(self.path).path == "/screen" and
                 isinstance(body, bytes) and body.startswith(bytes((255, 216)))):
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -502,6 +505,12 @@ class LanHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/octet-stream")
         else:
             self.send_header("Content-Type", "text/plain; charset=utf-8")
+        if download_name:
+            from urllib.parse import quote
+            safe_name = os.path.basename(str(download_name)).replace("\\", "_")
+            self.send_header("Content-Disposition",
+                "attachment; filename*=UTF-8''" + quote(safe_name, safe=""))
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         state = getattr(self, "_auth_state", "none")
         self.send_header("X-AP2-Auth", state)
         if state == "hmac-v1":
@@ -535,6 +544,36 @@ class LanHandler(BaseHTTPRequestHandler):
             self._send(200, "电脑在线：" + platform.node())
         elif path == "/capabilities":
             self._send(200, core.execute("capabilities", "")[1])
+        elif path == "/download":
+            # 文件走独立二进制通道，不再把 Base64 塞进有长度上限的命令回执。
+            # 查询参数属于原始签名路径，文件名/路径被篡改会验签失败。
+            requested = parse_qs(urlparse(self.path).query,
+                                 keep_blank_values=True).get("path", [""])[0]
+            if not requested or len(requested) > 4096:
+                self._send(400, "缺少有效文件路径")
+                return
+            file_path = os.path.realpath(os.path.expanduser(requested))
+            if not os.path.isfile(file_path):
+                self._send(404, "文件不存在或不是普通文件")
+                return
+            try:
+                size = os.path.getsize(file_path)
+                limit = int(core.FILE_GET_MAX)
+                if size > limit:
+                    self._send(413, "文件太大（上限 %s）" %
+                               core.human_size(limit))
+                    return
+                with open(file_path, "rb") as source:
+                    payload = source.read(limit + 1)
+                if len(payload) != size or len(payload) > limit:
+                    self._send(409, "文件读取期间发生变化，未发送不完整文件")
+                    return
+                mime = mimetypes.guess_type(file_path)[0] or \
+                    "application/octet-stream"
+                self._send(200, payload, content_type=mime,
+                           download_name=os.path.basename(file_path))
+            except OSError as exc:
+                self._send(500, "读取文件失败：" + str(exc)[:160])
         elif path == "/screen":
             # 由电脑端用户明确授权；记录最近请求时间，界面显示手机正在查看。
             if not core.CFG.get("allow_screen_view", True):
