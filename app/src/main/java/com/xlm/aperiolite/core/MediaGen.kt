@@ -374,11 +374,11 @@ object MediaGen {
                     "去界面/贴纸仍可优先使用本机工具。")
             if (!refFile.isFile || refFile.length() == 0L)
                 return Outcome(false, "参考图文件不存在，未生成")
+            if (refFile.length() > 10L * 1024 * 1024)
+                return Outcome(false, "参考图太大（超过10MB），未生成")
             if (!route.nativeGemini) {
                 return generateWithOpenAiReference(ctx, route, prompt, refFile)
             }
-            if (refFile.length() > 10L * 1024 * 1024)
-                return Outcome(false, "参考图太大（超过10MB），未生成")
             val mime = when (sniffImageExt(refFile)) {
                 "jpg" -> "image/jpeg"
                 "webp" -> "image/webp"
