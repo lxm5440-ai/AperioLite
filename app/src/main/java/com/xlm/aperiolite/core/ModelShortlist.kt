@@ -39,6 +39,25 @@ private val cachedRegexModelShortlist1 by lazy { Regex("[，,、；;。]|然后|
  * 别名认它），能力本身没有被拿走。
  */
 object ModelShortlist {
+    /**
+     * 已启用工具 + 用户未手动关闭的默认休眠工具。
+     * 休眠工具只进入模型候选，不在这里启用；只有模型真选中后
+     * 才由 parseModelCall 按需激活。手动关闭的包不具备该资格。
+     */
+    internal fun includeDormantCandidates(
+        active: List<Tool>, dormant: List<Tool>
+    ): List<Tool> {
+        val out = LinkedHashMap<String, Tool>()
+        (active + dormant).forEach { raw ->
+            val tool = runCatching { raw.safe() }.getOrNull() ?: return@forEach
+            if (tool.nameEn.isBlank() || tool.risk == Risk.BLOCK ||
+                !runCatching { tool.available() }.getOrDefault(false))
+                return@forEach
+            out.putIfAbsent(tool.nameEn, tool)
+        }
+        return out.values.toList()
+    }
+
     /** 只走本地直达、不给模型看的工具。 */
     val LOCAL_ONLY_TOOLS = setOf("capability_list")
 
@@ -341,7 +360,10 @@ object ModelShortlist {
              pickLimit: Int = DEFAULT_PICK_LIMIT): Shortlist {
         // 能力中心按当前请求域提升真实可用的免费工具；
         // 未知成本提供方不被能力中心自动提升，原工具路由与权限闸门不变。
-        val capabilityRouting = CapabilityHub.routeTools(tools, userText)
+        val candidateCatalog = includeDormantCandidates(
+            tools, PluginRegistry.dormantTools())
+        val capabilityRouting = CapabilityHub.routeTools(
+            candidateCatalog, userText)
         val routedTools = capabilityRouting.tools
         val capabilityPreferred = capabilityRouting.preferredNames
         val usable = routedTools.filter {

@@ -997,7 +997,11 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
         listOf("关闹钟", "关闭闹钟", "取消闹钟", "删闹钟",
             "提醒我关", "提醒我取消").none { it in userText })
         return blocked()
-    val tool = index.tool(nameEn) ?: return blocked()
+    // 休眠候选只有被模型明确选中才临时启用；手动关闭包
+    // 不在 on-demand 资格内，不能借模型调用绕过用户开关。
+    val tool = com.xlm.aperiolite.core.PluginRegistry
+        .enableOnDemand(nameEn) ?: index.tool(nameEn)
+        ?: return blocked()
     // 参数上限与流式层同级放宽（2026-12-24：原 65536
     // 截断会把长文档/代码参数拦腰砍还不说）：20 万字
     // 内原样解析，超了才限长防异常返回拖垮解析。

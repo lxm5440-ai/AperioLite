@@ -104,6 +104,18 @@ class ModelFree20261224Test {
             sel.pickedCount > 0)
     }
 
+    @Test fun shortlistCanIncludeEligibleDormantToolsWithoutActivatingThem() {
+        val active = listOf(t("计算器", "calculator", "数学计算"))
+        val dormant = listOf(
+            t("指南针", "compass", "方向传感器"),
+            t("危险工具", "blocked_dormant", "禁止能力", Risk.BLOCK),
+            t("重复计算器", "calculator", "重复项")
+        )
+        val pool = ModelShortlist.includeDormantCandidates(active, dormant)
+        assertEquals(listOf("calculator", "compass"),
+            pool.map { it.nameEn })
+    }
+
     @Test fun shortlistBudgetAndFillWidened() {
         assertEquals(64, ModelShortlist.DEFAULT_PICK_LIMIT)
         assertEquals(256, ModelShortlist.MAX_PICKED)
