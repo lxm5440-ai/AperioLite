@@ -192,9 +192,11 @@ object DeviceDialogController {
                             .find(t)?.groupValues?.getOrNull(1)?.trim()
                     val ambiguous = setOf("应用", "它", "这个", "那个", "那个东西",
                         "刚才那个", "某个应用", "东西")
+                    val compoundAction = Regex(
+                        """(?:打开|启动|运行|拉起).{0,16}(?:然后|再|并|之后|后)"""
+                    ).containsMatchIn(t)
                     if (app != null && app.isNotBlank() && app !in ambiguous &&
-                        !listOf("后", "然后", "再", "并且", "发消息", "发通知")
-                            .any { it in app } &&
+                        !compoundAction &&
                         !listOf("手电", "相机", "Aperio", "AP")
                             .any { app.equals(it, true) }) {
                         "open-app" to app
