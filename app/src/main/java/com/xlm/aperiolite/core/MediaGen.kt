@@ -11,8 +11,10 @@ import com.xlm.aperiolite.data.ModelCapabilities
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.data.normalizeModelBaseUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -330,9 +332,9 @@ object MediaGen {
 
 
     /**
-     * 参考图生图（AP1 image_workbench 参考图部分）：把本地参考图
-     * + 修改要求发给 Gemini 原生生图模型，成品存相册带标记。
-     * 没有 Gemini 原生配置就明说，不拿纯文生图冒充参考图编辑。
+     * 参考图编辑按实际服务能力路由：Gemini 原生 generateContent，
+     * 或 OpenAI 官方 gpt-image-1 /images/edits。文生图能力不能
+     * 推导为图生图；未知兼容服务不猜端点，也不降级成纯文生图。
      */
     fun generateWithReference(
         ctx: Context, prompt: String, refFile: File
@@ -342,23 +344,39 @@ object MediaGen {
                 "已有一条生成在进行，这次未提交（防重复扣费）")
         try {
             val store = Store(ctx)
-            val route = store.profiles().mapNotNull { p ->
+            val currentId = store.currentProfile().id
+            val routes = store.profiles().mapNotNull { p ->
                 val key = store.profileApiKey(p.id)
-                if (key.isBlank()) return@mapNotNull null
-                if (!GeminiNative.isNative(p.baseUrl, key, p.model))
-                    return@mapNotNull null
-                val model = if (isGeminiImageModel(p.model))
-                    p.model.trim().removePrefix("models/")
-                else GEMINI_IMAGE_MODEL
-                Route(p.id, p.name, p.baseUrl, key, model, "",
-                    nativeGemini = true)
-            }.firstOrNull() ?: return Outcome(false,
-                "参考图生图需要 Gemini 原生配置（AQ.密钥那份），" +
-                    "现在没有，未生成。本地能先办的：去水印、" +
-                    "裁剪、去界面/贴纸说一声就走本机工具；" +
-                    "换背景这类真改图要配好 Gemini 再来")
+                if (key.isBlank() || p.baseUrl.isBlank()) return@mapNotNull null
+                if (GeminiNative.isNative(p.baseUrl, key, p.model)) {
+                    val model = if (isGeminiImageModel(p.model))
+                        p.model.trim().removePrefix("models/")
+                    else GEMINI_IMAGE_MODEL
+                    Route(p.id, p.name, p.baseUrl, key, model, "",
+                        nativeGemini = true)
+                } else {
+                    val base = normalizeModelBaseUrl(p.baseUrl)
+                    val model = MediaGenSupport.routeModel(
+                        base, p.model, video = false) ?: return@mapNotNull null
+                    if (!MediaGenSupport.supportsReferenceImageEdit(base, model))
+                        return@mapNotNull null
+                    Route(p.id, p.name, p.baseUrl, key, model, "",
+                        nativeGemini = false)
+                }
+            }.sortedWith(compareBy<Route>(
+                { if (it.profileId == currentId) 0 else 1 },
+                { -MediaGenSupport.qualityScore(it.model, video = false) }))
+            val route = routes.firstOrNull() ?: return Outcome(false,
+                "当前没有已配置且支持参考图编辑的服务，未生成。" +
+                    "AP 不会把普通文生图冒充图生图。当前已接入的编辑通道包括 " +
+                    "Gemini 原生和 OpenAI 官方 gpt-image-1；" +
+                    "需配置对应服务并由接口实际支持。去水印、裁剪、" +
+                    "去界面/贴纸仍可优先使用本机工具。")
             if (!refFile.isFile || refFile.length() == 0L)
                 return Outcome(false, "参考图文件不存在，未生成")
+            if (!route.nativeGemini) {
+                return generateWithOpenAiReference(ctx, route, prompt, refFile)
+            }
             if (refFile.length() > 10L * 1024 * 1024)
                 return Outcome(false, "参考图太大（超过10MB），未生成")
             val mime = when (sniffImageExt(refFile)) {
@@ -425,6 +443,82 @@ object MediaGen {
         } finally {
             generating.set(false)
         }
+    }
+
+    /** OpenAI 官方 gpt-image-1 参考图编辑：multipart /images/edits。 */
+    private fun generateWithOpenAiReference(
+        ctx: Context, route: Route, prompt: String, refFile: File
+    ): Outcome {
+        val base = normalizeModelBaseUrl(route.base)
+        if (!MediaGenSupport.supportsReferenceImageEdit(base, route.model))
+            return Outcome(false, "所选服务未声明支持参考图编辑，未提交")
+        val ext = sniffImageExt(refFile)
+        val mime = when (ext) {
+            "jpg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> return Outcome(false,
+                "OpenAI 图生图仅接收 PNG/JPEG/WEBP 参考图；请先转换格式，未提交")
+        }
+        if (!HostGuard.requireHttpsForKey(base + "/images/edits", route.key))
+            return Outcome(false, HostGuard.KEY_NOT_SENT_TEXT)
+        progress("正在通过 OpenAI " + route.model + " 编辑参考图…")
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("model", route.model)
+            .addFormDataPart("prompt", prompt.take(2000))
+            .addFormDataPart("image", refFile.name,
+                refFile.asRequestBody(mime.toMediaType()))
+            .build()
+        val request = Request.Builder()
+            .url(base + "/images/edits")
+            .header("Authorization", "Bearer " + route.key.trim())
+            .post(multipart)
+            .build()
+        val call = client.newCall(request)
+        val unregister = Stop.addListener {
+            runCatching { call.cancel() }
+                .onFailure { AppLog.swallowed("MediaGen", it) }
+        }
+        val response = try {
+            call.execute().use {
+                it.code to SharedHttp.limitedTruncate(it, 40 * 1024 * 1024)
+            }
+        } catch (e: Exception) {
+            AppLog.swallowed("MediaGen.referenceOpenAI", e)
+            return if (aborted()) stoppedOutcome(false) else
+                Outcome(false, "参考图编辑提交结果未知，未自动重提（防重复扣费）")
+        } finally {
+            unregister()
+        }
+        if (aborted()) return stoppedOutcome(false)
+        val (code, text) = response
+        if (code !in 200..299) return httpFail(code, text, "参考图编辑")
+        val json = runCatching { JSONObject(text) }.getOrNull()
+            ?: return Outcome(false, "参考图编辑失败：接口返回无法解析，未生成")
+        val first = json.optJSONArray("data")?.optJSONObject(0)
+        val b64 = first?.optString("b64_json").orEmpty()
+        if (b64.length > 36_000_000 || text.length >= 40 * 1024 * 1024)
+            return Outcome(false, "参考图编辑失败：图片数据超出安全上限，未保存")
+        val tmp = when {
+            b64.isNotBlank() -> {
+                val bytes = runCatching {
+                    android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    ?: return Outcome(false, "参考图编辑失败：图片数据解不开，未保存")
+                File(ctx.cacheDir, "mediagen-ref-openai-" +
+                    java.util.UUID.randomUUID() + ".bin").apply { writeBytes(bytes) }
+            }
+            first?.optString("url").orEmpty().isNotBlank() -> {
+                progress("参考图编辑完成，正在下载图片…")
+                downloadToTemp(ctx, first.optString("url"),
+                    25L * 1024 * 1024, "参考图编辑")
+                    ?: return if (aborted()) stoppedOutcome(false) else
+                        Outcome(false, "参考图编辑完成但图片下载失败，未保存")
+            }
+            else -> return Outcome(false, "参考图编辑失败：接口未返回图片，未生成")
+        }
+        return finishImage(ctx, route, prompt, tmp)
     }
 
     private fun generateLocked(
