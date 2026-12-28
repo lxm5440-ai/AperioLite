@@ -159,6 +159,7 @@ class SentenceSpeaker(ctx: Context) {
     // 一步完成（feed/flush/stop/初始化失败/关闭共用同一把），
     // 锁内只做状态读写和快照，TTS/回调一律锁外执行防死锁
     private val stateLock = Any()
+    private val decisionSpeechFilter = com.xlm.aperiolite.core.AssistantDecision.SpeechFilter()
     @Volatile private var tts: TextToSpeech? = null
     private var ttsStarted = false // stateLock 保护
     private var buf = "" // stateLock 保护
@@ -766,7 +767,8 @@ class SentenceSpeaker(ctx: Context) {
         // 锁外再念：流式片段多线程喂进来不串句、不丢字
         val sentences = synchronized(stateLock) {
             if (closed) return
-            buf += chunk
+            val safeChunk = decisionSpeechFilter.feed(chunk)
+            if (safeChunk.isNotEmpty()) buf += safeChunk
             val (out, rest) = SentenceChunker.drain(buf, MAX_SENTENCE)
             buf = rest
             out
@@ -788,6 +790,7 @@ class SentenceSpeaker(ctx: Context) {
         if (mutedNow()) return
         val gen = speakGen.get()
         val s = synchronized(stateLock) {
+            decisionSpeechFilter.finish()
             val t = buf.trim()
             buf = ""
             t
@@ -804,7 +807,10 @@ class SentenceSpeaker(ctx: Context) {
         // 先递增代次作废在飞的句子/看门狗/迟到回调，
         // 再清各队列，最后锁外停引擎
         speakGen.incrementAndGet()
-        synchronized(stateLock) { buf = "" }
+        synchronized(stateLock) {
+            buf = ""
+            decisionSpeechFilter.reset()
+        }
         synchronized(pending) { pending.clear() }
         synchronized(speaking) { speaking.clear() }
         val wds = synchronized(watchdogs) {
