@@ -6,8 +6,9 @@ import com.xlm.aperiolite.tools.MailConnectorFacade
 import com.xlm.aperiolite.tools.McpManager
 
 /**
- * 统一连接器注册表：将 GitHub、MCP 服务器、Gmail、Outlook
- * 汇总为一致的只读快照，供「账号与连接器」界面、工具调度与诊断统一读取。
+ * 统一连接器注册表：汇总 GitHub、MCP 服务器与当前启用的 Gmail，
+ * 供「账号与连接器」界面、工具调度与诊断统一读取。
+ * Outlook 保留底层兼容代码，但不加入当前可见连接器列表。
  */
 object ConnectorRegistry {
 
@@ -22,7 +23,6 @@ object ConnectorRegistry {
             verifiedAtMs > 0L -> Health.CONNECTED
             else -> Health.NEEDS_CHECK
         }
-
 
     data class Snapshot(
         val id: String,
@@ -61,27 +61,29 @@ object ConnectorRegistry {
             lastCheckedAtMs = store.accountVerifiedAt("github")
         )
 
-        // Gmail
-            val st = MailConnectorFacade.status(ctx, provider)
-            val health = when (st.state) {
-                MailConnectorFacade.HealthState.CONNECTED -> Health.CONNECTED
-                MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG -> Health.NEEDS_CONFIG
-                MailConnectorFacade.HealthState.NEEDS_SIGN_IN,
-                MailConnectorFacade.HealthState.EXPIRED -> Health.NEEDS_AUTH
-                MailConnectorFacade.HealthState.TOKEN_UNREADABLE,
-                MailConnectorFacade.HealthState.ERROR -> Health.ERROR
+        // Gmail only: Outlook remains hidden and is not part of visible snapshots.
+        listOf(MailConnectorFacade.Provider.GMAIL to Kind.GMAIL)
+            .forEach { (provider, kind) ->
+                val st = MailConnectorFacade.status(ctx, provider)
+                val health = when (st.state) {
+                    MailConnectorFacade.HealthState.CONNECTED -> Health.CONNECTED
+                    MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG -> Health.NEEDS_CONFIG
+                    MailConnectorFacade.HealthState.NEEDS_SIGN_IN,
+                    MailConnectorFacade.HealthState.EXPIRED -> Health.NEEDS_AUTH
+                    MailConnectorFacade.HealthState.TOKEN_UNREADABLE,
+                    MailConnectorFacade.HealthState.ERROR -> Health.ERROR
+                }
+                out += Snapshot(
+                    id = provider.id,
+                    kind = kind,
+                    displayName = provider.displayName,
+                    health = health,
+                    summary = st.summary,
+                    toolCount = MailConnectorFacade.availableToolCount(ctx, provider),
+                    error = st.lastError,
+                    expiresAtMs = st.expiresAtMs
+                )
             }
-            out += Snapshot(
-                id = provider.id,
-                kind = Kind.GMAIL,
-                displayName = provider.displayName,
-                health = health,
-                summary = st.summary,
-                toolCount = MailConnectorFacade.availableToolCount(ctx, provider),
-                error = st.lastError,
-                expiresAtMs = st.expiresAtMs
-            )
-        }
 
         return out
     }
