@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xlm.aperiolite.tools.AgentVScreenIntegration
 import com.xlm.aperiolite.tools.AgentVScreenUpdater
+import com.xlm.aperiolite.tools.McpManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,7 +49,17 @@ internal fun AgentVScreenCard() {
 
     suspend fun refresh() {
         installed = withContext(Dispatchers.IO) { AgentVScreenUpdater.installed(context) }
-        val probe = withContext(Dispatchers.IO) { AgentVScreenIntegration.probe() }
+        val probe = withContext(Dispatchers.IO) {
+            // Prefer the exact endpoint that already completed MCP pairing.
+            // The local service may move from 18765 to 18766 when an older
+            // process still owns the preferred port.
+            val configured = McpManager.listServers(context).firstOrNull {
+                it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
+            }
+            AgentVScreenIntegration.probe(
+                configured?.url ?: AgentVScreenIntegration.DEFAULT_MCP_URL
+            )
+        }
         running = probe.ok
         status = when {
             installed == null -> "尚未安装 Agent-VScreen"
