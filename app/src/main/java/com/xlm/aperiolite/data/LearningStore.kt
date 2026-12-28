@@ -79,14 +79,21 @@ class LearningStore(context: Context) {
             record("correction", "用户纠错", correction, positive = null)
                 ?.let { out += it }
         }
-        if (AutoMemory.extract(userText).any(::isIndependentLearningCandidate)) {
-            AutoMemory.extract(userText)
-                .filter(::isIndependentLearningCandidate)
-                .forEach { candidate ->
-                    record("preference", topicOf(candidate), candidate, positive = null)
-                        ?.let { out += it }
-                }
-        }
+        // AutoMemory.extract 会按自身的普通记忆规则筛选句子，可能丢掉
+        // 「先给结论」这类依附在逗号后的短偏好。独立学习需要保留用户明确
+        // 表达的每一项长期要求，因此同时检查原话分句，再统一做候选过滤。
+        val preferenceCandidates = (
+            AutoMemory.extract(userText) +
+                userText.split(Regex("[，,；;。\\n]+"))
+                    .map { it.trim() }
+                    .mapNotNull { AutoMemory.cleanText(it) }
+            ).distinctBy { it.lowercase().filter(Char::isLetterOrDigit) }
+        preferenceCandidates
+            .filter(::isIndependentLearningCandidate)
+            .forEach { candidate ->
+                record("preference", topicOf(candidate), candidate, positive = null)
+                    ?.let { out += it }
+            }
         return out.distinctBy { it.id }
     }
 
