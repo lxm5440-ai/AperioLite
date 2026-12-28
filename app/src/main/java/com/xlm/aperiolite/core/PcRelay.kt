@@ -186,12 +186,12 @@ object PcRelay {
                         val buffer = ByteArray(8192)
                         while (true) {
                             if (Stop.shouldAbort())
-                                return@use FileFetchResult(message = "文件下载已取消")
+                                return FileFetchResult(message = "文件下载已取消")
                             val count = stream.read(buffer)
                             if (count < 0) break
                             if (output.size().toLong() + count >
                                 PcProtocol.FILE_GET_MAX.toLong())
-                                return@use FileFetchResult(message = "电脑文件超过大小限制")
+                                return FileFetchResult(message = "电脑文件超过大小限制")
                             output.write(buffer, 0, count)
                         }
                     }
