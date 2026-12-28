@@ -279,8 +279,8 @@ object AutoToolRouter {
             history, toolLoopLedgerHistory(entry))
         fun attempt(attemptHistory: List<Msg>): Pick {
             val candidateTools = ModelShortlist.pick(
-                (attemptHistory.takeLast(2).joinToString(" ") { it.text } +
-                    " " + userText), tools,
+                ConversationContinuity.routingQuery(
+                    attemptHistory, userText), tools,
                 JustUsedTools.keepNames(),
                 candidateLimit).tools
             val compactTools = toolsJson(candidateTools, compact = true)
