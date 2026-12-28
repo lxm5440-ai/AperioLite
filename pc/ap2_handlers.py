@@ -136,7 +136,7 @@ def _win_type_text(text):
     user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
     user32.GetWindowTextLengthW.restype = ctypes.c_int
     user32.GetWindowTextW.argtypes = [
-        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar), ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
     user32.IsIconic.argtypes = [ctypes.c_void_p]
     user32.IsIconic.restype = ctypes.c_int
