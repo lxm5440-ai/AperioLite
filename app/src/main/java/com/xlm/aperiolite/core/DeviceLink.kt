@@ -366,24 +366,39 @@ object DeviceLink {
 
     fun ping(store: Store, peer: PeerDevice): Pair<Boolean, String> {
         if (peerExpired(peer)) return false to expiredText(peer)
-        return try {
-        val signed = deviceReq(peer, "GET", "/device/status",
-            ByteArray(0))
-        client(6).newCall(signed.builder.build())
-            .execute().use { resp ->
-                val (ok, o) = parse(resp, signed)
-                if (!ok) false to o.optString("error")
-                    .ifEmpty { "对方拒绝（" + resp.code + "），可能已被撤销" }
-                else {
-                    touchPeer(store, peer)
-                    true to "「" + peer.name + "」在线" +
-                        if (o.optInt("battery", -1) >= 0) " · 电量 " +
-                            o.optInt("battery") + "%" else ""
+        // 状态探测是幂等 GET：遇到瞬时 Wi-Fi 切换/丢包时短暂重试，
+        // 每次重新签名生成 nonce，不能重放上一轮认证头。
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val signed = deviceReq(peer, "GET", "/device/status",
+                    ByteArray(0))
+                return client(6).newCall(signed.builder.build())
+                    .execute().use { resp ->
+                        val (ok, o) = parse(resp, signed)
+                        if (!ok) false to o.optString("error")
+                            .ifEmpty { "对方拒绝（" + resp.code + "），可能已被撤销" }
+                        else {
+                            touchPeer(store, peer)
+                            true to "「" + peer.name + "」在线" +
+                                if (o.optInt("battery", -1) >= 0)
+                                    " · 电量 " + o.optInt("battery") + "%" else ""
+                        }
+                    }
+            } catch (e: Exception) {
+                lastError = e
+                AppLog.swallowed("DeviceLink.ping", e)
+                if (attempt == 0) try {
+                    Thread.sleep(180L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false to "连接检测已取消"
                 }
             }
-        } catch (_: Exception) {
-            false to "「" + peer.name + "」连不上：同一 WiFi、对方开着互连再试"
         }
+        return false to "「" + peer.name + "」连不上：" +
+            (lastError?.message ?: "网络暂时不可用") +
+            "；已自动短暂重试，请确认同一 Wi-Fi 且对方互连已开启"
     }
 
     /**
