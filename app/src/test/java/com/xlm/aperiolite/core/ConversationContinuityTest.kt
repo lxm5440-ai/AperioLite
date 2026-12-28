@@ -49,7 +49,8 @@ class ConversationContinuityTest {
 
     @Test
     fun staleTaskIsNotAttachedToANewShortMessage() {
-        val now = 10_000_000L
+        // 使用正的毫秒时间戳；避免模拟时间早于 Unix epoch，导致旧消息 at 为负数而被视为无时间记录。
+        val now = 10_000_000_000L
         val history = listOf(
             Msg("user", "整理项目发布说明", at = now - 3 * 60 * 60 * 1000L),
             Msg("assistant", "已完成第一版。", at = now - 3 * 60 * 60 * 1000L),
