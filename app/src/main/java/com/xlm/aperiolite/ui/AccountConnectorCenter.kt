@@ -339,9 +339,6 @@ fun AccountConnectorCenter(
         val gmailSt = remember(refreshTick) {
             MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
         }
-        val outlookSt = remember(refreshTick) {
-            MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.OUTLOOK)
-        }
         Column(
             Modifier.fillMaxWidth().settingsSurface()
                 .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -396,7 +393,6 @@ fun AccountConnectorCenter(
                     }
                 )
                 val gmailReady = gmailSt.clientConfigured || builtInMailClientId(MailConnectorFacade.Provider.GMAIL).isNotBlank()
-                val outlookReady = outlookSt.clientConfigured || builtInMailClientId(MailConnectorFacade.Provider.OUTLOOK).isNotBlank()
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
@@ -420,28 +416,6 @@ fun AccountConnectorCenter(
                         }
                     }
                 )
-                OneTapChip(
-                    title = "Outlook",
-                    statusLabel = when {
-                        outlookSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已连接"
-                        outlookReady -> "一键授权"
-                        else -> "去配置"
-                    },
-                    connected = outlookSt.state == MailConnectorFacade.HealthState.CONNECTED,
-                    ready = outlookReady,
-                    accentColor = accentColor,
-                    inkColor = inkColor,
-                    subInkColor = subInkColor,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        when {
-                            outlookSt.state == MailConnectorFacade.HealthState.CONNECTED ->
-                                expandedMailProvider = MailConnectorFacade.Provider.OUTLOOK
-                            outlookReady ->
-                                startMailOneTap(MailConnectorFacade.Provider.OUTLOOK)
-                            else -> editingMailProvider = MailConnectorFacade.Provider.OUTLOOK
-                        }
-                    }
                 )
             }
         }
@@ -656,6 +630,7 @@ fun AccountConnectorCenter(
 
         HorizontalDivider(thickness = 0.8.dp, color = lineColor)
 
+        if (false) {
         // ================= MCP =================
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -825,6 +800,8 @@ fun AccountConnectorCenter(
 
         HorizontalDivider(thickness = 0.8.dp, color = lineColor)
 
+        }
+
         // ================= Gmail & Outlook (OAuth) =================
         Text(
             "账号连接器",
@@ -832,10 +809,7 @@ fun AccountConnectorCenter(
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
         )
-        listOf(
-            MailConnectorFacade.Provider.GMAIL,
-            MailConnectorFacade.Provider.OUTLOOK
-        ).forEachIndexed { idx, provider ->
+        listOf(MailConnectorFacade.Provider.GMAIL).forEachIndexed { idx, provider ->
             val st = remember(refreshTick, provider) { MailConnectorFacade.status(ctx, provider) }
             val isBusy = mailBusyId == provider.id
             val expanded = expandedMailProvider == provider
@@ -902,7 +876,10 @@ fun AccountConnectorCenter(
                         } else {
                             Text(
                                 if (st.state == MailConnectorFacade.HealthState.CONNECTED)
-                                    "账号已授权。你可以测试只读邮件，或重新配置 OAuth 应用。"
+                                    if (st.onlineCheckedAtMs > 0L && st.lastError.isBlank())
+                                        "Gmail API 最近检测通过；可再次检测连接，或重新配置 OAuth 应用。"
+                                    else
+                                        "本地授权已保存，但尚未确认 Gmail API 可用；请执行在线检测。"
                                 else
                                     "应用配置已保存，下一步生成授权链接，在浏览器完成账号登录与授权。",
                                 color = subInkColor, fontSize = 11.sp, lineHeight = 15.sp
@@ -944,10 +921,11 @@ fun AccountConnectorCenter(
                                         if (isBusy) return@OutlinedButton
                                         mailBusyId = provider.id
                                         AppExecutors.launch {
-                                            val result = MailConnectorFacade.listMessages(ctx, provider, 5)
+                                            val result = MailConnectorFacade.checkConnection(ctx, provider)
                                             runUi {
                                                 mailBusyId = null
-                                                onNotice(if (result.ok) result.text.take(120) else result.text)
+                                                refreshTick++
+                                                onNotice(result.text)
                                             }
                                         }
                                     },
@@ -955,7 +933,7 @@ fun AccountConnectorCenter(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.heightIn(min = 32.dp),
                                     shape = RoundedCornerShape(8.dp)
-                                ) { Text(if (isBusy) "读取中…" else "测试连接", fontSize = 11.sp) }
+                                ) { Text(if (isBusy) "检测中…" else "在线检测", fontSize = 11.sp) }
                             }
                             if (st.clientConfigured || st.state != MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG) {
                                 Text("断开", color = dangerColor, fontSize = 11.sp,
@@ -1000,7 +978,7 @@ fun AccountConnectorCenter(
     }
 
     // ---- 保护性弹窗：MCP 新增 / 编辑 ----
-    if (showMcpEditor) {
+    if (false && showMcpEditor) {
         val editing = editingMcp
         val prefill = mcpPrefill
         var name by remember(editing, prefill) {
@@ -1102,7 +1080,7 @@ fun AccountConnectorCenter(
     }
 
     // ---- 保护性弹窗：MCP 删除确认 ----
-    mcpDeleteTarget?.let { target ->
+    if (false) mcpDeleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = {},
             properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = false),

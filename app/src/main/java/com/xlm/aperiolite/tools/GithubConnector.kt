@@ -7,7 +7,9 @@ import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.AppLog
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,7 +35,30 @@ internal object GithubConnector {
         val checkedAtMs: Long = System.currentTimeMillis()
     )
 
-    /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。 */
+    /** GET 请求最多重试两次；仅重试网络瞬断、429 与 5xx，不重放任何写操作。 */
+    private fun executeGetWithRetry(request: Request): Response {
+        var lastError: IOException? = null
+        repeat(3) { attempt ->
+            try {
+                val response = SharedHttp.client(
+                    connectSec = 12, readSec = 25, writeSec = 15, callSec = 35
+                ).newCall(request).execute()
+                val retryable = response.code == 429 || response.code in 500..599
+                if (!retryable || attempt == 2) return response
+                val retryAfter = response.header("Retry-After")?.toLongOrNull()
+                    ?.coerceIn(1L, 3L) ?: (attempt + 1L)
+                response.close()
+                Thread.sleep(retryAfter * 1000L)
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == 2) throw e
+                Thread.sleep((attempt + 1L) * 350L)
+            }
+        }
+        throw lastError ?: IOException("GitHub GET 请求失败")
+    }
+
+    /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。
     fun updateCredential(ctx: Context, username: String, token: String): Pair<Boolean, String> {
         val cleanUser = username.trim()
         val cleanToken = token.trim()
@@ -78,8 +103,7 @@ internal object GithubConnector {
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("Authorization", "Bearer $tk")
                 .get().build()
-            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
-                .newCall(req).execute().use { resp ->
+            executeGetWithRetry(req).use { resp ->
                     val raw = SharedHttp.limitedTruncate(resp, 128 * 1024)
                     val remain = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
                     val total = resp.header("X-RateLimit-Limit")?.toIntOrNull()
@@ -224,8 +248,10 @@ internal object GithubConnector {
                     .toRequestBody("application/json; charset=utf-8".toMediaType()))
                 else -> return ToolResult(false, "不支持的 GitHub 操作，未发送请求。")
             }
-            SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 30, callSec = 45)
-                .newCall(builder.build()).execute().use { response ->
+            val builtRequest = builder.build()
+            (if (method == "GET") executeGetWithRetry(builtRequest)
+             else SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 30, callSec = 45)
+                 .newCall(builtRequest).execute()).use { response ->
                 val raw = SharedHttp.limitedTruncate(response, 256 * 1024)
                 if (!response.isSuccessful) {
                     val message = runCatching {

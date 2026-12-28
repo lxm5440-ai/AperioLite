@@ -61,40 +61,9 @@ object ConnectorRegistry {
             lastCheckedAtMs = store.accountVerifiedAt("github")
         )
 
-        // MCP Servers
-        McpManager.listServers(ctx).forEach { server ->
-            val health = when {
-                !server.enabled -> Health.DISABLED
-                !server.tokenReadable -> Health.ERROR
-                server.lastError.isNotBlank() -> Health.ERROR
-                server.lastCheckedAtMs <= 0L -> Health.NEEDS_CHECK
-                else -> Health.CONNECTED
-            }
-            val summary = when {
-                !server.enabled -> "已停用"
-                !server.tokenReadable -> "令牌无法解密"
-                server.lastError.isNotBlank() -> "连接异常"
-                server.lastCheckedAtMs <= 0L -> "已启用 · 待验证连接"
-                server.lastToolCount > 0 -> "${server.lastToolCount} 个工具"
-                else -> "已验证 · 暂无可用工具"
-            }
-            out += Snapshot(
-                id = "mcp:${server.name}",
-                kind = Kind.MCP,
-                displayName = "MCP · ${server.name}",
-                health = health,
-                summary = summary,
-                toolCount = server.lastToolCount,
-                lastCheckedAtMs = server.lastCheckedAtMs,
-                error = if (!server.tokenReadable) "令牌无法解密，请重新填写" else server.lastError
-            )
-        }
-
         // Gmail & Outlook
-        listOf(
-            MailConnectorFacade.Provider.GMAIL to Kind.GMAIL,
-            MailConnectorFacade.Provider.OUTLOOK to Kind.OUTLOOK
-        ).forEach { (provider, kind) ->
+        listOf(MailConnectorFacade.Provider.GMAIL to Kind.GMAIL)
+            .forEach { (provider, kind) ->
             val st = MailConnectorFacade.status(ctx, provider)
             val health = when (st.state) {
                 MailConnectorFacade.HealthState.CONNECTED -> Health.CONNECTED
