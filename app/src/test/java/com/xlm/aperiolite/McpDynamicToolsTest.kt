@@ -80,6 +80,32 @@ class McpDynamicToolsTest {
         assertFalse(props.optJSONObject("value")!!.has("default"))
     }
 
+    @Test fun schemasBeyondLegacyLimitsKeepPropertiesAndNestedFields() {
+        val properties = JSONObject()
+        repeat(64) { index ->
+            properties.put("field_$index", JSONObject().put("type", "string"))
+        }
+        val nested = JSONObject().put("type", "string")
+        var child = nested
+        repeat(5) {
+            child = JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("nested", child))
+        }
+        properties.put("deep", child)
+        val raw = JSONObject().put("type", "object")
+            .put("properties", properties).toString()
+        assertTrue("fixture must exceed the old 4 KB ceiling", raw.length > 4000)
+        val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
+        val safeProps = safe.optJSONObject("properties")!!
+        assertEquals(65, safeProps.length())
+        var cursor = safeProps.optJSONObject("deep")!!
+        repeat(5) {
+            cursor = cursor.optJSONObject("properties")!!
+                .optJSONObject("nested")!!
+        }
+        assertEquals("string", cursor.optString("type"))
+    }
+
     @Test fun invalidOrOversizedSchemasBecomeEmptyObjectSchema() {
         assertEquals(
             """{"type":"object","properties":{},"required":[]}""",
