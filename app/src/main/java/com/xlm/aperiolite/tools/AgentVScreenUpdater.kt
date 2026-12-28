@@ -26,7 +26,7 @@ internal object AgentVScreenUpdater {
     const val RELEASE_PAGE = "https://github.com/lxm5440-ai/agent-vscreen/releases/latest"
     private const val RELEASE_MANIFEST = "https://github.com/lxm5440-ai/agent-vscreen/releases/latest/download/update.json"
     private const val RAW_MANIFEST = "https://raw.githubusercontent.com/lxm5440-ai/agent-vscreen/main/update.json"
-    private const val CERT_SHA256 = "56b14824549e698017eba907cbc3347ee3a4ba30907efbd6068ea51ff4495756"
+    private const val CERT_SHA256 = "e282e4fc82909a4e4fa493e6d5ef02c77d6783734cb5c560076ceb2fb1e795e8"
     private const val MAGIC = "AP2PATCH1"
     private val hosts = setOf("github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
     private val http by lazy { SharedHttp.client(SharedHttp.Timeouts.UPDATE) }
