@@ -25,6 +25,9 @@ class McpManagerTest {
     }
 
     @Test fun parsesDiscoveredToolsWithRequiredParams() {
+        val properties = JSONObject()
+            .put("repo", JSONObject().put("type", "string"))
+            .put("query", JSONObject().put("type", "string"))
         val result = JSONObject().put(
             "tools",
             JSONArray()
@@ -34,7 +37,9 @@ class McpManagerTest {
                         .put("description", "Search GitHub issues")
                         .put(
                             "inputSchema",
-                            JSONObject().put("required", JSONArray().put("repo").put("query"))
+                            JSONObject().put("type", "object")
+                                .put("properties", properties)
+                                .put("required", JSONArray().put("repo").put("query"))
                         )
                 )
                 .put(JSONObject().put("name", "   "))
@@ -131,11 +136,17 @@ class McpManagerTest {
         val tools = JSONArray()
         repeat(55) { index ->
             val required = JSONArray()
-            repeat(45) { param -> required.put("p${param}") }
+            val properties = JSONObject()
+            repeat(45) { param ->
+                val name = "p${param}"
+                required.put(name)
+                properties.put(name, JSONObject().put("type", "string"))
+            }
             tools.put(JSONObject()
                 .put("name", "remote_tool_${index}")
                 .put("inputSchema", JSONObject()
                     .put("type", "object")
+                    .put("properties", properties)
                     .put("required", required)))
         }
         val parsed = McpManager.parseTools(JSONObject().put("tools", tools))
