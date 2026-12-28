@@ -30,15 +30,13 @@ internal val FloatingDotService.panelMaxH: Int
     get() = maxOf(dp(280), screenH - dp(110))
 internal val FloatingDotService.panelH: Int
     get() {
-        val saved = getSharedPreferences("lite", android.content.Context.MODE_PRIVATE)
-            .getInt("dot_panel_h", 0)
+        val saved = Store.liteInt(this, "dot_panel_h", 0)
         val h = if (saved > 0) saved
             else minOf(textDp(380), maxOf(dp(280), screenH * 46 / 100))
         return h.coerceIn(dp(280), panelMaxH)
     }
 internal fun FloatingDotService.savePanelHeight(h: Int) {
-    getSharedPreferences("lite", android.content.Context.MODE_PRIVATE)
-        .edit().putInt("dot_panel_h", h).apply()
+    Store.putIntAsync(this, "dot_panel_h", h)
 }
 internal val FloatingDotService.wakeW: Int get() = screenW - dp(16)
 internal val FloatingDotService.wakeCapsuleH: Int get() = textDp(106)
