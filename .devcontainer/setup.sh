@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 容错安装：任何一步失败都不阻断容器创建
-# 关键：apt 的 python3-tk 对应系统 /usr/bin/python3，不是镜像 /usr/local/bin/python3.12
-sudo apt-get update -qq || true
-sudo apt-get install -y -qq python3 python3-tk python3-cryptography fonts-noto-cjk x11-utils || true
+# 只放桌面图标，不再 apt 装东西：依赖已在 Dockerfile 里装齐，
+# 这里失败也不挡容器创建。
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$HOME/Desktop" || true
 cat > "$HOME/Desktop/AP电脑端.desktop" <<DESKTOP || true
@@ -13,6 +11,9 @@ Exec=bash "$ROOT/.devcontainer/start-ap-pc.sh"
 Terminal=true
 Categories=Utility;
 DESKTOP
-chmod +x "$HOME/Desktop/AP电脑端.desktop" "$ROOT/.devcontainer/start-ap-pc.sh" "$ROOT/.devcontainer/check-desktop.sh" || true
-echo "setup done"; /usr/bin/python3 -c "import tkinter; print('tkinter ok')" || echo "tkinter missing"
+chmod +x "$HOME/Desktop/AP电脑端.desktop" \
+  "$ROOT/.devcontainer/start-ap-pc.sh" \
+  "$ROOT/.devcontainer/check-desktop.sh" 2>/dev/null || true
+/usr/bin/python3 -c "import tkinter; print('tkinter ok')" || echo "tkinter missing"
+echo "setup done"
 exit 0
