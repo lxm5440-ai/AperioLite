@@ -486,10 +486,10 @@ class LanHandler(BaseHTTPRequestHandler):
                 isinstance(body, bytes) and body.startswith(bytes((255, 216)))):
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        elif isinstance(body, bytes) and body.lstrip().startswith(b"{"):
+            self.send_header("Content-Type", "application/json; charset=utf-8")
         elif isinstance(body, bytes):
             self.send_header("Content-Type", "application/octet-stream")
-        elif body.lstrip().startswith(b"{"):
-            self.send_header("Content-Type", "application/json; charset=utf-8")
         else:
             self.send_header("Content-Type", "text/plain; charset=utf-8")
         state = getattr(self, "_auth_state", "none")
