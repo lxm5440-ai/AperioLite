@@ -1837,8 +1837,9 @@ object NodeServer {
                                                 .put("requestId",
                                                     requestId)
                                                 .put("type", "device-msg")
-                                                .put("text", "「" + from +
-                                                    "」：" + text)
+                                                .put("fromId", hostDevice?.id ?: "")
+                                                .put("fromName", from)
+                                                .put("text", text)
                                                 .put("status", "已收到")
                                                 .put("at", System
                                                     .currentTimeMillis()))
