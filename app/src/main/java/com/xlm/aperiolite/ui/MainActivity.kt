@@ -11321,9 +11321,11 @@ class MainActivity : ComponentActivity() {
                                 onOpenLink = ::onMarkdownLink,
                                 onCopyCode = ::onMarkdownCopyCode,
                                 onDecisionSelect = { option ->
+                                    val draft = input
                                     input = com.xlm.aperiolite.core.AssistantDecision
                                         .continuation(option)
                                     send()
+                                    if (draft.isNotBlank()) input = draft
                                 },
                                 avatarBitmap = appearanceImage("avatar"),
                                 userAvatarBitmap = appearanceImage("userAvatar"),
@@ -11446,10 +11448,14 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
+                                        decisionResolved = msgs.drop(gi + 1)
+                                            .any { it.role == "user" },
                                         onDecisionSelect = { option ->
+                                            val draft = s.input
                                             s.input = com.xlm.aperiolite.core.AssistantDecision
                                                 .continuation(option)
                                             s.send()
+                                            if (draft.isNotBlank()) s.input = draft
                                         },
                                         onVariantStep = ::onVariantStep)
                                 }
@@ -12528,11 +12534,13 @@ class MainActivity : ComponentActivity() {
                 }
                 itemsIndexed(openPage.context,
                     key = { i, _ -> i },
-                    contentType = { _, m -> m.role }) { _, m ->
+                    contentType = { _, m -> m.role }) { msgIndex, m ->
                     TimelineMsg(m, avatarBitmap = avatarBitmap,
                         userAvatarBitmap = userAvatarBitmap,
                         onOpenLink = onOpenLink,
                         onCopyCode = onCopyCode,
+                        decisionResolved = openPage.context.drop(msgIndex + 1)
+                            .any { it.role == "user" },
                         onDecisionSelect = onDecisionSelect)
                 }
                 item(key = "workFoot", contentType = "foot") {
@@ -12622,6 +12630,7 @@ class MainActivity : ComponentActivity() {
         onLongPress: ((Int) -> Unit)? = null,
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
+        decisionResolved: Boolean = false,
         onDecisionSelect: ((com.xlm.aperiolite.core.AssistantDecision.Option) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
         onVariantStep: ((Int, Int) -> Unit)? = null) {
@@ -12821,7 +12830,9 @@ class MainActivity : ComponentActivity() {
                         }
                         if (decision != null && !live && onDecisionSelect != null) {
                             Spacer(Modifier.height(10.dp))
-                            AssistantDecisionCard(decision.card, onDecisionSelect)
+                            AssistantDecisionCard(decision.card,
+                                enabled = !decisionResolved,
+                                onSelect = onDecisionSelect)
                         }
                         if (parts != null && decision == null) {
                             Text(if (showRaw) "收起原始结果 ▴"
