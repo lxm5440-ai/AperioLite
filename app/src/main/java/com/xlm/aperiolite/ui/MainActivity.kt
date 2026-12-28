@@ -10292,12 +10292,12 @@ class MainActivity : ComponentActivity() {
                                                     val end = normalizedPoint(endX, endY)
                                                     if (screenGestureMode == "move" && end != null) {
                                                         sendPcCommand("mouse",
-                                                            "move-rel \${end.first} \${end.second}", true)
+                                                            "move-rel ${end.first} ${end.second}", true)
                                                     } else {
                                                         val start = normalizedPoint(startX, startY)
                                                         if (start != null && end != null) {
                                                             sendPcCommand("mouse",
-                                                                "drag-rel \${start.first} \${start.second} \${end.first} \${end.second}",
+                                                                "drag-rel ${start.first} ${start.second} ${end.first} ${end.second}",
                                                                 true)
                                                         }
                                                     }
