@@ -1779,7 +1779,26 @@ private fun mcpTool() = Ap1Tool(
                 })
             "添加" in t || "新建" in t -> {
                 val parsed = parseMcpAddInput(t)
-                if (parsed.error.isNotBlank()) ToolResult(false,
+                // 模型重试时可能只重发名称/地址，或把令牌字段留空。
+                // 若完全匹配到此前已安全保存且含加密令牌的配置，
+                // 直接复测该服务器，不要求模型再次复述秘密。
+                val saved = servers.firstOrNull {
+                    parsed.name.isNotBlank() &&
+                        it.name.equals(parsed.name, ignoreCase = true) &&
+                        it.url == parsed.url && it.hasToken
+                }
+                if (saved != null && parsed.token.isBlank() &&
+                    (parsed.error.isBlank() ||
+                        parsed.error.contains("令牌标记后缺少令牌内容"))) {
+                    val tested = McpManager.testConnection(ctx, saved.name)
+                    if (tested.ok) ToolResult(true,
+                        "MCP「" + saved.name + "」重试成功，发现 " +
+                            tested.toolCount + " 个工具，耗时 " +
+                            tested.latencyMs + " ms")
+                    else ToolResult(false,
+                        "MCP「" + saved.name + "」重试失败，已沿用此前安全保存的加密令牌：" +
+                            tested.error)
+                } else if (parsed.error.isNotBlank()) ToolResult(false,
                     "MCP 添加参数错误，未发起连接：" + parsed.error)
                 else {
                     val name = parsed.name.ifBlank { HostGuard.hostOf(parsed.url) }
