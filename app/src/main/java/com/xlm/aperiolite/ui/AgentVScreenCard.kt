@@ -77,8 +77,10 @@ internal fun AgentVScreenCard() {
                     if (error != null) status = error
                 }
             }
+            val resultStatus = status
             busy = false
             refresh()
+            status = resultStatus
         }
     }
     LaunchedEffect(Unit) { refresh() }
@@ -147,6 +149,5 @@ internal fun AgentVScreenCard() {
                 ) { Text("刷新状态") }
             }
         }
-        if (status.isNotBlank()) Text(status, color = Color(0xFF687789), fontSize = 11.sp)
     }
 }
