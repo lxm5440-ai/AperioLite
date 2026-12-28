@@ -1788,6 +1788,25 @@ private fun mcpTool() = Ap1Tool(
                     ToolResult(result.ok, result.message)
                 }
             }
+            listOf("重试", "重新连接", "重新测试").any { it in t } -> {
+                val server = servers.firstOrNull { it.name.isNotBlank() && it.name in t }
+                    ?: servers.firstOrNull {
+                        it.lastError.isNotBlank() || it.lastCheckedAtMs <= 0L
+                    }
+                    ?: servers.singleOrNull()
+                if (server == null) ToolResult(false,
+                    "没有可重试的 MCP 服务器；若有多个服务器，请说「重试MCP 服务器名称」")
+                else {
+                    val tested = McpManager.testConnection(ctx, server.name)
+                    if (tested.ok) ToolResult(true,
+                        "MCP「" + server.name + "」重试成功，发现 " +
+                            tested.toolCount + " 个工具，耗时 " +
+                            tested.latencyMs + " ms")
+                    else ToolResult(false,
+                        "MCP「" + server.name + "」重试失败，凭据已沿用且未要求重新输入：" +
+                            tested.error)
+                }
+            }
             listOf("删除", "移除").any { it in t } -> {
                 val hit = servers.firstOrNull { it.name in t }
                 if (hit == null) ToolResult(false, "没找到这个 MCP 服务器，未删除")
