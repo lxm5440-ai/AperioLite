@@ -415,6 +415,8 @@ fun AccountConnectorCenter(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         when {
+                            gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() ->
+                                startMailOneTap(MailConnectorFacade.Provider.GMAIL)
                             gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ->
                                 expandedMailProvider = MailConnectorFacade.Provider.GMAIL
                             gmailReady ->
@@ -948,6 +950,19 @@ fun AccountConnectorCenter(
                                     modifier = Modifier.heightIn(min = 32.dp),
                                     shape = RoundedCornerShape(8.dp)
                                 ) { Text(if (isBusy) "检测中…" else "在线检测", fontSize = 11.sp) }
+                            }
+                            if (st.state == MailConnectorFacade.HealthState.CONNECTED &&
+                                st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onNotice("正在重新获取 Gmail 访问令牌…")
+                                        ctx.startActivity(Intent(ctx, GmailAuthorizationActivity::class.java))
+                                    },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 32.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) { Text("重新授权", fontSize = 11.sp) }
                             }
                             if (st.clientConfigured || st.state != MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG) {
                                 Text("断开", color = dangerColor, fontSize = 11.sp,
