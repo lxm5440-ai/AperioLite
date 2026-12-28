@@ -208,6 +208,16 @@ CASES = [
     ("代理开着吗", "clash", "status"),
     ("微信还在运行吗", "process-info", "微信"),
     ("不要关机了", "shutdown-cancel", ""),
+    # 上下文承接说法（无路径/指代词，参数在执行层承接上一结果）
+    ("把文件发给我", "file-get", ""), ("把截屏发给我", "file-get", ""),
+    ("把刚才的发给我", "file-get", ""), ("发送刚才的", "file-get", ""),
+    ("再发一次", "file-get", ""), ("我要刚才的", "file-get", ""),
+    ("把刚压缩的发给我", "file-get", ""),
+    ("打开刚才那个", "open", ""), ("打开截图", "open", ""),
+    ("查看刚才的", "open", ""), ("删掉刚才的", "delete-file", ""),
+    ("删除刚才那个文件", "delete-file", ""),
+    ("定位刚才的", "reveal", ""), ("算刚才的哈希", "file-hash", ""),
+    ("把剪贴板图片发给我", "file-get", ""),
 ]
 
 fails = []
@@ -259,3 +269,107 @@ for phrase in ("关机", "删除文件a.txt", "结束进程微信", "输入你�
     ok, r = pc.execute("shell", phrase)
     assert not ok and "确认" in r, (phrase, r)
 print("test_natural ok")
+
+
+# ---- 对话上下文承接：上一结果文件（真机「把截屏发给我」空路径回归）----
+import base64 as _b64
+import tempfile as _tf
+import time as _time
+
+_tmp = _tf.mkdtemp()
+for _d in ("AP2接收", "Downloads", "Desktop"):
+    os.makedirs(os.path.join(_tmp, _d))
+_shot = os.path.join(_tmp, "AP2接收", "电脑截屏-1228-150000.jpg")
+open(_shot, "wb").write(b"SHOTDATA")
+_dl = os.path.join(_tmp, "Downloads", "报告.pdf")
+open(_dl, "wb").write(b"PDFDATA")
+_old = os.path.join(_tmp, "Desktop", "旧.txt")
+open(_old, "w").write("old")
+_now = _time.time()
+os.utime(_old, (_now - 3600, _now - 3600))
+os.utime(_shot, (_now - 60, _now - 60))
+os.utime(_dl, (_now, _now))
+_real_home = pc.home_dir
+pc.home_dir = lambda: _tmp
+try:
+    def _send(phrase, confirmed=False):
+        ok, r = pc.execute("shell", phrase, confirmed)
+        return ok, (_b64.b64decode(r) if ok else r)
+
+    # 无上下文：明说要路径+列最近文件，绝不回「文件不存在：」空路径；
+    # 列完接「第一个发给我」承接最近列表
+    pc._ctx_reset()
+    ok, r = _send("把文件发给我")
+    assert not ok and "把路径发我" in r and "报告.pdf" in r, r
+    assert "文件不存在：" not in r, r
+    ok, r = _send("第一个发给我")
+    assert ok and r == b"PDFDATA", r
+    # 新对话/重启后把截屏发给我：AP2接收里最新截屏就是它
+    pc._ctx_reset()
+    ok, r = _send("把截屏发给我")
+    assert ok and r == b"SHOTDATA", r
+    # 刚截屏→发文件/发截屏都承接；刚下载后发文件承接下载，
+    # 发截屏仍走截屏槽不串
+    pc._ctx_reset()
+    pc._ctx_record("screenshot", "", True,
+                   "电脑截屏已存：%s（8B）" % _shot)
+    assert _send("把文件发给我")[1] == b"SHOTDATA"
+    pc._ctx_record("download", "", True,
+                   "电脑已下载到 %s（7B）" % _dl)
+    assert _send("把文件发给我")[1] == b"PDFDATA"
+    assert _send("把截屏发给我")[1] == b"SHOTDATA"
+    assert _send("把下载的发给我")[1] == b"PDFDATA"
+    # 打开刚才那个/定位/哈希解析到上一结果
+    arg, err = pc._resolve_natural_arg("open", "", "打开刚才那个")
+    assert err is None and arg == _dl, (arg, err)
+    ok, r = pc.execute("shell", "算刚才的哈希")
+    assert ok and "sha256" in r.lower(), r
+    # 删除刚才的：未确认闸门保留+回显目标+文件还在；确认才删；
+    # 删后不再自动承接下一个文件
+    ok, r = pc.execute("shell", "删掉刚才的")
+    assert not ok and "确认" in r and _dl in r and os.path.exists(_dl), r
+    ok, r = pc.execute("shell", "把刚才的移到回收站")
+    assert not ok and "确认" in r and os.path.exists(_dl), r
+    ok, r = pc.execute("shell", "删掉刚才的", confirmed=True)
+    assert ok and not os.path.exists(_dl), r
+    ok, r = _send("把文件发给我")
+    assert not ok and "把路径发我" in r, r
+    # 真流程：file-put 收到→发给我；压缩刚才的→发给我发 zip
+    pc._ctx_reset()
+    ok, r = pc.execute("file-put", "笔记.txt|" +
+                       _b64.b64encode(b"NOTE").decode())
+    assert ok, r
+    assert _send("把文件发给我")[1] == b"NOTE"
+    ok, r = pc.execute("shell", "压缩刚才的")
+    assert ok and ".zip" in r, r
+    ok, r = _send("把文件发给我")
+    assert ok and r[:2] == b"PK", r[:20]
+    # 最近文件→发给我发最新；找文件→发给我发找到的；
+    # 列文件→第N个承接列表（不抢上一结果）
+    open(_dl, "wb").write(b"PDFDATA")
+    os.utime(_dl, (_now + 10, _now + 10))
+    ok, r = pc.execute("shell", "最近文件")
+    assert ok and "报告.pdf" in r, r
+    assert _send("把文件发给我")[1] == b"PDFDATA"
+    ok, r = pc.execute("shell", "找文件旧")
+    assert ok and "旧.txt" in r, r
+    assert _send("把文件发给我")[1] == b"old"
+    ok, r = pc.execute("shell", "列一下桌面文件，再把第一个发给我")
+    assert ok and _b64.b64decode(r.splitlines()[-1]) == b"old", r
+    # 复制刚才的到下载/改名承接源文件
+    pc._ctx_record("download", "", True,
+                   "电脑已下载到 %s（7B）" % _dl)
+    ok, r = pc.execute("shell", "复制刚才的到下载")
+    assert not ok and "已存在" in r, r  # 源已在下载，不覆盖假报
+    ok, r = pc.execute("shell", "把刚才的复制一份")
+    assert ok and "副本" in r, r
+    # 结构化 file-get 空路径同样承接/明说，不回空路径
+    ok, r = pc.execute("file-get", "")
+    assert ok and _b64.b64decode(r), r
+    pc._ctx_reset()
+    ok, r = pc.execute("file-get", "")
+    assert not ok and "把路径发我" in r and "文件不存在：" not in r, r
+    print("test_context ok")
+finally:
+    pc.home_dir = _real_home
+    pc._ctx_reset()

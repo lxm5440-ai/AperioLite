@@ -805,6 +805,16 @@ def _execute_inner(kind, text, confirmed):
             return False, "列不了文件：" + str(e)
     if kind == "file-get":
         path = text.strip()
+        if _is_anaphor_target(path):
+            # 无路径/指代词承接上一结果文件（刚截屏/刚下载/最近文件）；
+            # 找不到明说要路径+列最近文件，不回空路径「文件不存在：」
+            path, _label = _ctx_pick(need_file=True)
+            if not path:
+                last, _l = _ctx_pick()
+                if last and os.path.isdir(last):
+                    return False, ("刚才的是文件夹：%s，file-get 只传"
+                                   "单个文件（文件夹先 zip）" % last)
+                return False, _no_ctx_msg("发")
         if os.path.isdir(path):
             return False, "这是文件夹，file-get 只传单个文件（文件夹先 zip）"
         if not os.path.isfile(path):
@@ -816,8 +826,10 @@ def _execute_inner(kind, text, confirmed):
             return True, base64.b64encode(f.read()).decode()
     if kind == "open":
         target = text.strip()
-        if not target:
-            return False, "说清打开什么（文件/文件夹/网址/程序）"
+        if _is_anaphor_target(target):
+            target, _label = _ctx_pick()
+            if not target:
+                return False, _no_ctx_msg("打开")
         if target.startswith(("http://", "https://")):
             import webbrowser
             if not webbrowser.open(target):

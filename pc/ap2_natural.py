@@ -295,6 +295,9 @@ def _parse_natural_one(t):
 
     # --- 剪贴板 ---
     if "剪贴板" in core and any(k in core for k in ("图片", "图")):
+        if any(k in core for k in ("发给我", "传给我", "发到手机",
+                                   "传到手机", "发过来", "传过来")):
+            return "file-get", ""
         p = _extract_path(t)
         if any(k in core for k in ("设", "把", "复制")) and p:
             return "clipboard-image", p
@@ -317,25 +320,44 @@ def _parse_natural_one(t):
             any(k in core for k in ("移", "扔", "删", "放", "丢")):
         return "trash-file", _extract_path(t) or _clean_target(
             _payload(core, ("把", "将")))
-    m = re.search(r"(?:把|将)?(.+?)(?:改名为|重命名为|改成|改名成)(.+)$", core)
-    if m and any(k in core for k in ("改名", "重命名")):
+    m = re.search(r"(?:把|将)?(.+?)(?:改名为|重命名为|命名为|改成|"
+                  r"改名成)(.+)$", core) or \
+        re.search(r"^(?:重命名|改名)(.+?)(?:为|成)(.+)$", core)
+    if m and any(k in core for k in ("改名", "重命名", "命名为")):
         old = _extract_path(m.group(1)) or _clean_target(m.group(1))
         new = _extract_path(m.group(2)) or _clean_target(m.group(2))
         if old and new and os.sep not in new and "/" not in new:
             new = os.path.join(os.path.dirname(old) or home_dir(), new)
         return "rename", "%s|%s" % (old, new)
-    m = re.search(r"(?:把|将)?(.+?)(?:复制到|拷贝到|复制一份到)(.+)$", core)
-    if m:
+    m = re.search(r"(?:把|将)?(.+?)(?:复制到|拷贝到|复制一份到|"
+                  r"移动到|移到)(.+)$", core) or \
+        re.search(r"^(?:复制|拷贝|移动)(.+?)到(.+)$", core)
+    if m and ("移动" not in core and "移到" not in core or any(
+            k in core for k in ("刚才", "那个", "这个", "它"))
+            or _extract_path(t) or any(k in m.group(2)
+                                       for k, _n in _NATURAL_DIRS)):
+        # 移动只认文件语境（鼠标移到100,200 是鼠标，不是移动文件）
+        kind_move = "移动" in core or "移到" in core
         src = _extract_path(m.group(1)) or _clean_target(m.group(1))
         dst_raw = _clean_target(m.group(2))
         dst = _extract_path(m.group(2)) or (
             _natural_dir(dst_raw) if any(k in dst_raw for k, _ in
                                          _NATURAL_DIRS) else
             os.path.join(home_dir(), dst_raw))
-        return "copy-file", "%s|%s" % (src, dst)
+        return ("rename" if kind_move else "copy-file"), \
+            "%s|%s" % (src, dst)
+    m = re.search(r"(?:把|将)?(.+?)复制一份$", core) or \
+        re.search(r"^复制一份(.+)$", core)
+    if m:
+        return "copy-file", (_extract_path(m.group(1)) or
+                             _clean_target(m.group(1))) + "|"
     if any(k in core for k in ("解压", "解压缩")):
         return "unzip", _extract_path(t) or ""
-    if any(k in core for k in ("压缩", "打包成zip", "打成zip", "zip一下")):
+    if any(k in core for k in ("压缩", "打包成zip", "打成zip", "zip一下")) \
+            and not (any(k in core for k in ("发给我", "传给我",
+                                             "发到手机", "传到手机"))
+                     and any(k in core for k in ("刚压缩", "已压缩",
+                                                 "压缩包", "压缩的"))):
         p = _extract_path(t)
         if not p:
             m = re.search(r"(?:把|将)?(.+?)(?:文件夹)?(?:压缩|打包)", core) or \
@@ -357,16 +379,26 @@ def _parse_natural_one(t):
             name = os.path.join(_natural_dir(core), name)
         return "mkdir", name
     if any(k in core for k in ("哈希", "校验值", "md5", "sha1", "sha256",
-                               "sha512")) and _extract_path(t):
+                               "sha512")) and (_extract_path(t) or any(
+            k in core for k in ("刚才", "那个", "这个", "它"))):
         algo = next((a for a in ("md5", "sha1", "sha512", "sha256")
                      if a in low), "")
-        return "file-hash", _extract_path(t) + ("|" + algo if algo else "")
+        return "file-hash", (_extract_path(t) or "") + \
+            ("|" + algo if algo else "")
     if any(k in core for k in ("所在文件夹", "在哪个文件夹", "定位文件",
-                               "文件夹中显示", "打开所在位置", "定位一下")):
+                               "文件夹中显示", "打开所在位置", "定位一下")) \
+            or ("定位" in core and any(k in core for k in
+                                       ("刚才", "那个", "这个", "它",
+                                        "下载的", "截屏", "截图",
+                                        "上一个", "上次"))):
         return "reveal", _extract_path(t) or ""
     if any(k in core for k in ("删除文件", "删掉", "删了", "永久删除",
                                "把文件删")) or \
-            (re.search(r"删", core) and _extract_path(t)):
+            (re.search(r"删", core) and (_extract_path(t) or any(
+                k in core for k in ("刚才", "刚刚", "那个", "这个", "它",
+                                    "截屏", "截图", "下载的", "上一个",
+                                    "上次", "第一个", "第二个",
+                                    "第三个", "最后一个")))):
         return "delete-file", _extract_path(t) or ""
     if any(k in core for k in ("最近文件", "最近改", "最近打开", "最近修改",
                                "最近动过", "新文件")) or \
@@ -377,16 +409,28 @@ def _parse_natural_one(t):
             arg += "|" + days.group(1)
         return "recent-files", arg
     if any(k in core for k in ("文件夹多大", "占多少空间", "目录大小",
-                               "文件夹大小", "多大空间", "占了多少")):
+                               "文件夹大小", "多大空间", "占了多少")) or \
+            (any(k in core for k in ("刚才", "那个", "这个"))
+             and any(k in core for k in ("多大", "大小"))):
         p = _extract_path(t)
+        if not p and any(k in core for k in ("刚才", "那个", "这个")):
+            return "dir-size", ""
         return "dir-size", p or _natural_dir(core)
     # 发文件到手机 / 我要某文件
     if any(k in core for k in ("发到手机", "传到手机", "发送到手机",
                                "传给手机", "发给我", "传给我", "发过来",
-                               "传过来", "发我", "传我", "发文件")):
+                               "传过来", "发我", "传我", "发文件")) or \
+            re.match(r"^(发送|传|发)(刚才|刚刚|那个|这个|它|文件|截屏|"
+                     r"截图|上次|上一个|第.+个|最后一个)", core) or \
+            re.match(r"^(再发|重新发|重发)(一次|一遍|给我)?$", core) or \
+            re.search(r"(刚才|刚刚|那个|这个|它).{0,3}(发|传)(给我|到手机)",
+                      core):
         return "file-get", _extract_path(t) or ""
-    if re.match(r"^(我要|给我|拿一下|取一下)", core) and _extract_path(t):
-        return "file-get", _extract_path(t)
+    if re.match(r"^(我要|给我|拿一下|取一下)", core) and (
+            _extract_path(t) or any(k in core for k in (
+                "刚才", "刚刚", "那个", "这个", "它", "文件", "截屏",
+                "截图", "第一个", "最后一个"))):
+        return "file-get", _extract_path(t) or ""
     # 下载到电脑（有网址才算；「下载文件夹」是列文件）
     url = _extract_url(t)
     if url and any(k in core for k in ("下载", "下到电脑", "保存到电脑")):
@@ -602,6 +646,17 @@ def _parse_natural_one(t):
                              "网上搜", "浏览器搜一下", "浏览器搜",
                              "百度一下", "谷歌一下", "必应搜"))
         return "browser-search", _clean_target(kw)
+    if re.search(r"(打开|查看|看看|看一下|启动)(刚才|刚刚|那个|这个|它|"
+                 r"截屏|截图|下载的|第[一二三四五六七八九十\d]+个|"
+                 r"最后一个)", core) or \
+            re.search(r"把(刚才|刚刚|那个|这个|它|截屏|截图|文件|"
+                      r"第[一二三四五六七八九十\d]+个|最后一个)"
+                      r"(文件|图)?(打开|查看)", core) or \
+            re.match(r"^(第[一二三四五六七八九十\d]+个|最后一个)"
+                     r"(文件)?(打开|查看)$", core) or \
+            re.match(r"^(刚才|刚刚|截屏|截图|下载的|那个|这个|上一个)"
+                     r".{0,4}(打开|查看)$", core):
+        return "open", _extract_path(t) or ""
     # 列文件（桌面文件先于截屏；查看桌面是截屏在下面）
     if not core.startswith(("打开", "启动")) and any(
             k in core for k in ("桌面文件", "桌面有什么", "桌面上有什么",
@@ -649,11 +704,350 @@ def _parse_natural_one(t):
     return None
 
 
+# ---------- 对话上下文承接：上一结果文件 ----------
+# 真机：「截屏」后说「把截屏发给我」回「文件不存在：」空路径——
+# 自然语言层只映射 kind、参数为空，execute 又不记上一结果。
+# 这里中央记：execute 成功后按 kind 把结果文件记进 _CTX
+# （截屏/下载/收到/压缩等分槽 + 最近/搜索/列文件的结果列表），
+# 无路径或说「刚才那个/它/第N个/截屏/下载的」时承接上一结果；
+# 找不到明说要路径并列最近文件（列完记成列表，接「第一个发给我」）。
+# 删除/回收站等确认类只解析目标，确认闸门照旧在 execute()。
+_CTX_LOCK = threading.Lock()
+_CTX = {"last": "", "label": "", "files": [], "files_label": "",
+        "slots": {}}
+_ANAPHOR_WORDS = ("刚才", "刚刚", "上一个", "上次", "那个", "这个", "它",
+                  "刚截的", "刚下载的", "刚收到的", "刚压缩的",
+                  "刚解压的", "刚复制的", "刚找到的", "下载的",
+                  "最近的", "最新的", "截屏", "截图", "文件", "图",
+                  "图片", "压缩包")
+
+
+def _ctx_remember(paths, label, slot=None, as_last=True, as_files=False):
+    paths = [os.path.abspath(os.path.expanduser(x)) for x in paths
+             if x and os.path.exists(os.path.expanduser(x))]
+    if not paths:
+        return
+    with _CTX_LOCK:
+        if as_files:
+            _CTX["files"] = paths[:50]
+            _CTX["files_label"] = label
+        if as_last:
+            _CTX["last"] = paths[0]
+            _CTX["label"] = label
+        if slot:
+            _CTX["slots"][slot] = paths[0]
+
+
+def _ctx_forget(path):
+    if not path:
+        return
+    path = os.path.abspath(os.path.expanduser(path))
+    with _CTX_LOCK:
+        if _CTX["last"] == path:
+            _CTX["last"] = ""
+            _CTX["label"] = ""
+        _CTX["files"] = [x for x in _CTX["files"] if x != path]
+        _CTX["slots"] = {k: v for k, v in _CTX["slots"].items()
+                         if v != path}
+
+
+def _ctx_reset():
+    with _CTX_LOCK:
+        _CTX.update({"last": "", "label": "", "files": [],
+                     "files_label": "", "slots": {}})
+
+
+def _recent_disk_files(limit=5):
+    """最近文件候选：AP2接收/下载/桌面顶层按修改时间新→旧。"""
+    seen, out = set(), []
+    for d in (recv_dir(), _natural_dir("下载"), _natural_dir("桌面")):
+        try:
+            names = os.listdir(d)
+        except Exception:
+            continue
+        for n in names:
+            if n.startswith(".download-"):
+                continue
+            f = os.path.join(d, n)
+            rp = os.path.realpath(f)
+            if rp in seen or not os.path.isfile(f):
+                continue
+            seen.add(rp)
+            try:
+                out.append((os.path.getmtime(f), f))
+            except OSError:
+                pass
+    out.sort(reverse=True)
+    return [f for _t, f in out[:limit]]
+
+
+def _latest_screenshot_on_disk():
+    """电脑重启/新对话后槽里没截屏：AP2接收里最新的电脑截屏就是它。"""
+    try:
+        cands = [os.path.join(recv_dir(), n)
+                 for n in os.listdir(recv_dir())
+                 if n.startswith("电脑截屏-")
+                 and os.path.isfile(os.path.join(recv_dir(), n))]
+    except Exception:
+        return ""
+    if not cands:
+        return ""
+    return max(cands, key=lambda f: os.path.getmtime(f))
+
+
+def _ctx_pick(hint=None, index=None, need_file=False):
+    """按提示挑上一结果：(路径, 说明)；挑不到 ("", "")。
+    index=第N个（0起，-1=最后一个）；hint=screenshot/download/
+    received/clipboard/image/recent。"""
+    with _CTX_LOCK:
+        last, label = _CTX["last"], _CTX["label"]
+        files = [x for x in _CTX["files"] if os.path.exists(x)]
+        files_label = _CTX["files_label"]
+        slots = dict(_CTX["slots"])
+    def usable(p):
+        return p and os.path.exists(p) and \
+            (not need_file or os.path.isfile(p))
+    if index is not None:
+        if files and -len(files) <= index < len(files):
+            p = files[index]
+            return (p, files_label or "上一结果") if usable(p) else ("", "")
+        if index in (0, -1) and usable(last):
+            return last, label
+        return "", ""
+    if hint == "screenshot":
+        p = slots.get("screenshot") or _latest_screenshot_on_disk()
+        return (p, "刚截屏") if usable(p) else ("", "")
+    if hint in ("download", "received", "clipboard"):
+        p = slots.get(hint, "")
+        return (p, label or "上一结果") if usable(p) else ("", "")
+    if hint == "image":
+        for p in (last, slots.get("screenshot", ""),
+                  slots.get("clipboard", "")) + tuple(files):
+            if usable(p) and os.path.splitext(p)[1].lower() in (
+                    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
+                return p, label or "上一张图"
+        p = _latest_screenshot_on_disk()
+        return (p, "刚截屏") if usable(p) else ("", "")
+    if hint == "recent":
+        if usable(last):
+            return last, label
+        if files and usable(files[0]):
+            return files[0], files_label or "最近文件"
+        return "", ""
+    return (last, label) if usable(last) else ("", "")
+
+
+def _no_ctx_msg(what="发"):
+    """承接不到：明说要路径+列最近文件；列出的记成列表，
+    用户接着说「第一个发给我」就能承接。绝不回空路径报错。"""
+    recent = _recent_disk_files(5)
+    if recent:
+        _ctx_remember(recent, "最近文件", as_last=False, as_files=True)
+        lines = ["还不知道要%s哪个文件（这次对话还没产生或找到文件，"
+                 "没有可承接的上一结果）。把路径发我，如"
+                 "「把桌面上的a.txt发给我」；最近的文件有这些，"
+                 "说「第一个发给我」也行：" % what]
+        for i, f in enumerate(recent, 1):
+            lines.append("%d. %s（%s）" % (
+                i, f, time.strftime(
+                    "%m-%d %H:%M", time.localtime(os.path.getmtime(f)))))
+        return "\n".join(lines)
+    return ("还不知道要%s哪个文件（这次对话还没产生或找到文件，"
+            "最近也没找到文件）。把路径发我，如"
+            "「把桌面上的a.txt发给我」。" % what)
+
+
+_RESULT_PATH_RULES = (
+    # (kind, 结果正则, 说明, 槽)
+    ("screenshot", r"电脑截屏已存：(.+?)（[^（）]*）", "刚截屏",
+     "screenshot"),
+    ("download", r"电脑已下载到 (.+?)（[^（）]*）", "刚下载", "download"),
+    ("file-put", r"电脑已收到 (.+)$", "刚收到的文件", "received"),
+    ("zip", r"已压缩 \d+ 个文件到 (.+?)（[^（）]*）", "刚压缩的", None),
+    ("unzip", r"已解压 \d+ 个文件到 (.+)$", "刚解压的文件夹", None),
+    ("mkdir", r"已建文件夹：(.+)$", "刚建的文件夹", None),
+    ("rename", r"已改名：.+ → (.+)$", "改名后的文件", None),
+    ("copy-file", r"已复制到 (.+?)（[^（）]*）", "刚复制的文件", None),
+    ("clipboard-image", r"剪贴板图片已存：(.+?)（[^（）]*）",
+     "剪贴板图片", "clipboard"),
+)
+
+
+def _ctx_record(kind, text, ok, result):
+    """execute 成功后记上一结果文件；失败/确认拒绝不记。
+    解析不到路径就跳过，绝不因记上下文拖垮主功能。"""
+    if not ok:
+        return
+    try:
+        result = str(result or "")
+        if kind in ("delete-file", "trash-file"):
+            _ctx_forget(text.strip())
+            return
+        if kind == "recent-files":
+            paths = [m.group(1).strip() for m in re.finditer(
+                r"^\d\d-\d\d \d\d:\d\d\s+\S+\s+(.+)$",
+                result, re.M)]
+            paths = [x for x in paths if os.path.exists(x)]
+            if paths:
+                _ctx_remember(paths, "最近文件里最新的",
+                              slot="recent", as_files=True)
+            return
+        if kind == "file-search":
+            paths = [ln.strip() for ln in result.splitlines()
+                     if os.path.exists(ln.strip())]
+            if paths:
+                _ctx_remember(
+                    paths, "刚找到的文件" if len(paths) == 1
+                    else "搜索结果第一个", as_files=True)
+            return
+        if kind == "list":
+            lines = result.splitlines()
+            if lines and os.path.isdir(lines[0].strip()):
+                base = lines[0].strip()
+                entries = [os.path.join(base, ln.rstrip("/"))
+                           for ln in lines[1:]
+                           if ln and not ln.startswith("（共")]
+                entries = [x for x in entries if os.path.exists(x)]
+                if entries:  # 列文件只记列表供「第N个」，不抢上一结果
+                    _ctx_remember(entries, "刚列出的文件",
+                                  as_last=False, as_files=True)
+            return
+        for k, pat, label, slot in _RESULT_PATH_RULES:
+            if kind == k or (kind in ("voice-command",
+                                      "screenshot-translate")
+                             and k == "screenshot"):
+                m = re.search(pat, result, re.M)
+                if m and os.path.exists(m.group(1).strip()):
+                    if kind == "rename":
+                        _ctx_forget(text.split("|")[0].strip())
+                    _ctx_remember([m.group(1).strip()], label, slot=slot)
+                    return
+        if kind in ("file-get", "open", "reveal", "file-hash",
+                    "dir-size", "clipboard-image"):
+            p = text.split("|")[0].strip()
+            if p and os.path.exists(os.path.expanduser(p)):
+                _ctx_remember([p], "刚才那个文件")
+    except Exception:
+        pass
+
+
+def _phrase_index(t):
+    """第N个/最后一个 -> 0起下标；无则 None。"""
+    if "最后一个" in t or "最后那个" in t:
+        return -1
+    m = re.search(r"第([一二三四五六七八九十\d]+)个", t)
+    if not m:
+        return None
+    s = m.group(1)
+    if s.isdigit():
+        return int(s) - 1
+    if s == "十":
+        return 9
+    if "十" in s:
+        a, _, b = s.partition("十")
+        return (_CN_NUM.get(a, 1) if a else 1) * 10 + \
+            _CN_NUM.get(b, 0) - 1
+    return _CN_NUM.get(s, 1) - 1
+
+
+def _phrase_hint(t):
+    if any(k in t for k in ("截屏", "截图")):
+        return "screenshot"
+    if "剪贴板" in t:
+        return "clipboard"
+    if any(k in t for k in ("刚下载", "下载的", "下载下来")):
+        return "download"
+    if any(k in t for k in ("刚收到", "收到的")):
+        return "received"
+    if any(k in t for k in ("最近的", "最近文件", "最新的")):
+        return "recent"
+    if any(k in t for k in ("图片", "把图", "这张图", "那张图")):
+        return "image"
+    return None
+
+
+def _is_anaphor_target(target):
+    """参数是不是指代词而非真路径（空/刚才的/~/刚才的/第二个…）。"""
+    target = (target or "").strip()
+    if not target:
+        return True
+    if os.path.exists(os.path.expanduser(target)):
+        return False
+    base = os.path.basename(target.rstrip("/\\"))
+    if base in _ANAPHOR_WORDS or target in _ANAPHOR_WORDS:
+        return True
+    if re.fullmatch(r"第[一二三四五六七八九十\d]+个(文件|图)?", base):
+        return True
+    return any(k in base for k in (
+        "刚才", "刚刚", "那个文件", "这个文件", "下载的文件",
+        "移到回收站", "所在文件夹"))
+
+
+_CTX_KINDS = {"file-get": ("发", True), "open": ("打开", False),
+              "reveal": ("定位", False), "delete-file": ("删", True),
+              "trash-file": ("移到回收站", False),
+              "zip": ("压缩", False), "unzip": ("解压", True),
+              "file-hash": ("算哈希", True),
+              "dir-size": ("看大小", False),
+              "clipboard-image": ("设剪贴板图片", True)}
+
+
+def _resolve_natural_arg(kind, arg, phrase):
+    """无路径/指代词承接上一结果。返回 (参数, 错误文案或 None)。
+    真路径原样放行；确认类只解析目标，闸门仍在 execute()。"""
+    if kind in ("copy-file", "rename"):
+        src, _, dst = (arg or "").partition("|")
+        if _is_anaphor_target(src):
+            p, _label = _ctx_pick(_phrase_hint(phrase),
+                                  _phrase_index(phrase))
+            if not p:
+                return arg, _no_ctx_msg("复制" if kind == "copy-file"
+                                        else "改名")
+            src = p
+        if _is_anaphor_target(dst):
+            p, _label = _ctx_pick()
+            if p and os.path.isdir(p):
+                dst = os.path.join(p, os.path.basename(src))
+            elif kind == "copy-file" and not dst:
+                stem, ext = os.path.splitext(src)
+                dst = stem + "-副本" + ext
+                i = 2
+                while os.path.exists(dst):
+                    dst = "%s-副本%d%s" % (stem, i, ext)
+                    i += 1
+        if kind == "rename" and os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
+        return src + "|" + dst, None
+    if kind not in _CTX_KINDS:
+        return arg, None
+    what, need_file = _CTX_KINDS[kind]
+    target, sep, rest = (arg or "").partition("|")
+    if not _is_anaphor_target(target):
+        return arg, None
+    # 剪贴板图片发给我：槽里没有就先把剪贴板图片存下来再发
+    if kind == "file-get" and _phrase_hint(phrase) == "clipboard" \
+            and not _ctx_pick("clipboard", need_file=True)[0]:
+        ok, _r = execute("clipboard-image", "", False)
+        if not ok:
+            return arg, _r
+    p, _label = _ctx_pick(_phrase_hint(phrase), _phrase_index(phrase),
+                          need_file=need_file)
+    if not p:
+        # 上一结果是文件夹但要发单个文件：明说，不回空路径
+        last, _l = _ctx_pick(_phrase_hint(phrase),
+                             _phrase_index(phrase))
+        if last and os.path.isdir(last) and need_file:
+            return arg, ("刚才的是文件夹：%s，%s只处理单个文件；"
+                         "说「压缩刚才的」打成 zip 再发" % (last, what))
+        return arg, _no_ctx_msg(what)
+    return p + (sep + rest if sep else ""), None
+
+
 _NATURAL_HELP = (
     "这句我没听懂，没执行。可以这样说：看下电脑状态、电脑在吗、"
     "列一下桌面文件、截屏、看进程、磁盘、电量、网络、WiFi、开机多久、"
     "打开微信/记事本、打开浏览器、搜一下关键词、找文件报告、"
-    "把桌面上的a.txt发到手机、下载网址、音量调大/静音、亮度调暗、"
+    "把桌面上的a.txt发到手机、截屏后说把截屏发给我/把文件发给我（承接上一结果）、打开刚才那个、下载网址、音量调大/静音、亮度调暗、"
     "下一首、暂停、锁屏、关机（要确认）、结束进程微信、"
     "复制到剪贴板：你好、剪贴板里有什么、最近文件、压缩某文件、"
     "新建文件夹名字、clash状态/更新订阅、记住某事、朗读你好；"
@@ -704,7 +1098,18 @@ def _do_natural(text, confirmed):
                         "\n…（输出太长已截断，共 %d 字）" % len(out))
                 ok, res = rc == 0, out or ("退出码 %s" % rc)
         else:
-            ok, res = execute(item[0], item[1], confirmed)
+            arg, ctx_err = _resolve_natural_arg(item[0], item[1], part)
+            if ctx_err is not None:
+                ok, res = False, ctx_err
+            elif item[0] in CONFIRM_REQUIRED and not confirmed \
+                    and arg != item[1]:
+                # 承接了上一结果又是要确认的操作：闸门照旧拒绝，
+                # 并回显目标文件，用户确认时知道删/动的是哪个
+                ok, res = False, ("%s未在 AP2 确认，已拒绝（目标：%s）"
+                                  % (CONFIRM_REQUIRED[item[0]],
+                                     arg.split("|")[0]))
+            else:
+                ok, res = execute(item[0], arg, confirmed)
         ok_all = ok_all and ok
         lines.append(str(res))
     return ok_all, "\n".join(lines)
@@ -717,6 +1122,7 @@ def execute(kind, text, confirmed=False):
         if kind in CONFIRM_REQUIRED and not confirmed:
             return False, "%s未在 AP2 确认，已拒绝" % CONFIRM_REQUIRED[kind]
         ok, result = _execute_inner(kind, text, bool(confirmed))
+        _ctx_record(kind, text, ok, result)
     except subprocess.TimeoutExpired:
         ok, result = False, "执行超时，已停止（%s）" % kind
     except Exception as e:
