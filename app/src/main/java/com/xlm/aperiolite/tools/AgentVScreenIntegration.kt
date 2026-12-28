@@ -137,7 +137,7 @@ internal object AgentVScreenIntegration {
     private fun isLoopbackMcpUrl(raw: String): Boolean = runCatching {
         val uri = java.net.URI(raw)
         uri.scheme == "http" &&
-            uri.host?.lowercase() in setOf("127.0.0.1", "localhost", "::1") &&
+            uri.host?.lowercase()?.let { it in setOf("127.0.0.1", "localhost", "::1") } == true &&
             uri.path.trimEnd('/') == "/mcp" &&
             uri.userInfo == null && uri.query == null && uri.fragment == null
     }.getOrDefault(false)
