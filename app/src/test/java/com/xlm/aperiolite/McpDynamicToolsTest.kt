@@ -43,6 +43,16 @@ class McpDynamicToolsTest {
     }
 
 
+    @Test fun repeatableRemoteFlagsNormalizeToStringArrays() {
+        val raw = """{"type":"object","properties":{"app":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}],"description":"Repeat this flag for multiple apps"}},"required":["app"]}"""
+        val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
+        val app = safe.optJSONObject("properties")!!.optJSONObject("app")!!
+        assertEquals("array", app.optString("type"))
+        assertEquals("string", app.optJSONObject("items")!!.optString("type"))
+        assertEquals(1, safe.optJSONArray("required")!!.length())
+        assertEquals("app", safe.optJSONArray("required")!!.optString(0))
+    }
+
     @Test fun nestedObjectAndArraySchemasRemainUsableWithinBounds() {
         val raw = """{"type":"object","properties":{"filter":{"type":"object","properties":{"owner":{"type":"string"}},"required":["owner"]},"tags":{"type":"array","items":{"type":"string"}}}}"""
         val safe = JSONObject(McpDynamicTools.safeInputSchema(raw))
