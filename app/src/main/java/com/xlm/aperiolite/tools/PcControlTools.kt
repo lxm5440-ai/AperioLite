@@ -1453,7 +1453,7 @@ private class PcFileTransferTool : PcToolBase(
         if (paymentConfirmNeeded(nameEn, text))
             return ToolResult(false, "这一步未确认，未从电脑取文件")
         val cmd = parse(unwrapModelText(text), strict = false)
-            ?: return ToolResult(false, usage)
+            ?: return ToolResult(false, "没取成：告诉我电脑上的文件完整路径")
         if (cmd.refusal.isNotEmpty()) return ToolResult(false, cmd.refusal)
         if (cmd.kind != "file-get") return super.run(ctx, text)
         if (Stop.shouldAbort())
