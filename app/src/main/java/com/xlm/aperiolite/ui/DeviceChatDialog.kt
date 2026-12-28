@@ -382,15 +382,38 @@ fun DeviceChatDialog(
                         DeviceChatBubble(
                             msg = msg,
                             onRetry = {
-                                if (msg.hasAttachment()) {
-                                    sendFileMsg(
+                                when {
+                                    msg.hasAttachment() -> sendFileMsg(
                                         msg.attachmentName,
                                         msg.attachmentPath,
                                         msg.attachmentSize,
                                         existingId = msg.id
                                     )
-                                } else {
-                                    sendTextMsg(existing = msg)
+                                    msg.text.startsWith("[指令] ") -> {
+                                        val cmd = msg.text.removePrefix("[指令] ").trim()
+                                        DeviceChatStore.updateStatus(ctx, peer.id, msg.id, DeviceMsgStatus.SENDING)
+                                        refreshMessages()
+                                        AppExecutors.launch {
+                                            val (ok, replyText) = DeviceLink.sendCommand(
+                                                store, peer, "agent-task", cmd, requestId = msg.id
+                                            )
+                                            DeviceChatStore.updateStatus(
+                                                ctx, peer.id, msg.id,
+                                                if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
+                                            )
+                                            if (replyText.isNotBlank()) {
+                                                DeviceChatStore.appendIncomingText(
+                                                    ctx, peer.id, "${msg.id}_reply", replyText
+                                                )
+                                            }
+                                            mainHandler.post {
+                                                online = if (ok) true else online
+                                                statusTip = replyText.ifBlank { if (ok) "指令已执行" else "指令失败" }
+                                                refreshMessages()
+                                            }
+                                        }
+                                    }
+                                    else -> sendTextMsg(existing = msg)
                                 }
                             },
                             onPreviewImage = { path -> previewImagePath = path },
