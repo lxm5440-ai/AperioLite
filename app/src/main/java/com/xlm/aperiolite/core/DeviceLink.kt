@@ -326,26 +326,36 @@ object DeviceLink {
             }
             DatagramSocket().use { sock ->
                 sock.broadcast = true
-                sock.soTimeout = 400
                 val msg = ("AP2DISCOVER " + store.deviceId).toByteArray()
-                listOf("255.255.255.255").forEach { host ->
-                    runCatching {
-                        sock.send(DatagramPacket(msg, msg.size,
-                            InetAddress.getByName(host), DISCOVER_PORT))
-                    }.onFailure { AppLog.swallowed("DeviceLink", it) }
-                }
-                // 本机网段广播再补一发（部分路由器不转发全网广播）
+                // 收集全网广播和本机网段广播地址；发现窗口内每 700ms
+                // 补发一次，避免首次广播恰逢 Wi-Fi 唤醒/路由器丢包。
+                // 同一地址只发一次/轮，回应仍按 IP 去重。
+                val targets = linkedSetOf("255.255.255.255")
                 NodeServer.lanAddresses().forEach { a ->
                     val ip = a.substringBefore(":").split(".")
-                    if (ip.size == 4) runCatching {
-                        val bcast = ip[0] + "." + ip[1] + "." + ip[2] + ".255"
-                        sock.send(DatagramPacket(msg, msg.size,
-                            InetAddress.getByName(bcast), DISCOVER_PORT))
-                    }.onFailure { AppLog.swallowed("DeviceLink", it) }
+                    if (ip.size == 4) {
+                        targets += ip[0] + "." + ip[1] + "." + ip[2] + ".255"
+                    }
                 }
-                val deadline = System.currentTimeMillis() + 2500
+                val deadline = System.currentTimeMillis() + 2800
+                var nextBroadcastAt = 0L
                 val buf = ByteArray(1024)
                 while (System.currentTimeMillis() < deadline) {
+                    val now = System.currentTimeMillis()
+                    if (now >= nextBroadcastAt) {
+                        targets.forEach { host ->
+                            runCatching {
+                                sock.send(DatagramPacket(msg, msg.size,
+                                    InetAddress.getByName(host), DISCOVER_PORT))
+                            }.onFailure {
+                                AppLog.swallowed("DeviceLink.discover.send", it)
+                            }
+                        }
+                        nextBroadcastAt = now + 700L
+                    }
+                    sock.soTimeout = minOf(400L,
+                        (deadline - System.currentTimeMillis())
+                            .coerceAtLeast(1L)).toInt()
                     try {
                         val p = DatagramPacket(buf, buf.size)
                         sock.receive(p)
@@ -356,7 +366,11 @@ object DeviceLink {
                         val addr = host + ":" + NodeServer.PORT
                         found[addr] = o.optString("name")
                             .ifEmpty { "Aperio 设备" }
-                    } catch (apErr: Exception) { AppLog.swallowed("DeviceLink", apErr); /* 超时继续等到截止 */ }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // 正常轮询超时：继续接收，直到发现窗口结束。
+                    } catch (apErr: Exception) {
+                        AppLog.swallowed("DeviceLink.discover.receive", apErr)
+                    }
                 }
             }
         } catch (e: Exception) { AppLog.swallowed("DeviceLink", e) }
