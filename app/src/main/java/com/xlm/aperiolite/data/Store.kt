@@ -1249,6 +1249,12 @@ class Store(ctx: Context) {
         get() = str("pc_remote_version", "")
         set(v) { sp.edit().putString("pc_remote_version", v.take(32)).apply() }
 
+    /** 最近一次从电脑端认证/心跳同步到的协议版本；-1 表示旧电脑端未上报。 */
+    var pcRemoteProtocol: Int
+        get() = runCatching { sp.getInt("pc_remote_protocol", -1) }
+            .getOrDefault(-1)
+        set(v) { sp.edit().putInt("pc_remote_protocol", v).apply() }
+
     // ---- 设备互连（手机/平板之间，陌生人凭临时邀请码连，见 core/DeviceLink） ----
     /** 本机互连身份：首次生成后不变，对方靠它认设备、重连不重复建条目。 */
     var deviceId: String
