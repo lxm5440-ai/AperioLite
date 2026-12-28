@@ -886,7 +886,7 @@ fun AccountConnectorCenter(
                             Text(
                                 when {
                                     st.state == MailConnectorFacade.HealthState.EXPIRED ->
-                                        "Gmail 短期访问令牌已过期。当前 Android 原生授权流程没有持久 Refresh Token，需要重新获取访问令牌。"
+                                        "Gmail 访问令牌已过期，AP 会先尝试 Google 系统授权缓存静默续期；只有授权被撤销或要求重新同意时才需要重新授权。"
                                     st.state == MailConnectorFacade.HealthState.CONNECTED &&
                                         st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank() ->
                                         "在线检测失败：${st.lastError}。这不等于本地授权记录已删除；可重新检测或重新授权。"

@@ -2,6 +2,10 @@ package com.xlm.aperiolite.tools
 
 import android.content.Context
 import android.util.Base64
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.ErrorText
 import com.xlm.aperiolite.core.SharedHttp
@@ -16,6 +20,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 
 /**
  * Gmail（Google OAuth 2.0）与 Outlook（Microsoft Entra / Graph）连接器。
@@ -345,9 +350,8 @@ object MailConnectorFacade {
                 accountEmail = email,
                 expiresAtMs = expiresAt,
                 lastError = lastErr,
-                summary = if (provider == Provider.GMAIL &&
-                    obj.optString("refreshTokenEnc").isBlank())
-                    "Gmail 短期访问令牌已过期；当前 Android 原生授权没有持久 Refresh Token，需要重新获取访问令牌"
+                summary = if (provider == Provider.GMAIL)
+                    "Gmail 访问令牌已过期；AP 将先尝试 Google 系统授权缓存静默续期，授权被撤销时才需要重新授权"
                 else "令牌已过期，需要刷新或重新授权"
             )
         }
@@ -817,11 +821,52 @@ object MailConnectorFacade {
         }
     }
 
+    /**
+     * Gmail 原生授权由 Google Play 服务维护授权会话。
+     * 用户已授予权限且未撤销时，重复 authorize() 可静默返回新 Access Token；
+     * 不需要用户手动刷新页面，也不要求把长期 Refresh Token 留在设备上。
+     * 仅在邮件工具的后台执行线程调用，最多等待 35 秒；若 Google 要求交互，
+     * 这里不擅自弹窗，交由连接器界面提供重新授权入口。
+     */
+    @Synchronized
+    private fun refreshGmailAccessTokenSilently(ctx: Context): Boolean {
+        val record = loadRecord(ctx, Provider.GMAIL)
+        val now = System.currentTimeMillis()
+        val expiresAt = record.optLong("expiresAtMs", 0L)
+        if (expiresAt > now + TOKEN_SKEW_MS) return true
+        val config = getConfig(ctx, Provider.GMAIL) ?: return false
+        val scopes = config.scopes
+            .filter { it.startsWith("https://www.googleapis.com/auth/gmail.") }
+            .ifEmpty { listOf("https://www.googleapis.com/auth/gmail.readonly") }
+            .map(::Scope)
+        return try {
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(scopes)
+                .build()
+            val result = Tasks.await(
+                Identity.getAuthorizationClient(ctx.applicationContext).authorize(request),
+                35L, TimeUnit.SECONDS
+            )
+            val token = result.accessToken.orEmpty().trim()
+            if (token.isBlank() || result.hasResolution()) return false
+            saveTokens(
+                ctx, Provider.GMAIL, accessToken = token,
+                refreshToken = "", expiresInSec = 3600L,
+                accountEmail = record.optString("accountEmail")
+            )
+        } catch (e: Exception) {
+            AppLog.swallowed("GmailSilentAuthorization", e)
+            false
+        }
+    }
+
     private fun readValidAccessToken(ctx: Context, provider: Provider): String? {
         var st = status(ctx, provider)
         if (st.state == HealthState.EXPIRED) {
             val (refreshed, _) = refreshAccessToken(ctx, provider)
-            if (!refreshed) return null
+            val recovered = refreshed ||
+                (provider == Provider.GMAIL && refreshGmailAccessTokenSilently(ctx))
+            if (!recovered) return null
             st = status(ctx, provider)
         }
         if (st.state != HealthState.CONNECTED) return null
