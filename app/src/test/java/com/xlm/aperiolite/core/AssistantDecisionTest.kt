@@ -22,6 +22,16 @@ class AssistantDecisionTest {
         assertNull(AssistantDecision.parse(missing))
     }
 
+    @Test fun screenSanitizationPreservesStructuredDecisionEnvelope() {
+        val raw = """先查清现有状态。
+            [[AP_DECISION]]{"title":"选择处理方式","options":[{"label":"保留","effect":"不覆盖现有内容。","choice":"保留原内容"},{"label":"替换","effect":"备份后写入新内容。","choice":"先备份再替换"}]}[[/AP_DECISION]]"""
+        val shown = ResultAudience.forScreen(raw)
+        val parsed = AssistantDecision.parse(shown)
+        assertNotNull("上屏清理不得剥掉决策协议标记", parsed)
+        assertEquals(2, parsed!!.card.options.size)
+        assertTrue(parsed.body.contains("先查清现有状态"))
+    }
+
     @Test fun incompleteStreamingMarkerDoesNotConsumeText() {
         assertNull(AssistantDecision.parse("正文 [[AP_DECISION]]{"))
     }
