@@ -5103,6 +5103,12 @@ class MainActivity : ComponentActivity() {
                 var loopLedgerHistory:
                     List<Pair<String, String>> = emptyList()
                 val loopHistoryBase = msgs.dropLast(1)
+                // startChat 在本地闭包中组装提示；这里独立构造任务语境，
+                // 不引用 streamChat 内部的局部变量，避免 Kotlin 作用域编译失败。
+                val taskContextQuery = msgs.asReversed()
+                    .asSequence().filter { it.role == "user" && it.text.isNotBlank() }
+                    .take(4).toList().asReversed()
+                    .joinToString("\n") { it.text }.takeLast(2400)
                 // loop 回模型入口（startChat 定义后赋值，
                 // onToolCall 经它互递归）：观察（无进展/
                 // 摘工具判定）+兜底真结果+路由+喂模型
