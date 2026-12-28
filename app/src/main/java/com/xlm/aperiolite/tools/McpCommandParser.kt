@@ -35,9 +35,9 @@ internal fun parseMcpAddInput(raw: String): McpAddInput {
     if (markerSeen && token.isBlank())
         return McpAddInput("", urlPart, "", "令牌标记后缺少令牌内容")
     var name = text.substring(0, urlMatch.range.first)
-    listOf("添加MCP", "添加mcp", "新建MCP", "添加", "新建", "MCP", "mcp")
+    listOf("添加MCP", "添加mcp", "新建MCP", "添加", "新建", "地址", "MCP", "mcp")
         .forEach { name = name.replace(it, " ") }
-    name = name.trim().trim('「', '」', '：', ':', ' ')
+    name = name.trim().trim('「', '」', '：', ':', '，', ',', '；', ';', ' ')
     if (name.isBlank()) name = runCatching {
         java.net.URI(urlPart).host.orEmpty()
     }.getOrDefault("")
