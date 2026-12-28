@@ -928,9 +928,10 @@ private class PcScreenTool : PcToolBase(
         val s = stripPolite(text)
         if (strict && "电脑" !in s) return null
         if (listOf("截屏", "截图").any { it in s }) return null
-        if (!listOf("查看桌面", "看桌面", "查看屏幕", "看屏幕",
-                "看看电脑屏幕", "电脑桌面", "电脑屏幕", "实时桌面")
-                .any { it in s }) return null
+        if (!listOf("查看电脑桌面", "看看电脑桌面", "看电脑桌面",
+                "查看电脑屏幕", "看看电脑屏幕", "看电脑屏幕",
+                "查看桌面", "看桌面", "查看屏幕", "看屏幕",
+                "实时桌面").any { it in s }) return null
         return PcCmd("screen-view", "", "获取电脑实时桌面画面")
     }
 
