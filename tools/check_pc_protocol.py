@@ -95,7 +95,7 @@ def main():
           "ap2_pc.py 又涨回巨型文件：%d 行（拆分后应 ≤1600）"
           % len(main_src.splitlines()))
     for mod in ("ap2_protocol.py", "ap2_handlers.py",
-                "ap2_transport.py"):
+                "ap2_transport.py", "ap2_natural.py"):
         check((PC / mod).is_file(), "缺拆分模块 pc/%s" % mod)
 
     tmp = tempfile.mkdtemp(prefix="ap2-protocol-check-")
