@@ -32,6 +32,9 @@ object ConversationContinuity {
     fun isShortFollowUp(raw: String): Boolean {
         val text = raw.trim().replace(trimPunctuation, "").trim()
         if (text.isEmpty()) return false
+        // 复用全仓已评测的追问形状判定（含否定/新动作保护），
+        // 再补「第二个也处理」「换一批」等明确续办口语。
+        if (RoutePriority.looksLikeFollowUp(raw)) return true
         if (text in exactFollowUps) return true
         return followUpPrefixes.any { text.startsWith(it) }
     }
