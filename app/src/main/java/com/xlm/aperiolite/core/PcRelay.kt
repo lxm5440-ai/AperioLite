@@ -681,10 +681,11 @@ object PcRelay {
         val capabilityError = refreshCapabilitiesIfNeeded()
         if (capabilityError != null) return false to capabilityError
         val latency = System.currentTimeMillis() - t0
+        val requestId = java.util.UUID.randomUUID().toString()
         val bodyBytes = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed)
             // 请求号去重：电脑端同号重试回放结果不重复执行
-            .put("requestId", java.util.UUID.randomUUID().toString())
+            .put("requestId", requestId)
             .toString().toByteArray(Charsets.UTF_8)
         return runCatching {
             val (builder, nonce) = signedReq("/command", "POST",
@@ -720,6 +721,11 @@ object PcRelay {
                         JSONObject(out)
                     }.getOrNull()?.takeIf { it.opt("ok") is Boolean }
                     if (structured != null) {
+                        val responseId = structured.optString("requestId")
+                        if (responseId.isNotBlank() && responseId != requestId) {
+                            return@use false to
+                                "电脑回执编号与本次命令不一致，未确认执行结果；为防重复执行，没有换路线重发"
+                        }
                         val ok = structured.optBoolean("ok")
                         val result = structured.optString("result")
                         return@use ok to result.ifBlank {
