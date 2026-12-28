@@ -3,6 +3,8 @@ package com.xlm.aperiolite.tools
 import android.content.Context
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.Store
+import com.xlm.aperiolite.data.SecretStore
+import com.xlm.aperiolite.BuildConfig
 import com.xlm.aperiolite.core.SharedHttp
 import com.xlm.aperiolite.core.AppLog
 import okhttp3.MediaType.Companion.toMediaType
@@ -59,7 +61,14 @@ internal object GithubConnector {
     }
 
     /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。 */
-    fun updateCredential(ctx: Context, username: String, token: String): Pair<Boolean, String> {
+    fun updateCredential(
+        ctx: Context,
+        username: String,
+        token: String,
+        refreshToken: String = "",
+        expiresInSeconds: Long = 0L,
+        refreshTokenExpiresInSeconds: Long = 0L
+    ): Pair<Boolean, String> {
         val cleanUser = username.trim()
         val cleanToken = token.trim()
         if (cleanUser.isEmpty()) return false to "请先填写 GitHub 用户名"
@@ -76,14 +85,33 @@ internal object GithubConnector {
         if (cleanToken.isNotEmpty() && store.accountSecret("github") != cleanToken) {
             return false to "令牌加密保存失败，请稍后重试"
         }
+        val encryptedRefresh = if (refreshToken.isNotBlank())
+            SecretStore.encrypt(refreshToken.trim())?.takeIf { it.isNotBlank() }
+                ?: return false to "GitHub Refresh Token 加密保存失败"
+        else ""
+        val expiry = if (encryptedRefresh.isNotBlank() && expiresInSeconds > 0L)
+            (System.currentTimeMillis() + expiresInSeconds * 1000L).toString() else ""
+        val refreshExpiry = if (encryptedRefresh.isNotBlank() && refreshTokenExpiresInSeconds > 0L)
+            (System.currentTimeMillis() + refreshTokenExpiresInSeconds * 1000L).toString() else ""
+        if (!Store.putStringSync(ctx, "github_oauth_refresh_token_enc", encryptedRefresh) ||
+            !Store.putStringSync(ctx, "github_oauth_access_expires_at", expiry) ||
+            !Store.putStringSync(ctx, "github_oauth_refresh_expires_at", refreshExpiry)) {
+            return false to "GitHub 令牌已保存，但自动续期信息保存失败，请重新连接"
+        }
+        Store.putStringSync(ctx, "github_oauth_refresh_retry_after", "")
         return true to "GitHub 凭据已加密保存"
     }
 
     /** 断开 GitHub 连接并清除本地加密凭据。 */
     fun disconnect(ctx: Context): Boolean {
-        return runCatching { Store(ctx).clearAccount("github"); true }
-            .onFailure { AppLog.swallowed("GithubConnector", it) }
-            .getOrDefault(false)
+        return runCatching {
+            Store(ctx).clearAccount("github")
+            Store.putStringSync(ctx, "github_oauth_refresh_token_enc", "")
+            Store.putStringSync(ctx, "github_oauth_access_expires_at", "")
+            Store.putStringSync(ctx, "github_oauth_refresh_expires_at", "")
+            Store.putStringSync(ctx, "github_oauth_refresh_retry_after", "")
+            true
+        }.onFailure { AppLog.swallowed("GithubConnector", it) }.getOrDefault(false)
     }
 
     /** 真实调用 GitHub /user 验证连接状态、令牌类型、权限范围及剩余额度。 */
@@ -224,8 +252,70 @@ internal object GithubConnector {
         return IssueInput(pair.first, pair.second, title, body)
     }
 
-    private fun token(ctx: Context): String =
-        Store(ctx).accountSecret("github").trim()
+    private fun token(ctx: Context): String {
+        val current = Store(ctx).accountSecret("github").trim()
+        if (current.isBlank()) return ""
+        val expiresAt = Store.liteString(ctx, "github_oauth_access_expires_at", "")
+            ?.toLongOrNull() ?: 0L
+        // PAT / 旧版不带过期时间的 OAuth 凭据不触碰；新 OAuth token 提前 3 分钟续期。
+        if (expiresAt <= 0L || expiresAt > System.currentTimeMillis() + 180_000L)
+            return current
+        return refreshOAuthTokenIfNeeded(ctx, current).ifBlank { current }
+    }
+
+    @Synchronized
+    private fun refreshOAuthTokenIfNeeded(ctx: Context, currentToken: String): String {
+        val expiresAt = Store.liteString(ctx, "github_oauth_access_expires_at", "")
+            ?.toLongOrNull() ?: return currentToken
+        if (expiresAt > System.currentTimeMillis() + 180_000L) return currentToken
+        val retryAfter = Store.liteString(ctx, "github_oauth_refresh_retry_after", "")
+            ?.toLongOrNull() ?: 0L
+        if (retryAfter > System.currentTimeMillis()) return currentToken
+        val clientId = Store.liteString(ctx, "github_oauth_client_id", "").orEmpty()
+            .ifBlank { BuildConfig.GITHUB_OAUTH_CLIENT_ID.trim() }
+        val refreshEnc = Store.liteString(ctx, "github_oauth_refresh_token_enc", "").orEmpty()
+        val refreshExpiry = Store.liteString(ctx, "github_oauth_refresh_expires_at", "")
+            ?.toLongOrNull() ?: 0L
+        val refresh = SecretStore.decrypt(refreshEnc)?.takeIf { it.isNotBlank() }
+        if (clientId.isBlank() || refresh == null ||
+            (refreshExpiry > 0L && refreshExpiry <= System.currentTimeMillis())) return currentToken
+        return when (val result = GithubOAuthDeviceFlow.refreshAccessToken(clientId, refresh)) {
+            is GithubOAuthDeviceFlow.PollResult.Authorized -> {
+                // GitHub refresh tokens rotate: persist the replacement before further network calls.
+                val nextRefresh = result.refreshToken.ifBlank { refresh }
+                val encrypted = SecretStore.encrypt(nextRefresh)?.takeIf { it.isNotBlank() }
+                if (encrypted == null || !Store.putStringSync(ctx,
+                        "github_oauth_refresh_token_enc", encrypted)) {
+                    AppLog.swallowed("GithubOAuthRefresh", IllegalStateException(
+                        "Rotated GitHub refresh token could not be persisted"))
+                    return currentToken
+                }
+                val checked = verifyConnection(ctx, result.accessToken)
+                if (!checked.ok || checked.login.isBlank()) {
+                    Store.putStringSync(ctx, "github_oauth_refresh_retry_after",
+                        (System.currentTimeMillis() + 60_000L).toString())
+                    return currentToken
+                }
+                val saved = updateCredential(ctx, checked.login, result.accessToken,
+                    nextRefresh, result.expiresInSeconds, result.refreshTokenExpiresInSeconds)
+                if (saved.first) {
+                    Store.putStringSync(ctx, "github_oauth_refresh_retry_after", "")
+                    result.accessToken
+                } else {
+                    AppLog.swallowed("GithubOAuthRefresh", IllegalStateException(saved.second))
+                    currentToken
+                }
+            }
+            else -> {
+                Store.putStringSync(ctx, "github_oauth_refresh_retry_after",
+                    (System.currentTimeMillis() + 60_000L).toString())
+                AppLog.swallowed("GithubOAuthRefresh", IllegalStateException(
+                    (result as? GithubOAuthDeviceFlow.PollResult.Failed)?.message
+                        ?: "GitHub refresh token expired or unavailable"))
+                currentToken
+            }
+        }
+    }
 
     private fun request(ctx: Context, method: String, path: String,
         body: JSONObject? = null): ToolResult {

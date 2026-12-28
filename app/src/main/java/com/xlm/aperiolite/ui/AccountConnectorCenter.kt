@@ -179,7 +179,11 @@ fun AccountConnectorCenter(
                             }
                             return@launch
                         }
-                        val saved = GithubConnector.updateCredential(ctx, status.login, poll.accessToken)
+                        val saved = GithubConnector.updateCredential(
+                            ctx, status.login, poll.accessToken,
+                            poll.refreshToken, poll.expiresInSeconds,
+                            poll.refreshTokenExpiresInSeconds
+                        )
                         runUi {
                             ghOAuthBusy = false
                             if (saved.first) {
@@ -396,7 +400,9 @@ fun AccountConnectorCenter(
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
-                        gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isBlank() -> "在线正常"
+                        gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() -> "检测失败"
+                        gmailSt.onlineCheckedAtMs > 0L -> "在线正常"
+                        gmailSt.state == MailConnectorFacade.HealthState.EXPIRED -> "需要续权"
                         gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已授权"
                         gmailReady -> "一键授权"
                         else -> "去配置"
@@ -876,13 +882,20 @@ fun AccountConnectorCenter(
                             )
                         } else {
                             Text(
-                                if (st.state == MailConnectorFacade.HealthState.CONNECTED)
-                                    if (st.onlineCheckedAtMs > 0L && st.lastError.isBlank())
+                                when {
+                                    st.state == MailConnectorFacade.HealthState.EXPIRED ->
+                                        "Gmail 短期访问令牌已过期。当前 Android 原生授权流程没有持久 Refresh Token，需要重新获取访问令牌。"
+                                    st.state == MailConnectorFacade.HealthState.CONNECTED &&
+                                        st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank() ->
+                                        "在线检测失败：${st.lastError}。这不等于本地授权记录已删除；可重新检测或重新授权。"
+                                    st.state == MailConnectorFacade.HealthState.CONNECTED &&
+                                        st.onlineCheckedAtMs > 0L ->
                                         "Gmail API 最近检测通过；可再次检测连接，或重新配置 OAuth 应用。"
-                                    else
+                                    st.state == MailConnectorFacade.HealthState.CONNECTED ->
                                         "本地授权已保存，但尚未确认 Gmail API 可用；请执行在线检测。"
-                                else
-                                    "应用配置已保存，下一步生成授权链接，在浏览器完成账号登录与授权。",
+                                    else ->
+                                        "应用配置已保存，下一步完成 Google 账号授权。"
+                                },
                                 color = subInkColor, fontSize = 11.sp, lineHeight = 15.sp
                             )
                         }

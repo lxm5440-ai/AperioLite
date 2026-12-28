@@ -21,7 +21,13 @@ internal object GithubOAuthDeviceFlow {
     )
 
     sealed interface PollResult {
-        data class Authorized(val accessToken: String, val scope: String) : PollResult
+        data class Authorized(
+            val accessToken: String,
+            val scope: String,
+            val refreshToken: String = "",
+            val expiresInSeconds: Long = 0L,
+            val refreshTokenExpiresInSeconds: Long = 0L
+        ) : PollResult
         data object Pending : PollResult
         data class SlowDown(val nextIntervalSeconds: Int) : PollResult
         data object Expired : PollResult
@@ -40,7 +46,7 @@ internal object GithubOAuthDeviceFlow {
         return runCatching {
             val raw = post(DEVICE_URL, FormBody.Builder()
                 .add("client_id", id)
-                .add("scope", "repo read:user user:email")
+                .add("scope", "repo read:user user:email offline_access")
                 .build())
             val json = JSONObject(raw)
             val device = json.optString("device_code")
@@ -82,6 +88,26 @@ internal object GithubOAuthDeviceFlow {
         }
     }
 
+
+    /** Refresh a rotating GitHub OAuth token. Device-flow refresh does not require a client secret. */
+    fun refreshAccessToken(clientId: String, refreshToken: String): PollResult {
+        val id = clientId.trim()
+        val refresh = refreshToken.trim()
+        if (!isValidClientId(id) || refresh.isBlank() || refresh.length > 4096)
+            return PollResult.Failed("GitHub 刷新授权参数无效")
+        return try {
+            val raw = post(TOKEN_URL, FormBody.Builder()
+                .add("client_id", id)
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", refresh)
+                .build())
+            parsePollResponse(raw)
+        } catch (e: Exception) {
+            PollResult.Failed("GitHub 令牌刷新失败：" +
+                com.xlm.aperiolite.core.ErrorText.of(e, "网络异常").take(180))
+        }
+    }
+
     internal fun parsePollResponse(
         raw: String, currentIntervalSeconds: Int = 5
     ): PollResult {
@@ -89,7 +115,14 @@ internal object GithubOAuthDeviceFlow {
             ?: return PollResult.Failed("GitHub 授权响应格式无效")
         val token = json.optString("access_token")
         if (token.isNotBlank() && token.length <= 4096)
-            return PollResult.Authorized(token, json.optString("scope").take(500))
+            return PollResult.Authorized(
+                accessToken = token,
+                scope = json.optString("scope").take(500),
+                refreshToken = json.optString("refresh_token").takeIf { it.length <= 4096 }.orEmpty(),
+                expiresInSeconds = json.optLong("expires_in", 0L).coerceIn(0L, 31_536_000L),
+                refreshTokenExpiresInSeconds = json.optLong("refresh_token_expires_in", 0L)
+                    .coerceIn(0L, 31_536_000L)
+            )
         if (token.isNotBlank()) return PollResult.Failed("GitHub 返回的访问令牌长度异常")
         return when (json.optString("error")) {
             "authorization_pending" -> PollResult.Pending

@@ -344,7 +344,10 @@ object MailConnectorFacade {
                 accountEmail = email,
                 expiresAtMs = expiresAt,
                 lastError = lastErr,
-                summary = "令牌已过期，需要刷新或重新授权"
+                summary = if (provider == Provider.GMAIL &&
+                    obj.optString("refreshTokenEnc").isBlank())
+                    "Gmail 短期访问令牌已过期；当前 Android 原生授权没有持久 Refresh Token，需要重新获取访问令牌"
+                else "令牌已过期，需要刷新或重新授权"
             )
         }
         return Status(
@@ -371,7 +374,16 @@ object MailConnectorFacade {
             return ToolResult(false, "当前仅支持 Gmail 在线检测。")
         }
         val token = readValidAccessToken(ctx, provider)
-            ?: return ToolResult(false, "${provider.displayName} 已无可用访问令牌，请重新授权。")
+            ?: run {
+                val reason = if (provider == Provider.GMAIL)
+                    "Gmail 当前没有可用访问令牌。Android 原生授权令牌已过期或被撤销时，需要重新获取授权；请在账号与连接器中重新授权。"
+                else "${provider.displayName} 已无可用访问令牌，请重新授权。"
+                val record = loadRecord(ctx, provider)
+                record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
+                    .put("lastOnlineError", reason)
+                saveRecord(ctx, provider, record)
+                return ToolResult(false, reason)
+            }
         val url = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
         if (!HostGuard.requireHttpsForKey(url, token)) {
             return ToolResult(false, "Gmail API 地址安全校验失败。")

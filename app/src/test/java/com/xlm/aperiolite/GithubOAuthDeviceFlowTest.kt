@@ -26,6 +26,16 @@ class GithubOAuthDeviceFlowTest {
         assertEquals(20, slower.nextIntervalSeconds)
     }
 
+
+    @Test fun parsesRotatingRefreshTokenAndExpiryMetadata() {
+        val authorized = GithubOAuthDeviceFlow.parsePollResponse(
+            """{"access_token":"gho_access","refresh_token":"ghr_refresh","expires_in":28800,"refresh_token_expires_in":15897600,"scope":"repo,read:user"}"""
+        ) as GithubOAuthDeviceFlow.PollResult.Authorized
+        assertEquals("ghr_refresh", authorized.refreshToken)
+        assertEquals(28800L, authorized.expiresInSeconds)
+        assertEquals(15897600L, authorized.refreshTokenExpiresInSeconds)
+    }
+
     @Test fun parsesExpiredDeniedAndUnsupportedResponses() {
         assertTrue(GithubOAuthDeviceFlow.parsePollResponse(
             """{"error":"expired_token"}"""
