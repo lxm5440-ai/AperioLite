@@ -9,6 +9,9 @@ on:
       - 'app/src/androidTest/**'
       - 'app/build.gradle.kts'
       - 'tools/make_update.py'
+      - 'tools/check_pc_protocol.py'
+      - 'tools/gen_pc_protocol.py'
+      - 'pc/**'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [main]
@@ -20,6 +23,9 @@ on:
       - 'app/src/main/java/com/xlm/aperiolite/core/ModelShortlist.kt'
       - 'app/src/test/java/com/xlm/aperiolite/CapabilityHubTest.kt'
       - 'app/build.gradle.kts'
+      - 'tools/check_pc_protocol.py'
+      - 'tools/gen_pc_protocol.py'
+      - 'pc/**'
       - '.github/workflows/build.yml'
 # contents: write 供自动升版发差分步骤创建 Release，并把新版本号与 update.json 回写 main
 permissions:
@@ -41,6 +47,8 @@ jobs:
      with: {distribution: temurin, java-version: '17'}
    - uses: gradle/actions/setup-gradle@v4
      with: {gradle-version: '8.9'}
+   - name: Check phone-PC protocol contract
+     run: python3 tools/check_pc_protocol.py
    - name: Run AP stability gate
      run: python3 tools/check_stability.py
    - run: gradle :app:testDebugUnitTest --stacktrace
