@@ -412,6 +412,53 @@ def _do_mouse(text):
         return x, y
 
     try:
+        if action == "drag-rel":
+            # 单次认证命令完成拖动，避免按帧发送命令造成队列竞争。
+            nx1, ny1, nx2, ny2 = map(int, parts[1:5])
+            if any(v < 0 or v > 10000 for v in (nx1, ny1, nx2, ny2)):
+                raise ValueError("归一化坐标必须在 0..10000")
+            if core.IS_WIN:
+                import ctypes
+                user32 = ctypes.windll.user32
+                width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+                start = (round(nx1 * (width - 1) / 10000),
+                         round(ny1 * (height - 1) / 10000))
+                end = (round(nx2 * (width - 1) / 10000),
+                       round(ny2 * (height - 1) / 10000))
+                user32.SetCursorPos(*start)
+                user32.mouse_event(0x0002, 0, 0, 0, 0)
+                try:
+                    for step in range(1, 9):
+                        x = round(start[0] + (end[0] - start[0]) * step / 8)
+                        y = round(start[1] + (end[1] - start[1]) * step / 8)
+                        user32.SetCursorPos(x, y)
+                        time.sleep(0.012)
+                finally:
+                    user32.mouse_event(0x0004, 0, 0, 0, 0)
+            elif shutil.which("xdotool"):
+                rc, out = core.run_cmd(["xdotool", "getdisplaygeometry"])
+                if rc != 0:
+                    return False, "读取桌面分辨率失败：" + out.strip()[:160]
+                dims = out.strip().split()
+                width, height = int(dims[0]), int(dims[1])
+                start = (round(nx1 * (width - 1) / 10000),
+                         round(ny1 * (height - 1) / 10000))
+                end = (round(nx2 * (width - 1) / 10000),
+                       round(ny2 * (height - 1) / 10000))
+                rc, out = core.run_cmd(["xdotool", "mousemove", str(start[0]),
+                                        str(start[1]), "mousedown", "1"])
+                if rc != 0:
+                    return False, "开始拖动失败：" + out.strip()[:160]
+                try:
+                    rc, out = core.run_cmd(["xdotool", "mousemove", "--sync",
+                                            str(end[0]), str(end[1])])
+                    if rc != 0:
+                        return False, "拖动移动失败：" + out.strip()[:160]
+                finally:
+                    core.run_cmd(["xdotool", "mouseup", "1"])
+            else:
+                return False, "这台电脑系统不支持拖动（Linux 需装 xdotool）"
+            return True, "电脑拖动操作已完成"
         if action == "tap-rel":
             # 手机桌面预览经过缩放压缩；传入 0..10000 的归一化坐标，
             # 在电脑端按当前真实桌面分辨率换算，避免点击偏移。
