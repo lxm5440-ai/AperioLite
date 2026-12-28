@@ -15,6 +15,8 @@ class McpManagerTest {
     @Test fun validatesHttpsAndLocalUrls() {
         assertNull(McpManager.validateUrl("https://example.com/mcp", hasToken = true))
         assertNull(McpManager.validateUrl("http://127.0.0.1:8080/mcp", hasToken = false))
+        assertNull(McpManager.validateUrl("http://127.0.0.1:18766/mcp", hasToken = true))
+        assertNull(McpManager.validateUrl("http://localhost:18766/mcp", hasToken = true))
         assertNull(McpManager.validateUrl("http://localhost:3000/mcp", hasToken = false))
         assertNotNull(McpManager.validateUrl("http://example.com/mcp", hasToken = false))
         assertNotNull(McpManager.validateUrl("http://example.com/mcp", hasToken = true))
