@@ -9809,7 +9809,8 @@ class MainActivity : ComponentActivity() {
                 AppExecutors.newDaemonThread("ap-pc-screen-preview") {
                     var reportedOffline = false
                     while (peerChat == kind) {
-                        val bytes = PcRelay.fetchScreen(store)
+                        val result = PcRelay.fetchScreen(store)
+                        val bytes = result.bytes
                         val bitmap = if (bytes != null)
                             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         else null
@@ -9817,12 +9818,11 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread {
                             if (bitmap != null) {
                                 screenFrame = bitmap
-                                screenHint = "实时桌面 · 自动刷新"
+                                screenHint = result.message
                                 reportedOffline = false
-                            } else if (screenFrame == null && !reportedOffline) {
-                                screenHint = if (store.pcAddress.isBlank() || store.pcPairCode.isBlank())
-                                    "当前连接方式暂不支持画面预览，请先完成局域网配对"
-                                else "暂时取不到画面：确认电脑已开机且桌面未锁定"
+                            } else {
+                                // 明确显示电脑端权限/采集状态；保留最后一帧供用户判断。
+                                screenHint = result.message
                                 reportedOffline = true
                             }
                         }
