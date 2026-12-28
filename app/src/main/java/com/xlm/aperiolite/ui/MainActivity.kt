@@ -11000,6 +11000,9 @@ class MainActivity : ComponentActivity() {
             val chatKeyboard = LocalSoftwareKeyboardController.current
             var chatInputFocused by remember { mutableStateOf(false) }
             LaunchedEffect(chatInputFocused, imeResumeTick) {
+                // 输入区聚焦时先收起可能覆盖底部输入区的语音悬浮面板。
+                FloatingDotService.setChatInputFocused(
+                    this@MainActivity, chatInputFocused)
                 if (chatInputFocused) {
                     kotlinx.coroutines.delay(120L)
                     chatKeyboard?.show()
