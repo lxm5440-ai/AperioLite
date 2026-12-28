@@ -16,6 +16,7 @@ object PcProtocol {
     const val BATCH_MAX = 200
     const val LAN_AUTH_WINDOW_MS = 300000L
     const val LAN_AUTH_ITERATIONS = 120000
+    const val FILE_GET_MAX = 200000
 
     // 电脑端要求 confirmed=true 的 kind（14 种）
     val CONFIRM_KINDS: Set<String> = setOf(
