@@ -6873,6 +6873,9 @@ class MainActivity : ComponentActivity() {
             // 不进这里，停止/恢复已在上面分流
             if (onOutcome != null) {
                 busy = true
+                traceStep("工具跑完：成功 " + okCount +
+                    " 件，失败 " + failCount +
+                    " 件，结果回模型继续下一步")
                 // 电脑控制命令的真实回执先独立上屏，再交模型组织最终答复。
                 // 以前 agent loop 只把结果喂回模型；模型后续超时/续跑时，
                 // 用户看不到电脑端已经收到/拒绝/执行了什么。
@@ -6887,9 +6890,6 @@ class MainActivity : ComponentActivity() {
                     store.saveHistory(msgs)
                     syncWorkPageById(wid)
                 }
-                traceStep("工具跑完：成功 " + okCount +
-                    " 件，失败 " + failCount +
-                    " 件，结果回模型继续下一步")
                 onOutcome(outcome)
                 return
             }
