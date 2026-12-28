@@ -11,6 +11,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.security.SecureRandom
+import java.io.ByteArrayOutputStream
+import java.net.URLDecoder
+import java.net.URLEncoder
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -142,6 +145,110 @@ object PcRelay {
             store.relayRepo.isNotBlank()
 
     data class ScreenFetchResult(val bytes: ByteArray? = null, val message: String)
+    data class FileFetchResult(
+        val bytes: ByteArray? = null,
+        val fileName: String = "",
+        val mimeType: String = "application/octet-stream",
+        val message: String
+    )
+
+    /** 独立二进制下载；路径、状态和文件哈希均绑定 HMAC，读取有硬上限。 */
+    fun fetchFile(store: Store, remotePath: String): FileFetchResult {
+        val base = normalizePcBase(store.pcAddress)
+            ?: return FileFetchResult(message = "当前连接方式暂不支持文件直传，请使用局域网电脑连接")
+        val code = store.pcPairCode
+        if (code.isBlank()) return FileFetchResult(message = "尚未完成电脑配对")
+        if (remotePath.isBlank() || remotePath.length > 4096)
+            return FileFetchResult(message = "电脑文件路径无效")
+        val path = "/download?path=" + URLEncoder.encode(remotePath, "UTF-8")
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            val nonce = LanAuth.newNonce()
+            val request = Request.Builder().url(base + path).apply {
+                LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
+                    LanAuth.bodySha256Hex(ByteArray(0)), nonce = nonce)
+                    .forEach { (key, value) -> header(key, value) }
+            }.get().build()
+            val call = client.newCall(request)
+            val unregisterStop = Stop.addListener { call.cancel() }
+            try {
+                return call.execute().use { response ->
+                    val body = response.body
+                        ?: return@use FileFetchResult(message = "电脑没有返回文件内容")
+                    if (body.contentLength() > PcProtocol.FILE_GET_MAX.toLong())
+                        return@use FileFetchResult(message = "电脑文件超过大小限制")
+                    val output = ByteArrayOutputStream()
+                    body.byteStream().use { stream ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            if (Stop.shouldAbort())
+                                return@use FileFetchResult(message = "文件下载已取消")
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            if (output.size().toLong() + count >
+                                PcProtocol.FILE_GET_MAX.toLong())
+                                return@use FileFetchResult(message = "电脑文件超过大小限制")
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                    val bytes = output.toByteArray()
+                    val signature = response.header(LanAuth.H_RESPONSE_SIGNATURE)
+                        ?: return@use FileFetchResult(message = "电脑文件响应缺少认证签名，已拒绝")
+                    if (!LanAuth.verifyResponse(code, LanAuth.MODE_PAIR, "GET",
+                            path, nonce, response.code,
+                            LanAuth.bodySha256Hex(bytes), signature))
+                        return@use FileFetchResult(message = "电脑文件响应验签失败，已拒绝")
+                    if (!response.isSuccessful) {
+                        val detail = bytes.toString(Charsets.UTF_8).trim()
+                        return@use FileFetchResult(message =
+                            when (response.code) {
+                                400 -> "电脑文件请求无效：$detail"
+                                403 -> "电脑拒绝文件下载：$detail"
+                                404 -> "电脑上找不到这个文件"
+                                413 -> "电脑文件超过大小限制：$detail"
+                                else -> "电脑文件下载失败（${response.code}）：$detail"
+                            })
+                    }
+                    val disposition = response.header("Content-Disposition").orEmpty()
+                    val encodedName = disposition.substringAfter(
+                        "filename*=UTF-8''", "").substringBefore(';').trim()
+                    val name = encodedName.takeIf { it.isNotBlank() }?.let {
+                        runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull()
+                    }?.takeIf { it.isNotBlank() }
+                        ?: remotePath.substringAfterLast('/').substringAfterLast('\\')
+                            .ifBlank { "电脑文件" }
+                    val mime = response.header("Content-Type")
+                        ?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "application/octet-stream"
+                    store.pcRoute = "lan"
+                    store.pcRemoteOnlineAt = System.currentTimeMillis()
+                    FileFetchResult(bytes, name, mime,
+                        "电脑文件已安全取回（${bytes.size} 字节）")
+                }
+            } catch (e: Exception) {
+                if (Stop.shouldAbort() || Thread.currentThread().isInterrupted()) {
+                    Thread.currentThread().interrupt()
+                    return FileFetchResult(message = "文件下载已取消")
+                }
+                lastError = e
+                AppLog.swallowed("PcRelay.file", e)
+                if (attempt == 0) try {
+                    Thread.sleep(220L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return FileFetchResult(message = "文件下载已取消")
+                }
+            } finally {
+                unregisterStop()
+            }
+        }
+        return FileFetchResult(message = "电脑文件连接中断：" +
+            (lastError?.message ?: "网络不可达") + "；已自动重试一次")
+    }
 
     /** 获取桌面帧并区分电脑端拒绝、采集失败和网络中断；所有响应仍必须 HMAC 验签。 */
     fun fetchScreen(store: Store): ScreenFetchResult {
