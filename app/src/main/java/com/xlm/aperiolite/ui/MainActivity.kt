@@ -5173,11 +5173,11 @@ class MainActivity : ComponentActivity() {
                                         ?.tools !=
                                         ModelCapabilities.NO) &&
                                     store.modelToolsAuto()),
-                            TaskLearning.hintFor(text, forModel = true).let {
+                            TaskLearning.hintFor(taskContextQuery, forModel = true).let {
                                 if (it.isEmpty()) "" else "任务经验：$it"
                             },
                             // 相关记忆才喂回，不相关不硬塞
-                            if (autoMemoryOn) AutoMemory.hintForModel(text, memories)
+                            if (autoMemoryOn) AutoMemory.hintForModel(taskContextQuery, memories)
                             else "",
                             extraHint
                         ).filter { it.isNotEmpty() }.joinToString(" "),
@@ -12457,6 +12457,16 @@ class MainActivity : ComponentActivity() {
             .asSequence().filter { it.role == "user" && it.text.isNotBlank() }
             .take(4).toList().asReversed()
             .joinToString("\n") { it.text }.takeLast(2400)
+        // 短追问/补充要求必须继承当前任务语境：限定词、任务经验、
+        // 普通记忆都使用同一任务查询，避免只拿「继续/还有」做召回。
+        // 新的完整问题仍以最新原话为准，防止旧任务约束串入新任务。
+        val continuesRecentTask = lastUserText.length <= 24 ||
+            listOf("继续", "接着", "按刚才", "照之前", "上面那个",
+                "刚才那个", "还有", "另外", "再把", "仍然", "照旧")
+                .any { it in lastUserText }
+        val taskContextQuery = if (continuesRecentTask &&
+            skillContextQuery.isNotBlank()) skillContextQuery
+            else lastUserText
         val ap1Hint = runCatching {
             Ap1State.hintForModel(store.appContext(), skillContextQuery)
         }.getOrDefault("")
@@ -12466,7 +12476,7 @@ class MainActivity : ComponentActivity() {
         val qualifierHint = runCatching {
             store.qualifierHint(
                 qualifierScope ?: if (heavy) QualifierScope.WORK
-                else QualifierScope.CHAT, lastUserText)
+                else QualifierScope.CHAT, taskContextQuery)
         }.getOrDefault("")
         val effContextHint = listOf(qualifierHint, contextHint, ap1Hint)
             .filter { it.isNotBlank() }.joinToString(" ")
