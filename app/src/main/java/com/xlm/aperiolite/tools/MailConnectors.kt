@@ -397,8 +397,7 @@ object MailConnectorFacade {
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .get().build()
-            SharedHttp.client(connectSec = 12, readSec = 18, writeSec = 12, callSec = 25)
-                .newCall(req).execute().use { resp ->
+            executeGmailRequest(ctx, token, req).use { resp ->
                     val raw = SharedHttp.limitedTruncate(resp, 64 * 1024)
                     val record = loadRecord(ctx, provider)
                     if (!resp.isSuccessful) {
@@ -582,8 +581,7 @@ object MailConnectorFacade {
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .get().build()
-            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
-                .newCall(req).execute().use { resp ->
+            executeGmailRequest(ctx, token, req).use { resp ->
                     val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
                     if (!resp.isSuccessful) return ToolResult(false, "Gmail 返回 HTTP ${resp.code}")
                     val json = JSONObject(raw)
@@ -611,8 +609,7 @@ object MailConnectorFacade {
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .get().build()
-            SharedHttp.client(connectSec = 15, readSec = 25, writeSec = 15, callSec = 35)
-                .newCall(req).execute().use { resp ->
+            executeGmailRequest(ctx, token, req).use { resp ->
                     val raw = SharedHttp.limitedTruncate(resp, 256 * 1024)
                     if (!resp.isSuccessful) return ToolResult(false, "Gmail 读取失败：HTTP ${resp.code}")
                     val json = JSONObject(raw)
@@ -829,11 +826,11 @@ object MailConnectorFacade {
      * 这里不擅自弹窗，交由连接器界面提供重新授权入口。
      */
     @Synchronized
-    private fun refreshGmailAccessTokenSilently(ctx: Context): Boolean {
+    private fun refreshGmailAccessTokenSilently(ctx: Context, force: Boolean = false): Boolean {
         val record = loadRecord(ctx, Provider.GMAIL)
         val now = System.currentTimeMillis()
         val expiresAt = record.optLong("expiresAtMs", 0L)
-        if (expiresAt > now + TOKEN_SKEW_MS) return true
+        if (!force && expiresAt > now + TOKEN_SKEW_MS) return true
         val config = getConfig(ctx, Provider.GMAIL) ?: return false
         val scopes = config.scopes
             .filter { it.startsWith("https://www.googleapis.com/auth/gmail.") }
@@ -858,6 +855,37 @@ object MailConnectorFacade {
             AppLog.swallowed("GmailSilentAuthorization", e)
             false
         }
+    }
+
+    /**
+     * Gmail API 明确返回 401 时，强制静默续期并重试原请求一次。
+     * 仅在服务端明确拒绝旧令牌时重试；403/429/5xx/网络异常不重试。
+     * 邮件发送请求也只会在收到明确 401（请求未获授权）后重放一次。
+     */
+    private fun executeGmailRequest(
+        ctx: Context,
+        token: String,
+        request: Request
+    ): okhttp3.Response {
+        val client = SharedHttp.client(
+            connectSec = 15, readSec = 30, writeSec = 20, callSec = 45
+        )
+        val first = client.newCall(request).execute()
+        if (first.code != 401) return first
+
+        // 若系统授权被撤销/需要交互，保留原始 401 供上层准确报错。
+        if (!refreshGmailAccessTokenSilently(ctx, force = true)) return first
+        val freshToken = loadRecord(ctx, Provider.GMAIL)
+            .optString("accessTokenEnc").trim()
+            .let { SecretStore.decrypt(it) }
+            ?.takeIf { it.isNotBlank() }
+            ?: return first
+
+        first.close()
+        val retryRequest = request.newBuilder()
+            .header("Authorization", "Bearer $freshToken")
+            .build()
+        return client.newCall(retryRequest).execute()
     }
 
     private fun readValidAccessToken(ctx: Context, provider: Provider): String? {
