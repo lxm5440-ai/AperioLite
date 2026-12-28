@@ -47,7 +47,7 @@ internal object AgentVScreenUpdater {
     }.getOrNull()
 
     fun checkAndDownload(ctx: Context, progress: (String) -> Unit): Result {
-        val current = installed(ctx) ?: return Result.Failed("副屏尚未安装")
+        val current = installed(ctx)
         return try {
             progress("正在读取副屏更新清单…")
             val (release, releaseError) = fetchManifest(RELEASE_MANIFEST)
@@ -61,11 +61,11 @@ internal object AgentVScreenUpdater {
                 return Result.Failed("副屏 Release 与仓库 update.json 不一致，已拒绝更新。")
             }
             val m = release
-            if (m.code <= current.code) return Result.Latest(current.version)
+            if (current != null && m.code <= current.code) return Result.Latest(current.version)
             val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
             val output = File(dir, "agent-vscreen-" + m.code + ".apk")
             var patched = false
-            if (m.patchUrl.isNotBlank() && m.patchFromCode == current.code) {
+            if (current != null && m.patchUrl.isNotBlank() && m.patchFromCode == current.code) {
                 val old = File(ctx.packageManager.getApplicationInfo(PACKAGE, 0).sourceDir)
                 val patch = File(dir, "agent-vscreen-" + m.patchFromCode + "-" + m.code + ".patch")
                 val ok = runCatching {

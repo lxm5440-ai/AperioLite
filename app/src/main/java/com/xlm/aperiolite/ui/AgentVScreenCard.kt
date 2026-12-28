@@ -56,6 +56,31 @@ internal fun AgentVScreenCard() {
             else -> "已安装，服务未运行或暂不可连接"
         }
     }
+    fun beginDownloadInstall() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            status = "正在检查副屏发布并校验安装包…"
+            val result = withContext(Dispatchers.IO) {
+                AgentVScreenUpdater.checkAndDownload(context) { message ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { status = message }
+                }
+            }
+            when (result) {
+                is AgentVScreenUpdater.Result.Latest -> status = "已是最新版本：" + result.version
+                is AgentVScreenUpdater.Result.Failed -> status = result.message
+                is AgentVScreenUpdater.Result.Ready -> {
+                    status = "已校验新版 v" + result.version + "（" +
+                        (if (result.viaPatch) "增量包" else "完整包") +
+                        "），正在打开系统安装器…"
+                    val error = AgentVScreenUpdater.install(context, result.apk)
+                    if (error != null) status = error
+                }
+            }
+            busy = false
+            refresh()
+        }
+    }
     LaunchedEffect(Unit) { refresh() }
 
     Column(
@@ -84,6 +109,12 @@ internal fun AgentVScreenCard() {
         }
         if (installed == null) {
             Button(
+                onClick = { beginDownloadInstall() },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+            ) { Text(if (busy) "正在获取并校验…" else "下载并安装副屏") }
+            OutlinedButton(
                 onClick = {
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW,
@@ -91,45 +122,17 @@ internal fun AgentVScreenCard() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.onFailure { status = "无法打开副屏 Release 页面：" + it.message }
                 },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
-            ) { Text("前往下载副屏 APK") }
-            Text("从你的 Agent-VScreen 仓库 Release 下载并安装；APK 不会打进 AP 安装包。",
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+            ) { Text("打开 GitHub Release 页面") }
+            Text("从你的 Agent-VScreen 最新 Release 获取 APK；下载后先校验固定签名，再交给系统安装器确认。APK 不会打进 AP 安装包。",
                 color = Color(0xFF687789), fontSize = 11.sp)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = {
-                        if (!busy) scope.launch {
-                            busy = true
-                            status = "正在检查副屏更新…"
-                            val result = withContext(Dispatchers.IO) {
-                                AgentVScreenUpdater.checkAndDownload(context) { message ->
-                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        status = message
-                                    }
-                                }
-                            }
-                            when (result) {
-                                is AgentVScreenUpdater.Result.Latest ->
-                                    status = "已是最新版本：" + result.version
-                                is AgentVScreenUpdater.Result.Failed ->
-                                    status = result.message
-                                is AgentVScreenUpdater.Result.Ready -> {
-                                    status = "已校验新版 v" + result.version +
-                                        "（" + if (result.viaPatch) "增量包" else "完整包" +
-                                        "），正在打开系统安装器…"
-                                    val error = AgentVScreenUpdater.install(context, result.apk)
-                                    if (error != null) status = error
-                                }
-                            }
-                            busy = false
-                            refresh()
-                        }
-                    },
+                    onClick = { beginDownloadInstall() },
                     enabled = !busy,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                ) { Text(if (busy) "检查中…" else "检查更新") }
+                ) { Text(if (busy) "处理中…" else "检查更新") }
                 OutlinedButton(
                     onClick = {
                         if (!busy) scope.launch {
