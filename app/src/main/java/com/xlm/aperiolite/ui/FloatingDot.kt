@@ -1796,7 +1796,10 @@ class FloatingDotService : Service() {
                     com.xlm.aperiolite.core.FollowUpReply
                         .Plan.HintForModel)
                 followUpPlan.prompt else ""
+            val wakeNoRetryComplaint = com.xlm.aperiolite.core
+                .FollowUpLogic.isNoRetryComplaint(clean)
             val followUpText = if (wakeHistory.isNotEmpty() &&
+                !wakeNoRetryComplaint &&
                 !com.xlm.aperiolite.core.FollowUpReply
                     .isStale(prevTask) &&
                 followUpAnswer == null &&

@@ -270,6 +270,10 @@ object AutoToolRouter {
         // 32（原按默认标签 12/16，漏召回明显）；实测过
         // 上限（maxTools>0）尊重实测，接口真带不了硬塞
         // 只会整轮失败，那是能力事实不是规则限制。
+        // 吐槽/催促/质疑/叫停直接不选工具，避免进执行队列前还白跑一轮选工具模型
+        if (FollowUpLogic.isNoRetryComplaint(userText)) {
+            return Pick.NoTool
+        }
         val caps = route.router.profile.caps
         val candidateLimit = candidateBudget(caps)
         if (candidateLimit <= 0) {
@@ -497,6 +501,9 @@ object AutoToolRouter {
                 // 状态摘要状态行（至多 1 行）：短句「关闭/
                 // 再来一次/上」靠它+历史理解指代选对工具；
                 // 原则行不带（与选工具职责冲突）
+                ContextFactEngine.buildCoreBlock(userText).let {
+                    if (it.isBlank()) "" else it + " "
+                } +
                 DeviceStateSummary.current(
                     includeForeground = false,
                     includePrinciple = false).let {

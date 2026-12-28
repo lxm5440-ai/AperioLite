@@ -1,6 +1,9 @@
 package com.xlm.aperiolite.core
 
 import com.xlm.aperiolite.data.Msg
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -107,6 +110,78 @@ object ContextFactEngine {
     }
 
     private val sessions = ConcurrentHashMap<String, SessionBucket>()
+    @Volatile private var persistFile: File? = null
+    private val persistLock = Any()
+
+    /**
+     * 可选挂接本地 JSON 持久化文件（例如 context.filesDir/context_facts_v1.json）。
+     * 未挂接时仍作为纯内存会话引擎运行（兼容单元测试）。
+     */
+    fun attachPersistence(file: File, nowMs: Long = System.currentTimeMillis()) {
+        synchronized(persistLock) {
+            persistFile = file
+            loadLocked(file, nowMs)
+        }
+    }
+
+    private fun saveAsync() {
+        val f = persistFile ?: return
+        runCatching {
+            synchronized(persistLock) {
+                val root = JSONObject()
+                sessions.forEach { (owner, b) ->
+                    val arr = JSONArray()
+                    val snapshot = synchronized(b) { b.facts.values.toList() }
+                    snapshot.forEach { fact ->
+                        arr.put(JSONObject()
+                            .put("k", fact.key)
+                            .put("v", fact.value)
+                            .put("s", fact.source)
+                            .put("t", fact.atMs)
+                            .put("ttl", fact.ttlMs)
+                            .put("ok", fact.valid)
+                            .put("r", fact.invalidatedReason))
+                    }
+                    if (arr.length() > 0) root.put(owner, arr)
+                }
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                tmp.parentFile?.mkdirs()
+                tmp.writeText(root.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(f)) {
+                    f.writeText(root.toString(), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun loadLocked(file: File, nowMs: Long) {
+        if (!file.exists() || !file.isFile) return
+        runCatching {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val owner = keys.next()
+                val arr = root.optJSONArray(owner) ?: continue
+                val b = bucket(owner, nowMs)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val k = o.optString("k")
+                    if (k.isBlank()) continue
+                    val fact = TemporalFact(
+                        key = k,
+                        value = o.optString("v"),
+                        source = o.optString("s"),
+                        atMs = o.optLong("t", 0L),
+                        ttlMs = o.optLong("ttl", 0L),
+                        valid = o.optBoolean("ok", true),
+                        invalidatedReason = o.optString("r")
+                    )
+                    if (fact.isFresh(nowMs)) b.put(fact, nowMs)
+                }
+            }
+        }
+    }
 
     private val COORDS_REGEX = Regex("""(-?\d{1,2}\.\d{3,})\s*[,，\s]\s*(-?\d{1,3}\.\d{3,})""")
     private val URL_REGEX = Regex("""https?://\S+""")
@@ -141,6 +216,7 @@ object ContextFactEngine {
     fun clearAll() {
         sessions.values.forEach { it.clear() }
         sessions.clear()
+        saveAsync()
     }
 
     /** 清理指定会话。 */
@@ -278,6 +354,7 @@ object ContextFactEngine {
                 )
             }
         }
+        saveAsync()
     }
 
     /** Mem0 抽取（工具侧）：只保留确定结论+时间戳，不把整页原文/URL 灌入 L1。 */
@@ -307,6 +384,7 @@ object ContextFactEngine {
                     nowMs
                 )
             }
+            saveAsync()
             return
         }
 
@@ -395,6 +473,7 @@ object ContextFactEngine {
                 nowMs
             )
         }
+        saveAsync()
     }
 
     /** 当前轮是否为吐槽/质问/叫停（禁止盲目重跑工具）。 */
@@ -418,6 +497,28 @@ object ContextFactEngine {
         nowMs: Long = System.currentTimeMillis(),
         owner: String = currentOwner()
     ): TemporalFact? = sessions[owner]?.get(key)?.takeIf { it.isFresh(nowMs) }
+
+    /**
+     * 只读结果新鲜复用查询：用于 ToolQueue 拦截重复的 locate / weather 联网请求。
+     * 用户刚确认打开位置权限或刚纠正地点时，定位/天气事实已被主动失效，不会误拦。
+     */
+    fun freshReusableResultForTool(
+        nameEn: String,
+        toolName: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        owner: String = currentOwner()
+    ): TemporalFact? {
+        val en = nameEn.trim().lowercase()
+        val tn = toolName.trim().lowercase()
+        return when {
+            en in setOf("locate", "get_location", "location", "gps") ||
+                ("定位" in tn && "打开" !in tn && "设置" !in tn) ->
+                freshFact("location.coords", nowMs, owner)
+            en in setOf("weather", "get_weather", "open_meteo", "open-meteo") ->
+                freshFact("weather.summary", nowMs, owner)
+            else -> null
+        }
+    }
 
     /**
      * Letta L1 核心状态块：永远放在 system / contextHint 最前面。

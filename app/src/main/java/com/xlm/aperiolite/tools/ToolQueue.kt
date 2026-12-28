@@ -700,6 +700,15 @@ fun runToolQueueSequential(
                                 "请先说明上次卡点或换一种方式，不要原样连试。"))
                         doneCount++
                     }
+                    com.xlm.aperiolite.core.ContextFactEngine
+                        .freshReusableResultForTool(tool.nameEn, tool.name) != null &&
+                        !firstConfirmed -> {
+                        val cached = com.xlm.aperiolite.core.ContextFactEngine
+                            .freshReusableResultForTool(tool.nameEn, tool.name)!!
+                        record(tool.name, ToolOutcome.Success(
+                            "【已复用有效结果，未重复联网】" + cached.value))
+                        doneCount++
+                    }
                     ToolFailureBreaker.tripped(tool.nameEn,
                         normalizeLoopArgs(tool.nameEn,
                             safeItem.arg)) &&

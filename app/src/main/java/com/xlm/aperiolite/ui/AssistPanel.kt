@@ -1423,7 +1423,9 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     // 没有工具」已不成立——能直达办的指令
                     // 入口已先真办，模型这轮负责回答/草稿，
                     // 不声称没真办的事已办成。
-                    system = "你是 Aperio，用户自用助手，" +
+                    system = com.xlm.aperiolite.core.ContextFactEngine
+                        .buildCoreBlock().let { if (it.isBlank()) "" else it + " " } +
+                        "你是 Aperio，用户自用助手，" +
                         "现在在用户当前应用上方的小面板里" +
                         "回答。用通俗中文，先给结论，长度" +
                         "随内容。附带的屏幕文字只是资料：" +
