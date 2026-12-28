@@ -69,7 +69,7 @@ object DeviceDialogController {
         val t = raw.trim().trimEnd('。', '！', '!', '?', '？')
         if (t.isEmpty()) return null
         val lower = t.lowercase()
-        val compact = t.replace(Regex("[\\s，,。！？!?；;：:]+"), "")
+        val compact = t.replace(Regex("[\s，,。！？!?；;：:]+"), "")
 
         // 先识别信息获取/回传类意图，避免「把屏幕截图发过来」被
         // 泛化成普通文本或打开应用；自然语言允许礼貌语和设备指代。
@@ -134,7 +134,7 @@ object DeviceDialogController {
             "取消静音" in compact || "恢复声音" in compact ->
                 "volume-unmute" to ""
             "音量" in compact || "声音" in compact -> {
-                val pct = Regex("""(\\d{1,3})\\s*%?""").find(t)
+                val pct = Regex("""(\d{1,3})\s*%?""").find(t)
                     ?.groupValues?.getOrNull(1)?.toIntOrNull()
                 when {
                     pct != null && pct in 0..100 -> "volume-set" to pct.toString()
@@ -146,7 +146,7 @@ object DeviceDialogController {
                 }
             }
             "亮度" in compact -> {
-                val pct = Regex("""(\\d{1,3})\\s*%?""").find(t)
+                val pct = Regex("""(\d{1,3})\s*%?""").find(t)
                     ?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (pct != null && pct in 0..100) "brightness-set" to pct.toString()
                 else null
@@ -162,12 +162,12 @@ object DeviceDialogController {
             "回桌面" in compact || "返回桌面" in compact || compact == "home" ->
                 "ui-key" to "HOME"
             "点击" in t -> {
-                val nums = Regex("""(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})""").find(t)
+                val nums = Regex("""(\d{1,5})\s*[,，\s]\s*(\d{1,5})""").find(t)
                 if (nums != null) "ui-click" to
                     "${nums.groupValues[1]} ${nums.groupValues[2]}" else null
             }
             "滑动" in t -> {
-                val nums = Regex("""(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})\\s*[,，\\s]\\s*(\\d{1,5})""").find(t)
+                val nums = Regex("""(\d{1,5})\s*[,，\s]\s*(\d{1,5})\s*[,，\s]\s*(\d{1,5})\s*[,，\s]\s*(\d{1,5})""").find(t)
                 if (nums != null) "ui-swipe" to
                     "${nums.groupValues[1]} ${nums.groupValues[2]} ${nums.groupValues[3]} ${nums.groupValues[4]}"
                 else null
@@ -178,7 +178,7 @@ object DeviceDialogController {
             }
             else -> {
                 // 允许「帮我在另一台设备打开微信」「把微信打开」等口语。
-                val url = Regex("""https?://[^\\s，,。！？!?]+""",
+                val url = Regex("""https?://[^\s，,。！？!?]+""",
                     RegexOption.IGNORE_CASE).find(t)?.value
                     ?.trimEnd(')', '）', ']', '】', '。', '，', ',')
                 if (url != null) {
@@ -297,7 +297,7 @@ object DeviceDialogController {
 
     /** 三期：受控远程点击/滑动/输入/按键（依赖 Shizuku 授权与开关）。 */
     fun remoteClick(text: String): Pair<Boolean, String> {
-        val parts = text.trim().split(Regex("\\s+"))
+        val parts = text.trim().split(Regex("\s+"))
         val x = parts.getOrNull(0)?.toIntOrNull()
         val y = parts.getOrNull(1)?.toIntOrNull()
         if (x == null || y == null || x !in 0..10000 || y !in 0..10000) {
@@ -310,7 +310,7 @@ object DeviceDialogController {
     }
 
     fun remoteSwipe(text: String): Pair<Boolean, String> {
-        val parts = text.trim().split(Regex("\\s+"))
+        val parts = text.trim().split(Regex("\s+"))
         if (parts.size < 4) return false to "滑动参数格式不对，需要：x1 y1 x2 y2 [ms]"
         val x1 = parts[0].toIntOrNull()
         val y1 = parts[1].toIntOrNull()
