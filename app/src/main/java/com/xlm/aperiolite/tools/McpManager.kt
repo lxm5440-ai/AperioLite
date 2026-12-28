@@ -377,9 +377,10 @@ object McpManager {
 
     /** 读取最近一次成功验证时缓存的工具 schema；不触发网络请求。 */
     fun cachedTools(ctx: Context, serverName: String): List<McpToolInfo> {
+        // Keep the last successfully discovered schema visible while the server is
+        // temporarily offline. McpManager.call still blocks execution whenever
+        // the latest verification has an error.
         val meta = loadMeta(ctx)[serverName] ?: return emptyList()
-        if (!canInvokeTools(meta.optLong("checkedAt", 0L),
-                meta.optString("lastError"))) return emptyList()
         val arr = meta.optJSONArray("tools") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val item = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -452,24 +453,34 @@ object McpManager {
         tools: List<McpToolInfo> = emptyList()
     ) {
         val map = loadMeta(ctx)
+        val previous = map[name]
+        // A failed probe must not erase the last known-good tool catalogue.
+        // It remains discoverable in AP, while call() rejects execution until
+        // a fresh tools/list handshake succeeds.
+        val keepPreviousTools = lastError.isNotBlank() && tools.isEmpty()
+        val storedTools = if (keepPreviousTools)
+            previous?.optJSONArray("tools") ?: JSONArray()
+        else JSONArray().also { arr ->
+            tools.forEach { tool ->
+                val schema = McpDynamicTools.safeInputSchemaOrNull(
+                    tool.inputSchemaJson) ?: return@forEach
+                arr.put(JSONObject()
+                    .put("name", tool.name.take(80))
+                    .put("description", tool.description.take(240))
+                    .put("required", JSONArray(tool.requiredParams))
+                    .put("inputSchema", schema)
+                )
+            }
+        }
         map[name] = JSONObject()
             .put("name", name)
-            .put("toolCount", toolCount)
+            .put("toolCount", if (keepPreviousTools)
+                previous?.optInt("toolCount", toolCount) ?: toolCount
+                else toolCount)
             .put("latencyMs", latencyMs)
             .put("lastError", lastError.take(200))
             .put("checkedAt", System.currentTimeMillis())
-            .put("tools", JSONArray().also { arr ->
-                tools.forEach { tool ->
-                    val schema = McpDynamicTools.safeInputSchemaOrNull(
-                        tool.inputSchemaJson) ?: return@forEach
-                    arr.put(JSONObject()
-                        .put("name", tool.name.take(80))
-                        .put("description", tool.description.take(240))
-                        .put("required", JSONArray(tool.requiredParams))
-                        .put("inputSchema", schema)
-                    )
-                }
-            })
+            .put("tools", storedTools)
         saveMetaMap(ctx, map)
     }
 
