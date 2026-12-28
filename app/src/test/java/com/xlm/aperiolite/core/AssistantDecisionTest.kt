@@ -36,3 +36,12 @@ class AssistantDecisionTest {
         assertNull(AssistantDecision.parse("正文 [[AP_DECISION]]{"))
     }
 }
+
+    @Test fun sharedPromptRequiresResearchBeforeTwoToFourExecutableChoices() {
+        val rule = AssistantDecision.PROMPT_RULE
+        assertTrue(rule.contains("先查清再行动"))
+        assertTrue(rule.contains("options 必须为 2 至 4 项"))
+        assertTrue(rule.contains("\"choice\""))
+        assertTrue(rule.contains("不得重复确认"))
+        assertTrue(rule.contains("不要为了展示卡片而制造选择题"))
+    }
