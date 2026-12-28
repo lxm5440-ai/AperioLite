@@ -927,12 +927,21 @@ private class PcScreenTool : PcToolBase(
     override fun parse(text: String, strict: Boolean): PcCmd? {
         val s = stripPolite(text)
         if (strict && "电脑" !in s) return null
-        if (listOf("截屏", "截图").any { it in s }) return null
-        if (!listOf("查看电脑桌面", "看看电脑桌面", "看电脑桌面",
-                "查看电脑屏幕", "看看电脑屏幕", "看电脑屏幕",
-                "查看桌面", "看桌面", "查看屏幕", "看屏幕",
-                "实时桌面").any { it in s }) return null
-        return PcCmd("screen-view", "", "获取电脑实时桌面画面")
+        val screenshotToPhone = listOf(
+            "发给我", "发到手机", "传到手机", "给我看",
+            "显示给我", "回传手机").any { it in s } &&
+            listOf("截屏", "截图", "屏幕").any { it in s }
+        val explicitView = listOf(
+            "查看电脑桌面", "看看电脑桌面", "看电脑桌面",
+            "查看电脑屏幕", "看看电脑屏幕", "看电脑屏幕",
+            "查看桌面", "看桌面", "查看屏幕", "看屏幕",
+            "实时桌面").any { it in s }
+        if (!explicitView && !screenshotToPhone) return null
+        // 「截屏保存到电脑」仍走 PC 本地截图；明确要求回传手机
+        // 或查看实时桌面时，才调用经认证的 /screen 图片通道。
+        if (listOf("截屏", "截图").any { it in s } && !screenshotToPhone)
+            return null
+        return PcCmd("screen-view", "", "获取电脑桌面画面并回传手机")
     }
 
     override fun run(ctx: Context, text: String): ToolResult {
