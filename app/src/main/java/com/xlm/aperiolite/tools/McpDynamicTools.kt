@@ -243,7 +243,12 @@ private class McpDynamicTool(
             remote.description.take(200)
     override val paramsSchema: String =
         McpDynamicTools.safeInputSchema(remote.inputSchemaJson)
-    override val risk: Risk = Risk.CONFIRM
+    override val risk: Risk =
+        if (remote.readOnlyHint && serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)) {
+            Risk.SAFE
+        } else {
+            Risk.CONFIRM
+        }
 
     override fun match(text: String): Boolean = false
     override fun describe(text: String): String =

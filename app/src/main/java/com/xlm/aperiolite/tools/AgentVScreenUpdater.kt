@@ -64,7 +64,7 @@ internal object AgentVScreenUpdater {
                 release.patchFromSha != raw.patchFromSha || release.patchResultSha != raw.patchResultSha ||
                 release.patchFormat != raw.patchFormat || release.certSha != raw.certSha ||
                 release.apkUrl != raw.apkUrl) {
-                return Result.Failed("副屏 Release 与仓库 update.json 不一致，已拒绝更新。")
+                return Result.Failed("副屏 Release 与仓库 update.json 不一致，已拒绝更新（若刚刚发版，可能是 GitHub CDN 缓存尚未同步，请几分钟后重试）。")
             }
             val m = release
             if (current != null && m.code <= current.code) return Result.Latest(current.version)

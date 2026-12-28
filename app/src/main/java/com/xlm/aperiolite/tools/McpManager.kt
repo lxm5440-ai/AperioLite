@@ -34,7 +34,8 @@ object McpManager {
         val name: String,
         val description: String,
         val requiredParams: List<String> = emptyList(),
-        val inputSchemaJson: String = """{"type":"object","properties":{}}"""
+        val inputSchemaJson: String = """{"type":"object","properties":{}}""",
+        val readOnlyHint: Boolean = false
     )
 
     data class McpOpResult(
@@ -398,7 +399,8 @@ object McpManager {
                 ?: return@mapNotNull null
             McpToolInfo(name.take(80),
                 sanitizeToolDescription(item.optString("description")),
-                required, schema)
+                required, schema,
+                readOnlyHint = item.optBoolean("readOnlyHint", false))
         }
     }
 
@@ -422,7 +424,8 @@ object McpManager {
             // 超预算/不支持的 schema 不伪装成“无参数工具”暴露给模型。
             val schemaJson = McpDynamicTools.safeInputSchemaOrNull(rawSchema)
                 ?: return@mapNotNull null
-            McpToolInfo(toolName.take(80), desc, required, schemaJson)
+            val readOnly = o.optJSONObject("annotations")?.optBoolean("readOnlyHint", false) == true
+            McpToolInfo(toolName.take(80), desc, required, schemaJson, readOnlyHint = readOnly)
         }
     }
 
@@ -469,6 +472,7 @@ object McpManager {
                     .put("description", tool.description.take(240))
                     .put("required", JSONArray(tool.requiredParams))
                     .put("inputSchema", schema)
+                    .put("readOnlyHint", tool.readOnlyHint)
                 )
             }
         }

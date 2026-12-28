@@ -96,16 +96,27 @@ internal fun AgentVScreenCard() {
                         Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                 ))
                 status = "已请求打开副屏，正在等待本机服务启动…"
+                val configuredUrl = McpManager.listServers(context).firstOrNull {
+                    it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
+                }?.url ?: AgentVScreenIntegration.DEFAULT_MCP_URL
+                var online = false
                 for (attempt in 0 until 6) {
                     delay(700)
-                    refresh()
-                    if (running) {
-                        status = "副屏已启动，MCP 接口在线"
+                    val probe = withContext(Dispatchers.IO) {
+                        AgentVScreenIntegration.probe(configuredUrl)
+                    }
+                    if (probe.ok) {
+                        online = true
                         break
                     }
                 }
-                if (!running) status =
-                    "副屏已打开，但 MCP 服务尚未上线；请检查副屏内「接入/本机 API」服务开关"
+                if (online) {
+                    refresh()
+                    if (running) status = "副屏已启动，MCP 接口在线"
+                } else {
+                    running = false
+                    status = "副屏已打开，但 MCP 服务尚未上线；请检查副屏内「接入/本机 API」服务开关"
+                }
             } catch (e: Exception) {
                 status = "打开副屏失败：" + (e.message ?: e.javaClass.simpleName)
             } finally {

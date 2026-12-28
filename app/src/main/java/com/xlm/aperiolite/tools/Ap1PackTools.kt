@@ -34,6 +34,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
+
 // 常量正则只编译一次；MCP/HTTP 地址和参数边界由独立解析器处理。
 private val cachedRegexAp1PackTools1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
         "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
@@ -43,7 +44,7 @@ private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\\s*轮") }
 private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$") }
 private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
 private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
-private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\\s，。；;]+?(?=(?:Authorization(?=[:：=\\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\\s]))|[\\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
+private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。；;]+?(?=(?:Authorization(?=[:：=\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\s]))|[\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
 private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
                         RegexOption.DOT_MATCHES_ALL) }
 private val cachedRegexAp1PackTools10 by lazy { Regex("\\{.*\\}",
@@ -1715,9 +1716,36 @@ internal object McpClient {
      * 成败，最后都发 DELETE 终止会话（无会话号的无状态
      * 服务器跳过）。
      */
+    // 短期缓存同机/近期已握手 MCP 的会话与协议版本，避免连续 tools/call 每次都走 4 次 HTTP 往返。
+    private data class CachedSession(val sessionId: String?, val protocolVersion: String, val cachedAtMs: Long)
+    private val sessionCache = java.util.concurrent.ConcurrentHashMap<String, CachedSession>()
+    private const val SESSION_CACHE_TTL_MS = 120_000L
+
+    private fun sessionCacheKey(server: Server): String =
+        server.name + "|" + server.url + "|" + server.tokenEnc.hashCode()
+
     fun call(server: Server, method: String, params: JSONObject?): JSONObject {
         // 先验令牌能解开，解不开在握手前就明说，不白跑一趟
         tokenOf(server)
+        val cacheKey = sessionCacheKey(server)
+        val now = System.currentTimeMillis()
+        // tools/list 始终走完整握手以刷新会话与协议版本；普通 tools/call 可在 TTL 内复用。
+        if (method != "tools/list") {
+            val cached = sessionCache[cacheKey]
+            if (cached != null && now - cached.cachedAtMs in 0L..SESSION_CACHE_TTL_MS) {
+                val fast = runCatching {
+                    val (resp, newSession) = rpc(server, method, params, cached.sessionId, 2, cached.protocolVersion)
+                    if (newSession != null && newSession != cached.sessionId) {
+                        sessionCache[cacheKey] = CachedSession(newSession, cached.protocolVersion, now)
+                    } else {
+                        sessionCache[cacheKey] = cached.copy(cachedAtMs = now)
+                    }
+                    resultOf(resp, "MCP调用失败")
+                }
+                if (fast.isSuccess) return fast.getOrThrow()
+                sessionCache.remove(cacheKey)
+            }
+        }
         val initParams = JSONObject()
             .put("protocolVersion", "2024-11-05")
             .put("capabilities", JSONObject())
@@ -1725,6 +1753,7 @@ internal object McpClient {
                 .put("name", "Aperio").put("version", "1.0"))
         var session: String? = null
         var protocolVersion = ""
+        var keepSession = false
         try {
             val (initResp, initSession) = rpc(server, "initialize",
                 initParams, null, 1)
@@ -1732,7 +1761,6 @@ internal object McpClient {
             val initResult = resultOf(initResp, "MCP握手失败")
             // 只对协商出新版协议的服务器带版本头；老版
             // （2024-11-05）不带，免得严格的老服务器挑刺。
-            // DELETE 终止会话两种都发，不支持的回 405 即可。
             protocolVersion = initResult
                 .optString("protocolVersion").trim()
                 .takeIf { it != "2024-11-05" }.orEmpty()
@@ -1745,15 +1773,28 @@ internal object McpClient {
                 if (newSession != null) session = newSession
                 return resultOf(resp, "MCP调用失败")
             }
-            return if (method == "tools/list") {
+            val result = if (method == "tools/list") {
                 mcpCollectTools { cursor ->
                     val p = JSONObject()
                     if (cursor != null) p.put("cursor", cursor)
                     oneCall("tools/list", p)
                 }
             } else oneCall(method, params)
+            // 仅对本机回环地址复用会话（如同机 Agent-VScreen），远端服务器仍照常 DELETE 释放。
+            val isLoopback = runCatching {
+                val h = java.net.URI(server.url).host?.lowercase().orEmpty()
+                h in setOf("127.0.0.1", "localhost", "::1")
+            }.getOrDefault(false)
+            if (isLoopback) {
+                sessionCache[cacheKey] = CachedSession(session, protocolVersion, System.currentTimeMillis())
+                keepSession = true
+            }
+            return result
         } finally {
-            terminate(server, session, protocolVersion)
+            if (!keepSession) {
+                sessionCache.remove(cacheKey)
+                terminate(server, session, protocolVersion)
+            }
         }
     }
 }
