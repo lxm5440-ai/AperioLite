@@ -834,6 +834,7 @@ class MainActivity : ComponentActivity() {
                         LanAuth.MODE_PAIR, "GET", path, nonce,
                         resp.code, LanAuth.bodySha256Hex(bodyBytes), sig)
                 }
+                val probeStartedAt = System.currentTimeMillis()
                 var probeError = ""
                 val ok = try {
                     val (req, nonce) = pcReq("/ping")
@@ -900,8 +901,12 @@ class MainActivity : ComponentActivity() {
                 }.onFailure { AppLog.swallowed("MainActivity", it) }
                 runOnUiThread {
                     pcBusy = false
-                    if (ok) store.pcRemoteOnlineAt =
-                        System.currentTimeMillis()
+                    if (ok) {
+                        store.pcRemoteOnlineAt = System.currentTimeMillis()
+                        store.pcRoute = "lan"
+                        store.pcRouteLatencyMs =
+                            System.currentTimeMillis() - probeStartedAt
+                    }
                     nodeInboxTick++
                     pcStatus = if (ok) "已连通电脑端 " + addr
                         else "连接失败 " + addr + "：" +
