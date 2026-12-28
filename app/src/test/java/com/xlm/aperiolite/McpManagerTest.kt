@@ -44,6 +44,24 @@ class McpManagerTest {
         assertEquals("search_issues", parsed[0].name)
         assertEquals(listOf("repo", "query"), parsed[0].requiredParams)
     }
+    @Test fun parseToolsRetainsSchemasLargerThanLegacyFourKilobytes() {
+        val properties = JSONObject()
+        repeat(64) { index ->
+            properties.put("field_$index", JSONObject().put("type", "string")
+                .put("description", "parameter description ".repeat(5)))
+        }
+        val schema = JSONObject().put("type", "object")
+            .put("properties", properties)
+        assertTrue(schema.toString().length > 4000)
+        val parsed = McpManager.parseTools(JSONObject().put("tools",
+            JSONArray().put(JSONObject().put("name", "large_schema_tool")
+                .put("inputSchema", schema))))
+        assertEquals(1, parsed.size)
+        assertTrue(parsed.single().inputSchemaJson.length > 4000)
+        assertTrue(JSONObject(parsed.single().inputSchemaJson)
+            .optJSONObject("properties")!!.has("field_63"))
+    }
+
     @Test fun rejectsUserInfoAndCloudMetadataTargets() {
         assertNotNull(McpManager.validateUrl("https://user:pass@example.com/mcp", true))
         assertNotNull(McpManager.validateUrl("https://metadata.google.internal/mcp", false))
