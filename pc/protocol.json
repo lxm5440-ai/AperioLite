@@ -483,7 +483,7 @@
   },
   {
    "kind": "mouse",
-   "text": "move x y / click [left|right|middle] / move-click x y / scroll n",
+   "text": "tap-rel x y [left|right] / move x y / click [left|right|middle] / move-click x y / scroll n",
    "text_req": "required",
    "confirm": "always",
    "phone": "chat",
