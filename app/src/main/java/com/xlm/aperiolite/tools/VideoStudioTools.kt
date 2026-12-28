@@ -929,8 +929,8 @@ private class VideoLipSyncTool : StudioTool(
     Risk.CONFIRM
 ) {
     override fun run(ctx: Context, text: String): ToolResult {
-        val key = ctx.getSharedPreferences("lite", Context.MODE_PRIVATE)
-            .getString("video_sync_key", "")?.trim().orEmpty()
+        val key = Store.liteString(ctx, "video_sync_key", "")
+            ?.trim().orEmpty()
         if (key.isEmpty()) return ToolResult(false,
             "口型对齐还没密钥，没办成。sync.so 免费档每月 3 条、" +
                 "每条≤15秒、无需绑卡、带水印：去 sync.so 注册后在" +
