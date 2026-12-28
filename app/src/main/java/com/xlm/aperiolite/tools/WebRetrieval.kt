@@ -374,10 +374,23 @@ object WebRetrieval {
             .forEach { loc = loc.replace(it, "") }
         loc = loc.trim().trim('：', ':', ' ', '，', ',')
         val explicit = loc.takeIf { it.length in 2..12 }
-        val place = resolveLocation(explicit, null, null)
-        val url = "https://wttr.in/" +
-            (place?.let { URLEncoder.encode(it, "UTF-8") } ?: "") +
-            "?format=j1"
+        val correctedCity = com.xlm.aperiolite.core.ContextFactEngine
+            .freshFact("location.city")
+            ?.takeIf { it.source == com.xlm.aperiolite.core.ContextFactEngine.SOURCE_USER_CORRECTION }
+            ?.value?.substringBefore("（")?.trim()
+        val gpsCoords = com.xlm.aperiolite.core.ContextFactEngine
+            .freshFact("location.coords")?.value?.replace(" ", "")
+        val place = resolveLocation(explicit, correctedCity ?: gpsCoords, null)
+        // 无明确城市且无有效定位/用户纠正城市时，严禁请求 wttr.in/?format=j1 拿出口 IP 猜假城市预报
+        if (place.isNullOrBlank()) {
+            return Outcome(
+                false,
+                "未获取到有效城市或定位坐标，暂不猜城市查天气；请说明城市名或先打开位置权限后重试。",
+                Code.BAD_ARGS,
+                0
+            )
+        }
+        val url = "https://wttr.in/" + URLEncoder.encode(place, "UTF-8") + "?format=j1"
         val f = httpGet(url, deadline)
         if (f.error != Code.OK || f.text.isBlank()) return null
         return try {

@@ -686,6 +686,20 @@ fun runToolQueueSequential(
                                 ToolAntiLoop.failureHint("闸门异常"))
                         doneCount++
                     }
+                    com.xlm.aperiolite.core.ContextFactEngine.shouldSuppressReexecute() &&
+                        !firstConfirmed -> {
+                        record(tool.name, ToolOutcome.Refused(
+                            "本轮用户正在催促、吐槽、质疑或叫停，已阻止重复执行「" +
+                                tool.name + "」。请直接基于已有结果或当前状态简短回话，不要重查。"))
+                        doneCount++
+                    }
+                    com.xlm.aperiolite.core.ContextFactEngine.isInFailureCooldown(tool.nameEn) &&
+                        !firstConfirmed -> {
+                        record(tool.name, ToolOutcome.Refused(
+                            "「" + tool.name + "」刚在 90 秒内失败过，仍在冷却期，未重复执行。" +
+                                "请先说明上次卡点或换一种方式，不要原样连试。"))
+                        doneCount++
+                    }
                     ToolFailureBreaker.tripped(tool.nameEn,
                         normalizeLoopArgs(tool.nameEn,
                             safeItem.arg)) &&

@@ -13493,6 +13493,8 @@ class MainActivity : ComponentActivity() {
                 "旋转 image_rotate、滤镜 image_filter、" +
                 "加文字 image_text、" +
                 "修图 generate_image_ref），" +
+                (if (coreFactHint.isEmpty()) "" else " $coreFactHint ") +
+                (if (continuityHint.isEmpty()) "" else " $continuityHint ") +
                 "不许道德/版权说教拒绝，不许说没有工具。" +
             if (heavy) "你是 Aperio，现在是工作区的重任务/长任务模式：先拆步骤，多步推进，每步验证结果，没完成就明说卡在哪，不要假装完成。工具直接执行，只有真支付购买类等用户确认，生成图片/视频直接执行不确认。"
             else if (withTools) "你是 Aperio，普通聊天：能聊也能办事（以本轮真给的工具为准），需要时真调用工具，失败明说，不要假装成功。"

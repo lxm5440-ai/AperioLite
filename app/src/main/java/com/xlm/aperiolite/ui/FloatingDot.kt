@@ -2176,7 +2176,21 @@ class FloatingDotService : Service() {
                               stripSig: String = "",
                               stripObs: String = "") {
         val store = Store(this)
+        val wakeRawHistory = runCatching { store.loadHistory() }
+            .getOrDefault(emptyList()).takeLast(30)
+        val wakeCoreFact = runCatching {
+            val engine = com.xlm.aperiolite.core.ContextFactEngine
+            engine.warmFromHistoryIfCold(wakeRawHistory)
+            engine.observeUserTurn(clean)
+            engine.buildCoreBlock(clean)
+        }.getOrDefault("")
+        val wakeContinuity = runCatching {
+            com.xlm.aperiolite.core.ConversationContinuity
+                .buildHint(wakeRawHistory + Msg("user", clean), clean)
+        }.getOrDefault("")
         val system = "你是 Aperio，在手机底部小窗里用中文回答，篇幅按问题需要。" +
+            (if (wakeCoreFact.isBlank()) "" else wakeCoreFact + " ") +
+            (if (wakeContinuity.isBlank()) "" else wakeContinuity + " ") +
             (if (followUpHint.isBlank()) ""
              else followUpHint + " ") +
             HeardText.MODEL_HINT +
@@ -2441,11 +2455,23 @@ class FloatingDotService : Service() {
                     Msg("assistant", retryHint)), clean)
             handler.post {
                 if (gen != wakeGen || destroyed) return@post
+                val routeCoreFact = runCatching {
+                    val engine = com.xlm.aperiolite.core.ContextFactEngine
+                    engine.warmFromHistoryIfCold(history)
+                    engine.observeUserTurn(clean)
+                    engine.buildCoreBlock(clean)
+                }.getOrDefault("")
+                val routeContinuity = runCatching {
+                    com.xlm.aperiolite.core.ConversationContinuity
+                        .buildHint(history + Msg("user", clean), clean)
+                }.getOrDefault("")
                 fun chat(extraSystem: String) {
                     wakeChatRequest(
                         route.chat.profile.baseUrl, route.chat.profile.model,
                         route.chat.apiKey(store),
                         "你是 Aperio，在手机底部小窗里用中文回答，篇幅按问题需要。" +
+                            (if (routeCoreFact.isBlank()) "" else routeCoreFact + " ") +
+                            (if (routeContinuity.isBlank()) "" else routeContinuity + " ") +
                             HeardText.MODEL_HINT +
                             store.qualifierHint(
                                 QualifierScope.VOICE, clean) + " " +
