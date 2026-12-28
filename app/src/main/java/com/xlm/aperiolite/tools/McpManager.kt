@@ -284,7 +284,7 @@ object McpManager {
             val result = runCatching {
                 McpClient.call(updated, "tools/list", JSONObject())
             }.getOrElse { e ->
-                return McpOpResult(false, "连接验证失败，未保存修改：${ErrorText.of(e, "连接异常")}")
+                return McpOpResult(false, "连接验证失败，未保存修改：" + mcpFailureDetail(e))
             }
             latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             discoveredTools = parseTools(result)
