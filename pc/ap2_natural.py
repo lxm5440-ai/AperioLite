@@ -1039,6 +1039,17 @@ def _resolve_natural_arg(kind, arg, phrase):
         if last and os.path.isdir(last) and need_file:
             return arg, ("刚才的是文件夹：%s，%s只处理单个文件；"
                          "说「压缩刚才的」打成 zip 再发" % (last, what))
+        if kind == "file-get":
+            # 没有上一张截屏/下载结果可承接时，不让用户猜路径：
+            # 直接列出最近文件，用户可说「发第一个」或报文件名。
+            try:
+                recent_ok, recent_text = _execute_inner(
+                    "recent-files", _natural_dir(phrase), False)
+            except Exception as exc:
+                recent_ok, recent_text = False, str(exc)
+            if recent_ok and recent_text:
+                return arg, (_no_ctx_msg(what) + "\n最近文件：\n" +
+                    str(recent_text) + "\n可以说「把第一个发给我」或指定文件名。")
         return arg, _no_ctx_msg(what)
     return p + (sep + rest if sep else ""), None
 
