@@ -137,6 +137,7 @@ def udp_server():
             udp.sendto(json.dumps({
                 "ok": ok, "result": result, "version": core.PC_VERSION,
                 "capabilities": core.capabilities(),
+                "protocol": core.ap2_protocol.PROTOCOL_VERSION,
                 "auth": hmac_b64(nonce + result + str(ok).lower())},
                 ensure_ascii=False).encode(), addr)
         except Exception as e:
