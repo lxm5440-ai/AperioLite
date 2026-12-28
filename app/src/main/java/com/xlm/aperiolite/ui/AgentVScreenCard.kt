@@ -37,6 +37,7 @@ import com.xlm.aperiolite.tools.McpManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun AgentVScreenCard() {
@@ -65,6 +66,41 @@ internal fun AgentVScreenCard() {
             installed == null -> "尚未安装 Agent-VScreen"
             probe.ok -> "副屏服务运行中 · MCP 接口在线"
             else -> "已安装，服务未运行或暂不可连接"
+        }
+    }
+    fun openVScreen() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            running = false
+            status = "正在打开副屏…"
+            try {
+                val launchIntent = context.packageManager
+                    .getLaunchIntentForPackage(AgentVScreenUpdater.PACKAGE)
+                if (launchIntent == null) {
+                    status = "已安装，但系统未找到副屏启动入口；请检查副屏是否被停用"
+                    return@launch
+                }
+                context.startActivity(launchIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                ))
+                status = "已请求打开副屏，正在等待本机服务启动…"
+                repeat(6) {
+                    delay(700)
+                    refresh()
+                    if (running) {
+                        status = "副屏已启动，MCP 接口在线"
+                        return@repeat
+                    }
+                }
+                if (!running) status =
+                    "副屏已打开，但 MCP 服务尚未上线；请检查副屏内「接入/本机 API」服务开关"
+            } catch (e: Exception) {
+                status = "打开副屏失败：" + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                busy = false
+            }
         }
     }
     fun beginDownloadInstall() {
@@ -142,23 +178,28 @@ internal fun AgentVScreenCard() {
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
+                    onClick = { openVScreen() },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) { Text(if (busy) "正在打开…" else "打开副屏") }
+                OutlinedButton(
                     onClick = { beginDownloadInstall() },
                     enabled = !busy,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                 ) { Text(if (busy) "处理中…" else "检查更新") }
-                OutlinedButton(
-                    onClick = {
-                        if (!busy) scope.launch {
-                            busy = true
-                            status = "正在刷新…"
-                            refresh()
-                            busy = false
-                        }
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                ) { Text("刷新状态") }
             }
+            OutlinedButton(
+                onClick = {
+                    if (!busy) scope.launch {
+                        busy = true
+                        status = "正在刷新…"
+                        try { refresh() }
+                        finally { busy = false }
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+            ) { Text("刷新状态") }
         }
     }
 }
