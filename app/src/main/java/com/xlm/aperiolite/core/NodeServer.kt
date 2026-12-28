@@ -1911,8 +1911,12 @@ object NodeServer {
                         }
                     }
                 }
-                else -> reply(out, 404, JSONObject().put("ok", false)
-                    .put("error", "没有这个接口").toString())
+                else -> {
+                    val notFound = JSONObject()
+                    notFound.put("ok", false)
+                    notFound.put("error", "没有这个接口")
+                    reply(out, 404, notFound.toString())
+                }
             }
         } catch (_: Exception) {
             // 没回复过就明回 500，不让对方干等到超时还以为成功
