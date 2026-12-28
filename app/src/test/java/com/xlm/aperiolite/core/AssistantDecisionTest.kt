@@ -32,6 +32,15 @@ class AssistantDecisionTest {
         assertTrue(parsed.body.contains("先查清现有状态"))
     }
 
+    @Test fun speechFilterSuppressesDecisionJsonAcrossChunkBoundaries() {
+        val filter = AssistantDecision.SpeechFilter()
+        assertEquals("正文先读。", filter.feed("正文先读。[[AP_DEC"))
+        assertEquals("", filter.feed("ISION]]{\"title\":\"选项\"}[[/AP_DECISION]]"))
+        filter.finish()
+        assertEquals("下一轮正常朗读。", filter.feed("下一轮正常朗读。"))
+        filter.finish()
+    }
+
     @Test fun incompleteStreamingMarkerDoesNotConsumeText() {
         assertNull(AssistantDecision.parse("正文 [[AP_DECISION]]{"))
     }
