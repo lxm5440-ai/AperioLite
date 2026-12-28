@@ -1230,6 +1230,7 @@ def _cloud_loop():
                       "at": int(time.time() * 1000), "version": PC_VERSION,
                       "platform": platform.platform(),
                       "capabilities": capabilities(),
+                      "protocol": ap2_protocol.PROTOCOL_VERSION,
                       "confirm_required": sorted(CONFIRM_REQUIRED)}
                 queue = merge(queue, [hb])
             changed, acted = hb_due, False
@@ -1414,6 +1415,7 @@ def remote_main():
                       "version": PC_VERSION,
                       "platform": platform.platform(),
                       "capabilities": capabilities(),
+                      "protocol": ap2_protocol.PROTOCOL_VERSION,
                       "confirm_required": sorted(CONFIRM_REQUIRED)}
                 queue = merge(queue, [hb])
             changed = hb_due
