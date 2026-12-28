@@ -10379,6 +10379,18 @@ class MainActivity : ComponentActivity() {
                                                 else -> "scroll"
                                             }
                                         }.padding(horizontal = 10.dp, vertical = 8.dp))
+                                listOf(
+                                    "剪贴板" to ("clipboard-get" to ""),
+                                    "最近文件" to ("recent-files" to ""),
+                                    "电脑状态" to ("status" to "")
+                                ).forEach { (label, command) ->
+                                    Text(label, color = Color.White, fontSize = 11.sp,
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF383838))
+                                            .clickable {
+                                                sendPcCommand(command.first, command.second, true)
+                                            }.padding(horizontal = 10.dp, vertical = 8.dp))
+                                }
                                 Text("长按右键", color = Color(0xFFCBD5E1), fontSize = 11.sp)
                                 Spacer(Modifier.weight(1f))
                             }
