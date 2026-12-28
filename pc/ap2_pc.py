@@ -740,6 +740,15 @@ def _parse_natural_one(t):
     # 「查看桌面文件」是列文件，不是截屏，先于截屏规则
     if any(k in t for k in ("桌面文件","桌面有什么","桌面上有什么")):
         return "list", _natural_dir(t)
+    # 发文件到手机：把 /tmp/test.txt 发到手机/发给我/传过来 -> file-get 路径
+    if any(k in t for k in ("发到手机","传到手机","发送到手机","传给手机",
+                            "发给我","传给我","发过来","传过来","发我","传我")):
+        import re as _re2
+        m = _re2.search(r"([~A-Za-z]:[\\/][^\s，。；;]+|/[^\s，。；;]+|~/[^\s，。；;]+"
+                        r"|[^\s，。；;把将请帮]+\.[A-Za-z0-9]{1,8})", t)
+        if m:
+            return "file-get", m.group(1).strip("「」\"'“”")
+        return "file-get", ""
     # 打开浏览器：没给网址就开浏览器主页
     if any(k in t for k in ("打开浏览器","开浏览器","启动浏览器","浏览器打开","打开网页")):
         return "browser-open", "https://www.bing.com"

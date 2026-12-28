@@ -54,6 +54,9 @@ for phrase, kind in [("查看桌面", "screenshot"), ("看桌面", "screenshot")
     assert pc._parse_natural_one(phrase)[0] == kind, phrase
 assert pc._parse_natural_one("查看桌面文件")[0] == "list"
 assert pc._parse_natural_one("启动记事本") == ("open", "记事本")
+assert pc._parse_natural_one("把 /tmp/test.txt 发到手机") == ("file-get", "/tmp/test.txt")
+assert pc._parse_natural_one("把test.txt发我") == ("file-get", "test.txt")
+assert pc._parse_natural_one("~/a/b.pdf 传过来") == ("file-get", "~/a/b.pdf")
 print("test_natural ok")
 
 
