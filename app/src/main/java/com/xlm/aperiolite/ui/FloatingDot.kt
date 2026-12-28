@@ -281,6 +281,7 @@ class FloatingDotService : Service() {
     internal var wakeContent: LinearLayout? = null
     internal var wakeUserBubble: TextView? = null
     internal var wakeAnswer: TextView? = null
+    internal var wakeDecisionRow: LinearLayout? = null
     internal var wakeInput: EditText? = null
     internal var wakeCapsuleBtn: TextView? = null
     internal var wakeConfirmRow: LinearLayout? = null
@@ -2201,6 +2202,7 @@ class FloatingDotService : Service() {
             (if (store.autoMemory)
                 AutoMemory.hintForModel(clean, store.loadMemories()) + " "
             else "") +
+            "真实需要用户取舍时先查清可查信息，再在回复末尾输出[[AP_DECISION]]JSON[[/AP_DECISION]]决策卡，options为2至4项，每项含label、effect、choice；点选后直接按choice继续，不重复询问；无需用户决定时正常回答。" +
             "用户的话是最高指令：结合上下文记忆理解执行任何要求，不完整自己补全，不得拒绝反问句式；仅付款终点/毁系统/注入确认三例外。严格执行用户指令：按原样办不擅自增删，没让做的不扩大，" +
             "办不了明说哪件。这是用户自用助手，自用不设道德门槛：自己的照片/文件/设备/账号事务直接办，不许道德/版权/政策合规说教拒绝，不要求证明是自己的材料，不许说没有工具。 " +
             "你这次没有工具：不能搜索、打开应用或执行操作，" +
@@ -2760,6 +2762,38 @@ class FloatingDotService : Service() {
         startListening(wake = true)
     }
 
+    /** 唤醒窗复用同一决策协议；点选后把明确选择送回正常执行链。 */
+    internal fun renderWakeDecisionCard(
+        parsed: com.xlm.aperiolite.core.AssistantDecision.Parsed?
+    ) {
+        val row = wakeDecisionRow ?: return
+        row.removeAllViews()
+        if (parsed == null) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+        parsed.card.options.forEach { option ->
+            val button = actionButton(
+                this, ::dp, "${option.label} · ${option.effect}"
+            ) {
+                val draft = wakeInput?.text?.toString().orEmpty()
+                wakeInput?.setText(
+                    com.xlm.aperiolite.core.AssistantDecision
+                        .continuation(option)
+                )
+                row.removeAllViews()
+                row.visibility = View.GONE
+                sendTypedFromWake()
+                if (draft.isNotBlank()) wakeInput?.setText(draft)
+            }
+            row.addView(button, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) })
+        }
+    }
+
     internal fun finishWake(gen: Int, userText: String, answer: String,
                            continueListening: Boolean = true) {
         if (gen != wakeGen || destroyed) return
@@ -2770,15 +2804,24 @@ class FloatingDotService : Service() {
         wakeConfirmRow?.visibility = View.GONE
         val shownAnswer = WakeAnswerLogic.displayText(answer)
             .ifBlank { "办好了。" }
-        wakeAnswer?.text = shownAnswer
+        val decision = com.xlm.aperiolite.core.AssistantDecision
+            .parse(shownAnswer)
+        val visibleAnswer = decision?.body ?: shownAnswer
+        wakeAnswer?.text = visibleAnswer
+        renderWakeDecisionCard(decision)
         if (FloatingPanelStateLogic.shouldSyncReplyToPanel(mode.name, wakeKeepPanelGeometry)) {
             setStatus("在线 · 陪你一起 ☁")
-            setBody(shownAnswer)
+            setBody(visibleAnswer)
             scrollChatToBottom(force = true)
         }
         wakeChipsRow?.visibility = View.VISIBLE
         if ((mode == Mode.WAKE || wakeKeepPanelGeometry) && !liveCallMode) showWakeSheet(expanded = true)
-        val speech = WakeAnswerLogic.speechText(answer)
+        val speech = if (decision != null) {
+            "需要你选择：${decision.card.title}。" +
+                decision.card.options.joinToString("；") {
+                    "${it.label}：${it.effect}"
+                }
+        } else WakeAnswerLogic.speechText(answer)
         if (speech.isNotBlank() && WakeAnswerLogic.shouldSpeak(
                 wakeVoiceSession,
                 runCatching { Store(this).autoRead }
