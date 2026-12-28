@@ -1298,8 +1298,13 @@ private fun FloatingDotService.renderFloatingHistory(target: LinearLayout?) {
     history.forEach { msg ->
         val mine = msg.role == "user"
         val bubble = TextView(this).apply {
-            text = (if (mine) msg.text
-                else ToolReplySplit.answer(msg.text)).take(1600)
+            text = (if (mine) msg.text else {
+                val audience = com.xlm.aperiolite.core.ResultAudience
+                    .forScreen(msg.text)
+                val decision = com.xlm.aperiolite.core.AssistantDecision
+                    .parse(audience)
+                ToolReplySplit.answer(decision?.body ?: audience)
+            }).take(1600)
             setTextColor(if (mine) Color.rgb(40, 58, 84)
                 else Color.rgb(52, 70, 92))
             textSize = 13.5f
