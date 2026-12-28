@@ -1116,478 +1116,71 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
         }
-        // 设备空间：连接电脑端卡
+        // 设备空间：只负责配对；配对成功后进入电脑控制界面。
         val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
-                        var devicePcExpanded by rememberSaveable {
-                            mutableStateOf(false)
+            if (settingsSection == "device" && peerChat == null) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color.White.copy(alpha = 0.82f))
+                        .border(1.dp, Color.White, RoundedCornerShape(22.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DeviceSpaceIcon(42.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("连接电脑", color = Ink, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(
+                                if (pcStatus.contains("已连通电脑端")) "已连接，正在进入控制入口"
+                                else "扫码配对，或输入电脑地址和 16 位配对码",
+                                color = SubInk, fontSize = 12.sp
+                            )
                         }
-                        if (settingsSection == "device") {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White.copy(alpha = 0.72f))
-                                    .clickable {
-                                        devicePcExpanded = !devicePcExpanded
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("连接电脑端", color = Ink, fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f))
-                                Text(
-                                    (if (pcStatus.contains("已连通电脑端")) "已连接" else "未连接") +
-                                        if (devicePcExpanded) "  −" else "  ＋",
-                                    color = SubInk, fontSize = 12.sp
-                                )
-                            }
-                            AnimatedVisibility(visible = devicePcExpanded) {
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.White.copy(alpha = 0.72f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.95f),
-                                        RoundedCornerShape(20.dp))
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                // 连接电脑端卡：模式选择与局域网直连
-                                val devicePcMode: @Composable ColumnScope.() -> Unit = {
-                                Row(horizontalArrangement =
-                                    Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color(0xFFEEF4FF))
-                                        .padding(4.dp)) {
-                                    listOf("lan" to "局域网直连",
-                                        "remote" to "云端远程")
-                                        .forEach { (mode, label) ->
-                                            if (pcLinkMode == mode) {
-                                                Button(onClick = {},
-                                                    colors = ButtonDefaults
-                                                        .buttonColors(
-                                                            containerColor =
-                                                                Accent),
-                                                    shape =
-                                                        RoundedCornerShape(
-                                                            999.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    Text(label)
-                                                }
-                                            } else {
-                                                OutlinedButton(onClick = {
-                                                    pcLinkMode = mode
-                                                    store.pcLinkMode = mode
-                                                }, shape =
-                                                    RoundedCornerShape(
-                                                        999.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 44.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    Text(label,
-                                                        color = Accent)
-                                                }
-                                            }
-                                        }
-                                }
-                                if (pcLinkMode == "lan") {
-                                Button(
-                                    onClick = {
-                                        launchPairScan("扫电脑端二维码")
-                                    },
-                                    enabled = !pcBusy,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Accent),
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                                , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("扫码连接电脑") }
-                                Text("或手填（兜底）", color = SubInk, fontSize = 13.sp)
-                                OutlinedTextField(pcAddress, { pcAddress = it; pcStatus = "" },
-                                    label = { Text("电脑地址：局域网 192.168.1.10:8765 / 云电脑 https 域名") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(999.dp))
-                                SecretOutlinedTextField(pcPairCode,
-                                    { pcPairCode = it; store.pcPairCode = it },
-                                    label = "连接码（电脑端显示的码，可空）",
-                                    secretName = "连接码",
-                                    onNotice = { notice = it },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(999.dp))
-                                // 弱码/超期提示 + 一键轮换：新码 16 位，
-                                // 旧码立刻失效，电脑端要同步改
-                                if (pcPairCode.isNotEmpty() &&
-                                    LanAuth.isWeakPairCode(pcPairCode)) {
-                                    Text("这个连接码偏弱（旧短码），" +
-                                        "建议点下面换新码，电脑端同步改",
-                                        color = Coral, fontSize = 13.sp)
-                                } else if (store.pcPairCodeRotatedAt > 0 &&
-                                    System.currentTimeMillis() -
-                                        store.pcPairCodeRotatedAt >
-                                        90L * 24 * 3600_000) {
-                                    Text("连接码已用超过 90 天，" +
-                                        "建议轮换一次",
-                                        color = Coral, fontSize = 13.sp)
-                                }
-                                OutlinedButton(onClick = {
-                                    val code = LanAuth.newPairCode()
-                                    pcPairCode = code
-                                    store.pcPairCode = code
-                                    store.pcPairCodeRotatedAt =
-                                        System.currentTimeMillis()
-                                    pcStatus = "新连接码已生成（旧码立刻" +
-                                        "失效）：电脑端关掉后运行 " +
-                                        "--rotate-pair-code 会生成另一个码，" +
-                                        "两边必须一致——把这个新码填到" +
-                                        "电脑端配置 pair_code，或在电脑端" +
-                                        "轮换后把新码填回这里，再点连接/测试"
-                                }, shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                        .heightIn(min = 44.dp),
-                                    contentPadding = PaddingValues(
-                                        horizontal = 8.dp,
-                                        vertical = 6.dp)) {
-                                    Text("换新连接码（16 位，旧码失效）",
-                                        color = Accent)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            testPcConnection(pcAddress, pcPairCode)
-                                        },
-                                        enabled = !pcBusy,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Accent),
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text(if (pcBusy) "连接中…" else "连接 / 测试") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (pcAddress.isBlank()) {
-                                                pcStatus = "先填电脑端地址并测连通，再传文件"
-                                            } else {
-                                                store.pcAddress = pcAddress.trim()
-                                                runCatching {
-                                                    pcFileLauncher.launch(arrayOf("*/*"))
-                                                }.onFailure {
-                                                    pcStatus = "打不开文件选择器"
-                                                }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-                                    , contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) { Text("传文件到电脑端", color = Accent) }
-                                }
+                    }
+                    Button(
+                        onClick = { launchPairScan("扫描电脑端配对二维码") },
+                        enabled = !pcBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                    ) { Text("扫码配对") }
 
-                                }
-                                }
-                                // 连接电脑端卡：云端远程状态与扫码
-                                val devicePcRemoteStatus: @Composable ColumnScope.() -> Unit = {
-                                if (pcLinkMode == "remote") {
-                                    Text("远程状态：" + when {
-                                        !store.accountConfigured(
-                                            "github") ->
-                                            "电脑云端远程需已填 GitHub 令牌兜底，或用局域网直连"
-                                        !PcRelay.isPaired(store) ->
-                                            "未配对"
-                                        System.currentTimeMillis() -
-                                            store.pcRemoteOnlineAt <
-                                            90_000 -> "电脑在线"
-                                        else -> "已配对，电脑未在线（确认电脑开着、程序在运行）"
-                                    }, color = SubInk, fontSize = 13.sp)
-                                    Row(horizontalArrangement =
-                                        Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xFFEEF4FF))
-                                            .padding(4.dp)) {
-                                        Button(onClick = {
-                                            showPcQr = !showPcQr
-                                        }, colors = ButtonDefaults
-                                            .buttonColors(
-                                                containerColor = Accent),
-                                            shape = RoundedCornerShape(
-                                                16.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                            Text("连接电脑")
-                                        }
-                                        OutlinedButton(onClick = {
-                                            launchPairScan("扫电脑端配对码")
-                                        }, shape = RoundedCornerShape(
-                                            16.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                            Text("扫码配对", color = Accent)
-                                        }
-                                    }
-                                }
-                                }
-                                // 连接电脑端卡：云端远程配对码与同步
-                                val devicePcRemoteSync: @Composable ColumnScope.() -> Unit = {
-                                if (pcLinkMode == "remote") {
-                                    if (showPcQr) {
-                                        val payload = JSONObject()
-                                            .put("app", "AP2")
-                                            .put("kind", "pc-relay")
-                                            .put("provider", "github")
-                                            .put("repo", relayRepo)
-                                            .put("secret", PcRelay
-                                                .ensureSecret(store))
-                                            .toString()
-                                        val qr = remember(payload) {
-                                            pairQrBitmap(payload) }
-                                        if (qr != null) {
-                                            Image(qr.asImageBitmap(),
-                                                contentDescription =
-                                                    "电脑配对二维码",
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(260.dp))
-                                        }
-                                        Text("粘贴到电脑端，或扫电脑端二维码",
-                                            color = SubInk,
-                                            fontSize = 13.sp)
-                                        OutlinedButton(onClick = {
-                                            copyClip(payload,
-                                                forceSensitive = true)
-                                            notice =
-                                                "已复制电脑配对信息（已标记敏感），" +
-                                                    "粘贴到电脑端一次即可，用完清剪贴板"
-                                        }, shape = RoundedCornerShape(
-                                            16.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                            Text("复制配对",
-                                                color = Accent)
-                                        }
-                                    }
-                                    OutlinedButton(onClick = {
-                                        if (!pcRemoteBusy) {
-                                            pcRemoteBusy = true
-                                            AppExecutors.launch {
-                                                val (ok, msg) =
-                                                    PcRelay.sync(store)
-                                                runOnUiThread {
-                                                    pcRemoteBusy = false
-                                                    nodeInboxTick++
-                                                    pcStatus = msg
-                                                }
-                                            }
-                                        }
-                                    }, shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                            .heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                                        Text("立即同步", color = Accent)
-                                    }
-                                }
-                                }
-                                Button(onClick = { openPeerChat("pc") },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Accent),
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                    contentPadding = PaddingValues(
-                                        horizontal = 8.dp, vertical = 6.dp)) {
-                                    Text("打开电脑对话 ›", fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold)
-                                }
-                                // 电脑快捷键：按电脑端 capabilities 显示，
-                                // 没声明支持的不出现；直接执行
-                                val pcCapsTick = nodeInboxTick
-                                val pcCaps = store.pcCapabilities
-                                    .split(",").map { it.trim() }
-                                    .filter { it.isNotEmpty() }.toSet()
-                                val pcCanSend = !pcRemoteBusy &&
-                                    (PcRelay.isPaired(store) ||
-                                        store.pcAddress.isNotBlank())
-                                fun pcShortcutClick(b: PcShortcut) {
-                                    // 锁屏/睡眠/关机/重启也直接发，不确认
-                                    sendPcCommand(b.kind, b.text, true)
-                                }
-                                Row(verticalAlignment =
-                                    Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()) {
-                                    Text("电脑快捷键" +
-                                        if (store.pcRemoteVersion
-                                                .isNotBlank())
-                                            " · 电脑端 v" +
-                                                store.pcRemoteVersion
-                                        else "",
-                                        color = Ink, fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f))
-                                    Text(if (pcRemoteBusy) "等待…" else
-                                        "刷新能力",
-                                        // 禁用时置灰，不装能点
-                                        color = if (pcCanSend) Accent
-                                            else SubInk,
-                                        fontSize = 13.sp,
-                                        maxLines = 1, softWrap = false,
-                                        modifier = Modifier.clickable(
-                                            enabled = pcCanSend) {
-                                            sendPcCommand(
-                                                "capabilities", "",
-                                                false)
-                                        }.padding(horizontal = 8.dp,
-                                            vertical = 6.dp))
-                                }
-                                if (!PcRelay.isPaired(store) &&
-                                    store.pcAddress.isBlank()) {
-                                    Text("先连接电脑，再用快捷键",
-                                        color = SubInk, fontSize = 13.sp)
-                                } else if (pcCaps.isEmpty()) {
-                                    Text("还没拿到电脑能力，点刷新能力",
-                                        color = SubInk, fontSize = 13.sp)
-                                } else {
-                                    listOf(
-                                        listOf(
-                                            PcShortcut("状态", "status",
-                                                "status"),
-                                            PcShortcut("文件", "list",
-                                                "list"),
-                                            PcShortcut("截屏",
-                                                "screenshot",
-                                                "screenshot"),
-                                            PcShortcut("剪贴板",
-                                                "clipboard-get",
-                                                "clipboard-get"),
-                                            PcShortcut("进程",
-                                                "processes",
-                                                "processes")),
-                                        listOf(
-                                            PcShortcut("音量-", "volume",
-                                                "volume", "down"),
-                                            PcShortcut("音量+", "volume",
-                                                "volume", "up"),
-                                            PcShortcut("静音", "volume",
-                                                "volume", "mute"),
-                                            PcShortcut("取消静音",
-                                                "volume", "volume",
-                                                "unmute")),
-                                        listOf(
-                                            PcShortcut("上一首", "media",
-                                                "media", "prev"),
-                                            PcShortcut("播放/暂停",
-                                                "media", "media",
-                                                "play-pause"),
-                                            PcShortcut("下一首", "media",
-                                                "media", "next"),
-                                            PcShortcut("停止", "media",
-                                                "media", "stop")),
-                                        listOf(
-                                            PcShortcut("磁盘", "disk",
-                                                "disk"),
-                                            PcShortcut("电池", "battery",
-                                                "battery"),
-                                            PcShortcut("网络", "network",
-                                                "network"),
-                                            PcShortcut("开机时长",
-                                                "uptime", "uptime"),
-                                            PcShortcut("窗口",
-                                                "window-list",
-                                                "window-list")),
-                                        listOf(
-                                            PcShortcut("系统信息",
-                                                "sysinfo", "sysinfo"),
-                                            PcShortcut("WiFi", "wifi",
-                                                "wifi"),
-                                            PcShortcut("亮度",
-                                                "brightness",
-                                                "brightness"),
-                                            PcShortcut("最近文件",
-                                                "recent-files",
-                                                "recent-files"),
-                                            PcShortcut("服务",
-                                                "services",
-                                                "services")),
-                                        listOf(
-                                            PcShortcut("锁屏", "lock",
-                                                "lock"),
-                                            PcShortcut("睡眠", "sleep",
-                                                "sleep"),
-                                            PcShortcut("关机", "shutdown",
-                                                "shutdown"),
-                                            PcShortcut("重启", "restart",
-                                                "restart"),
-                                            PcShortcut("取消关机",
-                                                "shutdown-cancel",
-                                                "shutdown-cancel"))
-                                    ).forEach { row ->
-                                        val shown = row.filter {
-                                            it.cap in pcCaps }
-                                        if (shown.isNotEmpty()) {
-                                            PcShortcutRow(shown,
-                                                pcCanSend) { b ->
-                                                pcShortcutClick(b)
-                                            }
-                                        }
-                                    }
-                                    if ("notify" in pcCaps) {
-                                        Row(horizontalArrangement =
-                                            Arrangement.spacedBy(8.dp),
-                                            verticalAlignment =
-                                                Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .fillMaxWidth()) {
-                                            OutlinedTextField(
-                                                pcNotifyText,
-                                                { pcNotifyText = it },
-                                                label = {
-                                                    Text("发到电脑的通知")
-                                                },
-                                                singleLine = true,
-                                                modifier = Modifier
-                                                    .weight(1f),
-                                                shape = RoundedCornerShape(
-                                                    999.dp))
-                                            Button(onClick = {
-                                                val t = pcNotifyText
-                                                    .trim()
-                                                if (t.isEmpty()) {
-                                                    pcStatus =
-                                                        "先写通知内容"
-                                                } else {
-                                                    sendPcCommand(
-                                                        "notify", t,
-                                                        false)
-                                                }
-                                            }, enabled = pcCanSend,
-                                                colors = ButtonDefaults
-                                                    .buttonColors(
-                                                        containerColor =
-                                                            Accent),
-                                                shape = RoundedCornerShape(
-                                                    999.dp),
-                                                modifier = Modifier
-                                                    .heightIn(min = 44.dp),
-                                                contentPadding =
-                                                    PaddingValues(
-                                                        horizontal = 10.dp,
-                                                        vertical = 6.dp)) {
-                                                Text("发通知",
-                                                    maxLines = 1,
-                                                    softWrap = false)
-                                            }
-                                        }
-                                    }
-                                }
-                                if (pcStatus.isNotEmpty())
-                                    Text(pcStatus, color = SubInk,
-                                        fontSize = 13.sp)
-                                devicePcMode()
-                                devicePcRemoteStatus()
-                                devicePcRemoteSync()
-                            }
-                            }
-                        }
+                    Text("或者使用配对码", color = Ink,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = pcAddress,
+                        onValueChange = { pcAddress = it; pcStatus = "" },
+                        label = { Text("电脑地址（例如 192.168.1.10:8765）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    SecretOutlinedTextField(
+                        pcPairCode,
+                        { pcPairCode = it.trim(); store.pcPairCode = it.trim() },
+                        label = "16 位配对码",
+                        secretName = "电脑配对码",
+                        onNotice = { notice = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Button(
+                        onClick = { testPcConnection(pcAddress, pcPairCode) },
+                        enabled = !pcBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                    ) { Text(if (pcBusy) "正在配对…" else "配对并进入电脑控制") }
+                    if (pcStatus.isNotBlank()) {
+                        Text(pcStatus, color = SubInk, fontSize = 12.sp)
+                    }
+                    Text("连接成功后进入电脑控制界面，可发送指令；实时桌面查看正在接入。",
+                        color = SubInk, fontSize = 12.sp)
+                }
+            }
         }
 
         // 统一挂载中段设置分区；之前这些 Composable 只有定义，
