@@ -7140,7 +7140,11 @@ class MainActivity : ComponentActivity() {
                             notice = "电脑远程配对完成，同步中…"
                             AppExecutors.launch {
                                 val (ok, msg) = PcRelay.sync(store)
-                                runOnUiThread { nodeInboxTick++; notice = msg }
+                                runOnUiThread {
+                                    nodeInboxTick++
+                                    notice = msg
+                                    if (ok) openPeerChat("pc")
+                                }
                             }
                         }
                         "device" -> {
