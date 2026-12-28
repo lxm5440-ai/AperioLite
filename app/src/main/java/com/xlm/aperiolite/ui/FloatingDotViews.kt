@@ -1088,6 +1088,14 @@ internal fun FloatingDotService.buildWakeSheet(): LinearLayout {
         topMargin = dp(12)
     })
 
+    val decisionRow = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding(dp(4), dp(4), dp(4), 0)
+    }
+    wakeDecisionRow = decisionRow
+    content.addView(decisionRow)
+
     // 扣费生成确认行：说「确认」或点按钮都行，不拉 AP
     val confirmRow = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
