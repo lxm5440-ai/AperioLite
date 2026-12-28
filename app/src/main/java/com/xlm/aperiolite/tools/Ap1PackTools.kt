@@ -1764,7 +1764,7 @@ private fun mcpTool() = Ap1Tool(
         "副屏：检测副屏；连接副屏；连接副屏 令牌: <Agent-VScreen长期令牌>。" +
         "连接后自动握手、发现副屏操作工具并加入 AP 工具目录；调用前仍遵循副屏自身权限和确认策略。" +
         "通用 MCP：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名；重试MCP 名字",
-    listOf("MCP", "mcp", "副屏", "Agent-VScreen"), Risk.CONFIRM, contentBody = true
+    listOf("MCP", "mcp", "连接副屏", "接入副屏", "检测副屏", "副屏状态", "Agent-VScreen"), Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
     if (paymentConfirmNeeded("mcp_client", text))
         return@Ap1Tool ToolResult(false, "这一步碰到付款/下单，先确认付款再执行，未调用")
