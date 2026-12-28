@@ -426,4 +426,33 @@ class ToolOrchestratorTest {
         assertEquals(1, report.outcomes[1].attempts)
         assertFalse(report.allVerified)
     }
+
+
+    @Test fun malformedToolDefinitionsAreRejectedBeforeExecution() {
+        val intent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库")
+        val invalidSteps = listOf(
+            ToolOrchestrator.PlanStep("blank_tool", "  ", "query", "github", Risk.SAFE),
+            ToolOrchestrator.PlanStep("blank_fallback", "read", "query", "github", Risk.SAFE,
+                fallbackTools = listOf(" ")),
+            ToolOrchestrator.PlanStep("orphan_risk", "read", "query", "github", Risk.SAFE,
+                fallbackTools = listOf("backup"),
+                fallbackRiskByTool = mapOf("other_tool" to Risk.CONFIRM)),
+            ToolOrchestrator.PlanStep("zero_timeout", "read", "query", "github", Risk.SAFE,
+                timeoutMs = 0L)
+        )
+        invalidSteps.forEach { step ->
+            var called = false
+            val report = ToolOrchestrator.executePlan(
+                ToolOrchestrator.ExecutionPlan(intent, listOf(step)),
+                isCancelled = { false }
+            ) { _, _ ->
+                called = true
+                ToolResult(true, "不应执行")
+            }
+            assertFalse("malformed step must never reach executor: ${step.id}", called)
+            assertTrue(report.aborted)
+            assertFalse(report.allVerified)
+            assertEquals("invalid_plan", report.outcomes.single().blockedReason)
+        }
+    }
 }
