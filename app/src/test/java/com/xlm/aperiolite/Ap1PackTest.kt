@@ -67,7 +67,7 @@ class Ap1PackTest {
     fun httpCommandParserPreservesMultiWordAuthorizationAndAdjacentHeaders() {
         val headers = parseHttpHeaderPairs(
             " Authorization: Bearer abc123 Content-Type: application/json " +
-                "Accept: application/json, text/event-stream {\\"ok\\":true}")
+                "Accept: application/json, text/event-stream {\"ok\":true}")
         assertEquals("Bearer abc123", headers.first { it.first == "Authorization" }.second)
         assertEquals("application/json", headers.first { it.first == "Content-Type" }.second)
         assertEquals("application/json, text/event-stream",
