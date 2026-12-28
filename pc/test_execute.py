@@ -34,3 +34,14 @@ assert not ok and "确认" in r
 ok, r = pc.execute("batch", '[{"kind":"ping","text":""}]')
 assert ok and "成功 1 件" in r, r
 print("test_remote_kinds ok")
+
+# 电脑对话自然语言不能当 shell（真机 /bin/sh not found 回归）
+ok, r = pc.execute("shell", "看下电脑状态，再列一下电脑桌面文件")
+assert ok and "磁盘剩" in r and "not found" not in r, r
+ok, r = pc.execute("shell", "随便聊聊天气")
+assert not ok and "没听懂" in r, r
+ok, r = pc.execute("shell", "执行命令 echo 中文ok")
+assert ok and "中文ok" in r, r
+ok, r = pc.execute("shell", "关机")
+assert not ok and "确认" in r, r
+print("test_natural ok")

@@ -720,6 +720,73 @@ def _do_clash(text):
     return _clash_mgr.handle(action or "status")
 
 
+
+# ---------- 电脑对话自然语言 ----------
+# 手机电脑对话默认 kind=shell 原文发来，中文说法不能丢给 shell（真机 /bin/sh not found）。
+_NATURAL_DIRS = (("桌面", ("Desktop", "桌面")), ("下载", ("Downloads", "下载")),
+                 ("文档", ("Documents", "文档")), ("图片", ("Pictures", "图片")),
+                 ("用户目录", ()), ("主目录", ()), ("家目录", ()))
+def _natural_dir(t):
+    for key, names in _NATURAL_DIRS:
+        if key in t:
+            for n in names:
+                d = os.path.join(home_dir(), n)
+                if os.path.isdir(d):
+                    return d
+            return home_dir()  # 桌面等目录不存在时列用户目录，不报错
+    return home_dir()
+def _parse_natural_one(t):
+    """一句中文说法 -> (kind, 参数)；认不出 None。"""
+    rules = [(("截屏","截图","屏幕"),"screenshot",""),
+             (("锁屏",),"lock",""),(("关机",),"shutdown",""),
+             (("重启","重新启动"),"restart",""),(("睡眠","休眠"),"sleep",""),
+             (("音量大","大声","调大音量"),"volume","up"),
+             (("音量小","小声","调小音量"),"volume","down"),
+             (("静音",),"volume","mute"),
+             (("下一首",),"media","next"),(("上一首",),"media","prev"),
+             (("暂停","播放","继续播放"),"media","play-pause"),
+             (("进程",),"processes",""),(("磁盘","硬盘","存储空间"),"disk",""),
+             (("电池","电量"),"battery",""),(("网络","网速","ip地址","IP地址"),"network",""),
+             (("开机时长","运行了多久","运行多久"),"uptime",""),
+             (("系统信息","配置","什么系统"),"sysinfo",""),
+             (("最近文件","最近改"),"recent-files",""),
+             (("窗口",),"window-list",""),
+             (("状态","怎么样","在线吗","在不在"),"status","")]
+    for keys,kind,arg in rules:
+        if any(k in t for k in keys):
+            return kind,arg
+    if any(k in t for k in ("文件","目录","文件夹","有什么","列一下","列出","看看")):
+        return "list", _natural_dir(t)
+    for prefix,kind in (("打开","open"),("搜索","browser-search"),("搜一下","browser-search"),("搜","browser-search")):
+        if t.startswith(prefix) and len(t)>len(prefix):
+            return kind, t[len(prefix):].strip(" ：:，,")
+    if any(k in t for k in ("帮助","能做什么","会什么","指令")):
+        return "help",""
+    return None
+def _do_natural(text, confirmed):
+    """自然语言入口：复合句拆分逐件执行；认不出明说。返回 None 表示不是自然语言、走 shell。"""
+    t=(text or "").strip()
+    for prefix in ("执行命令","运行命令","shell:","shell：","cmd:","cmd：","命令:","命令："):
+        if t.lower().startswith(prefix):
+            return None  # 明确命令，走 shell（调用方剥前缀）
+    if not any('\u4e00' <= c <= '\u9fff' for c in t):
+        return None  # 纯英文/符号当真命令
+    import re as _re
+    parts=[x.strip(" ，,。") for x in _re.split(r"[；;]|，?再|，?然后|，?并且|，?顺便", t) if x.strip(" ，,。")]
+    parsed=[_parse_natural_one(x) for x in parts]
+    if not any(parsed):
+        return False, ("这句我没听懂，没执行。可以这样说：看下电脑状态、"
+                       "列一下桌面文件、截屏、看进程、看磁盘、电量、网络、"
+                       "打开某文件、搜一下关键词；要跑真命令请以「执行命令 」开头。")
+    lines=[]; ok_all=True
+    for part,item in zip(parts,parsed):
+        if item is None:
+            ok_all=False; lines.append("「%s」没听懂，跳过" % part); continue
+        ok,res=execute(item[0], item[1], confirmed)
+        ok_all = ok_all and ok
+        lines.append(str(res))
+    return ok_all, "\n".join(lines)
+
 def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
     text = text or ""
@@ -1139,6 +1206,13 @@ def _execute_inner(kind, text, confirmed):
     if kind == "shell":
         if not text.strip():
             return False, "命令是空的"
+        natural = _do_natural(text, confirmed)
+        if natural is not None:
+            return natural
+        for _p in ("执行命令","运行命令","shell:","shell：","cmd:","cmd：","命令:","命令："):
+            if text.strip().lower().startswith(_p):
+                text = text.strip()[len(_p):].strip(" ：:")
+                break
         shell_max = ap2_protocol.CONSTANTS["shell_text_max"]
         if len(text) > shell_max:
             return False, "命令太长（超过 %d 字），未执行" % shell_max
