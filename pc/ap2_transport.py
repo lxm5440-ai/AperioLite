@@ -134,11 +134,20 @@ def udp_server():
             if len(result) > udp_max:
                 result = result[:udp_max - 100] + (
                     "…（结果太长已截断，共 %d 字）" % len(result))
+            version = core.PC_VERSION
+            caps = core.capabilities()
+            protocol = core.ap2_protocol.PROTOCOL_VERSION
+            # auth 保留旧字段供旧手机兼容；auth2 将能力/版本也纳入认证，
+            # 避免 UDP 回包被篡改后诱导手机显示虚假的快捷能力。
+            auth2_payload = (nonce + "|" +
+                str(len(result.encode("utf-8"))) + ":" + result + "|" +
+                str(ok).lower() + "|" + version + "|" + str(protocol) +
+                "|" + ",".join(caps))
             udp.sendto(json.dumps({
-                "ok": ok, "result": result, "version": core.PC_VERSION,
-                "capabilities": core.capabilities(),
-                "protocol": core.ap2_protocol.PROTOCOL_VERSION,
-                "auth": hmac_b64(nonce + result + str(ok).lower())},
+                "ok": ok, "result": result, "version": version,
+                "capabilities": caps, "protocol": protocol,
+                "auth": hmac_b64(nonce + result + str(ok).lower()),
+                "auth2": hmac_b64(auth2_payload)},
                 ensure_ascii=False).encode(), addr)
         except Exception as e:
             core.log("udp error: %s" % e)
