@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -10109,20 +10110,62 @@ class MainActivity : ComponentActivity() {
                                         })
                                 }
                                 .pointerInput(desktopBitmap) {
-                                    var scrollDistance = 0f
-                                    androidx.compose.foundation.gestures.detectVerticalDragGestures(
-                                        onVerticalDrag = { change, amount ->
-                                            scrollDistance += amount
+                                    var startX = 0f
+                                    var startY = 0f
+                                    var endX = 0f
+                                    var endY = 0f
+                                    var validStart = false
+                                    fun normalizedPoint(x: Float, y: Float): Pair<Int, Int>? {
+                                        val scale = minOf(
+                                            size.width.toFloat() / desktopBitmap.width,
+                                            size.height.toFloat() / desktopBitmap.height)
+                                        val drawW = desktopBitmap.width * scale
+                                        val drawH = desktopBitmap.height * scale
+                                        val left = (size.width - drawW) / 2f
+                                        val top = (size.height - drawH) / 2f
+                                        if (x !in left..(left + drawW) ||
+                                            y !in top..(top + drawH)) return null
+                                        return Pair(
+                                            (((x - left) / drawW) * 10000).roundToInt()
+                                                .coerceIn(0, 10000),
+                                            (((y - top) / drawH) * 10000).roundToInt()
+                                                .coerceIn(0, 10000))
+                                    }
+                                    detectDragGestures(
+                                        onDragStart = { point ->
+                                            startX = point.x
+                                            startY = point.y
+                                            endX = point.x
+                                            endY = point.y
+                                            validStart = normalizedPoint(point.x, point.y) != null
+                                        },
+                                        onDrag = { change, _ ->
+                                            endX = change.position.x
+                                            endY = change.position.y
                                             change.consume()
                                         },
                                         onDragEnd = {
-                                            val steps = (scrollDistance / 80f).roundToInt()
-                                                .coerceIn(-50, 50)
-                                            if (steps != 0)
-                                                sendPcCommand("mouse", "scroll $steps", true)
-                                            scrollDistance = 0f
+                                            if (validStart) {
+                                                val dx = endX - startX
+                                                val dy = endY - startY
+                                                if (kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.35f &&
+                                                    kotlin.math.abs(dy) >= 36f) {
+                                                    val steps = (dy / 80f).roundToInt().coerceIn(-50, 50)
+                                                    if (steps != 0)
+                                                        sendPcCommand("mouse", "scroll $steps", true)
+                                                } else if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= 24.0) {
+                                                    val start = normalizedPoint(startX, startY)
+                                                    val end = normalizedPoint(endX, endY)
+                                                    if (start != null && end != null) {
+                                                        sendPcCommand("mouse",
+                                                            "drag-rel \${start.first} \${start.second} \${end.first} \${end.second}",
+                                                            true)
+                                                    }
+                                                }
+                                            }
+                                            validStart = false
                                         },
-                                        onDragCancel = { scrollDistance = 0f })
+                                        onDragCancel = { validStart = false })
                                 },
                             contentScale = ContentScale.Fit)
                         Column(Modifier.align(Alignment.TopEnd).padding(14.dp),
