@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.CrashLog
+import com.xlm.aperiolite.data.Store
 import java.io.File
 
 // 从 MainActivity.kt 拆出（2026-12-23 本地攒批，TechPoint12Test
@@ -150,18 +151,15 @@ internal fun DeviceCard(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         val cardCtx = LocalContext.current
-        val devicePrefs = remember {
-            cardCtx.getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
         var deviceExpanded by remember(title) {
-            mutableStateOf(devicePrefs.getBoolean(
+            mutableStateOf(Store.liteBool(cardCtx,
                 "section_expanded_device_" + title, true)) }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .clickable {
                     deviceExpanded = !deviceExpanded
-                    devicePrefs.edit().putBoolean(
-                        "section_expanded_device_" + title,
-                        deviceExpanded).apply()
+                    Store.putBoolAsync(cardCtx,
+                        "section_expanded_device_" + title, deviceExpanded)
                 }
                 .heightIn(min = 48.dp).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -200,14 +198,12 @@ internal fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val cardCtx = LocalContext.current
-    val sectionPrefs = remember {
-        cardCtx.getSharedPreferences("lite", android.content.Context.MODE_PRIVATE) }
     val defaultExpanded = title !in listOf(
         "本地模型", "添加代码插件", "旧插件已转代码",
         "终端方式", "运行设置",
         "任务学习", "任务日志")
     var expanded by remember(title) {
-        mutableStateOf(sectionPrefs.getBoolean(
+        mutableStateOf(Store.liteBool(cardCtx,
             "section_expanded_" + title, defaultExpanded)) }
     Column(
         Modifier.fillMaxWidth()
@@ -219,8 +215,8 @@ internal fun SectionCard(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
                 .clickable {
                     expanded = !expanded
-                    sectionPrefs.edit().putBoolean(
-                        "section_expanded_" + title, expanded).apply()
+                    Store.putBoolAsync(cardCtx,
+                        "section_expanded_" + title, expanded)
                 }
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
