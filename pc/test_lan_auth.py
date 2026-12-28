@@ -61,6 +61,14 @@ try:
                 _r.status, hashlib.sha256(_body).hexdigest())
             assert _r.status == 200, (_path, _r.status)
             assert _r.headers.get("X-AP2-Response-Signature") == _exp, _path
+            if _path == "/capabilities":
+                _caps = json.loads(_body.decode("utf-8"))
+                assert _caps.get("protocol") == pc.ap2_protocol.PROTOCOL_VERSION
+                assert _caps.get("version") == pc.PC_VERSION
+                assert isinstance(_caps.get("capabilities"), list)
+                assert "routes" in _caps and "lan" in _caps["routes"]
+                assert _caps.get("confirm_required") == sorted(
+                    pc.ap2_protocol.CONFIRM_REQUIRED)
 finally:
     _srv.shutdown()
 print("test_signed_pair_ping ok")
