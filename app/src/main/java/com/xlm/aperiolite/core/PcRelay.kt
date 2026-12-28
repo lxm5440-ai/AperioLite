@@ -44,6 +44,7 @@ object PcRelay {
     // 一起带回来）；轮询者拿到自己的结果退出后，等待者下一轮
     // 接棒 sync，不会没人拉、也不会 N 条命令 N 倍全量同步。
     private val pollGate = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val lanDiagnostic = ThreadLocal<String>()
 
     /**
      * 轮询等结果：先查本地（结果已到立刻停，不白睡一轮），
@@ -391,6 +392,7 @@ object PcRelay {
     fun sendCommand(store: Store, kind: String, text: String,
                     confirmed: Boolean,
                     onProgress: () -> Unit = {}): Pair<Boolean, String> {
+        lanDiagnostic.remove()
         // 1 局域网直连：同网最快，ping 通才走。
         // 用户选了「云端远程」就尊重选择，不偷偷先打局域网
         if (store.pcLinkMode != "remote" &&
@@ -404,7 +406,10 @@ object PcRelay {
         }
         if (!isPaired(store)) {
             store.pcRoute = "none"; store.pcRouteLatencyMs = -1
-            return false to "局域网连不上，云端远程也没配对：先在设备空间扫码配对电脑"
+            val diagnostic = lanDiagnostic.get()?.let {
+                "；局域网诊断：" + it
+            }.orEmpty()
+            return false to "云端远程尚未配对：先在设备空间连接电脑" + diagnostic
         }
         // 2 点对点打洞：探活收到校验回包才算通。
         // 超长内容（file-put 的 base64 等）云端队列只装 4000 字，
@@ -438,21 +443,27 @@ object PcRelay {
             // 还失败也有过期时间兜底，电脑开机后不会执行旧命令
             cancelQueued(store, id)
             val cancelSynced = sync(store).first
-            return false to msg + if (cancelSynced)
+            val diagnostic = lanDiagnostic.get()?.let {
+                "；局域网诊断：" + it
+            }.orEmpty()
+            return false to (msg + if (cancelSynced)
                 "；取消标记已同步，电脑还没执行的不会再执行" +
                     "（已执行的无法撤销）"
             else "；已尝试取消但取消标记没同步上去，电脑可能" +
                 "已收到并执行，未确认；命令 3 分钟后过期，" +
-                "过期后不会再执行"
+                "过期后不会再执行") + diagnostic
         }
         val deadline = System.currentTimeMillis() +
             PcProtocol.REPLY_WAIT_MS
         pollUntil(store, deadline, onProgress) {
             resultOf(store, id)
         }?.let { return finish(store, kind, it) }
-        return false to "命令已发到云端队列，电脑还没回，未确认是否执行：" +
+        val diagnostic = lanDiagnostic.get()?.let {
+            "；局域网诊断：" + it
+        }.orEmpty()
+        return false to ("命令已发到云端队列，电脑还没回，未确认是否执行：" +
             "确认家里电脑开着、电脑端程序在运行；命令 3 分钟后过期，" +
-            "过期后电脑不会再执行"
+            "过期后电脑不会再执行") + diagnostic
     }
 
     private fun lanCommand(store: Store, kind: String, text: String,
@@ -463,6 +474,7 @@ object PcRelay {
         // 收到命令并回假成功。没码就落到云端中转（有密钥校验）
         if (store.pcPairCode.isEmpty()) return null
         val client = SharedHttp.client(SharedHttp.Timeouts.LAN_PC)
+            .newBuilder().followRedirects(false).followSslRedirects(false).build()
         // 签名请求构造：返回 builder to nonce（验响应签名用）
         fun signedReq(path: String, method: String,
                       bodyBytes: ByteArray): Pair<Request.Builder, String> {
@@ -483,21 +495,52 @@ object PcRelay {
                 LanAuth.bodySha256Hex(bodyBytes), sig)
         }
         val t0 = System.currentTimeMillis()
-        val pingOk = runCatching {
+        val pingOk = try {
             val (builder, nonce) = signedReq("/ping", "GET",
                 ByteArray(0))
-            client.newCall(builder.build()).execute()
-                .use { resp ->
-                    val bytes = resp.peekBody(4097).bytes()
-                    resp.isSuccessful && bytes.size <= 4096 &&
-                        String(bytes, Charsets.UTF_8)
-                            .startsWith("电脑在线") &&
-                        // 冒充电脑的设备回假 ping 也过不了验签；
-                        // 旧电脑端不支持签名同样在这里落选，
-                        // 走打洞/云端，不降级发明文码
-                        respSigOk(resp, "GET", "/ping", nonce, bytes)
+            client.newCall(builder.build()).execute().use { resp ->
+                val bytes = resp.peekBody(4097).bytes()
+                when {
+                    resp.code in 300..399 -> {
+                        lanDiagnostic.set("HTTP " + resp.code +
+                            " 重定向：云电脑 8765 端口可能被设为 Private，请设为 Public")
+                        false
+                    }
+                    resp.code == 401 -> {
+                        lanDiagnostic.set("HTTP 401：16 位配对码不匹配或电脑端拒绝认证")
+                        false
+                    }
+                    resp.code == 404 -> {
+                        lanDiagnostic.set("HTTP 404：8765 可达，但电脑遥控服务未启动或路由不匹配")
+                        false
+                    }
+                    !resp.isSuccessful -> {
+                        lanDiagnostic.set("电脑端探测返回 HTTP " + resp.code)
+                        false
+                    }
+                    else -> {
+                        val body = String(bytes, Charsets.UTF_8)
+                        val valid = bytes.size <= 4096 &&
+                            body.startsWith("电脑在线") &&
+                            respSigOk(resp, "GET", "/ping", nonce, bytes)
+                        if (!valid) lanDiagnostic.set(
+                            if (resp.header(LanAuth.H_RESPONSE_SIGNATURE).isNullOrBlank())
+                                "在线探测回执缺少签名或格式不匹配"
+                            else "在线探测响应签名验证失败")
+                        valid
+                    }
                 }
-        }.getOrDefault(false)
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            lanDiagnostic.set("连接超时：电脑服务可能未启动、8765 未监听或转发不可达")
+            false
+        } catch (e: java.io.IOException) {
+            lanDiagnostic.set("网络连接失败：" + (e.message ?: "电脑服务不可达"))
+            false
+        } catch (e: Exception) {
+            lanDiagnostic.set("探测失败：" + (e.message ?: e.javaClass.simpleName))
+            false
+        }
         if (!pingOk) return null
         // 已收到带有效 HMAC 的在线探测回包：即时刷新在线时间，
         // 不再让 UI 只看云端心跳而把实际可控的电脑显示成离线。
