@@ -5,7 +5,6 @@ import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.CapabilityHub
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.syncFromPluginRegistry
-import com.xlm.aperiolite.core.ErrorText
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.SecretStore
 import org.json.JSONArray
