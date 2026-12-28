@@ -391,11 +391,11 @@ object McpManager {
                 (0 until requiredArr.length()).mapNotNull { j ->
                     requiredArr.optString(j).takeIf { it.isNotBlank() }
                 }
-            val schema = item.optString("inputSchema")
-                .takeIf { it.length <= MAX_INPUT_SCHEMA_CHARS && runCatching {
-                    JSONObject(it).optString("type") == "object"
-                }.getOrDefault(false) }
+            val rawSchema = item.optString("inputSchema")
+                .takeIf { it.isNotBlank() }
                 ?: """{"type":"object","properties":{}}"""
+            val schema = McpDynamicTools.safeInputSchemaOrNull(rawSchema)
+                ?: return@mapNotNull null
             McpToolInfo(name.take(80),
                 sanitizeToolDescription(item.optString("description")),
                 required, schema)
@@ -417,14 +417,11 @@ object McpManager {
                     reqArr.optString(j).takeIf { it.isNotBlank() }
                 }
             }
-            val schemaJson = schema?.let {
-                runCatching { it.toString() }.getOrDefault("")
-            }?.takeIf { raw ->
-                raw.isNotBlank() && raw.length <= MAX_INPUT_SCHEMA_CHARS && runCatching {
-                    val parsed = JSONObject(raw)
-                    parsed.optString("type") == "object"
-                }.getOrDefault(false)
-            } ?: """{"type":"object","properties":{}}"""
+            val rawSchema = schema?.toString()
+                ?: """{"type":"object","properties":{}}"""
+            // 超预算/不支持的 schema 不伪装成“无参数工具”暴露给模型。
+            val schemaJson = McpDynamicTools.safeInputSchemaOrNull(rawSchema)
+                ?: return@mapNotNull null
             McpToolInfo(toolName.take(80), desc, required, schemaJson)
         }
     }
@@ -464,13 +461,13 @@ object McpManager {
             .put("checkedAt", System.currentTimeMillis())
             .put("tools", JSONArray().also { arr ->
                 tools.forEach { tool ->
+                    val schema = McpDynamicTools.safeInputSchemaOrNull(
+                        tool.inputSchemaJson) ?: return@forEach
                     arr.put(JSONObject()
                         .put("name", tool.name.take(80))
                         .put("description", tool.description.take(240))
                         .put("required", JSONArray(tool.requiredParams))
-                        .put("inputSchema", runCatching {
-                            JSONObject(tool.inputSchemaJson).toString().take(MAX_INPUT_SCHEMA_CHARS)
-                        }.getOrDefault("""{"type":"object","properties":{}}"""))
+                        .put("inputSchema", schema)
                     )
                 }
             })
