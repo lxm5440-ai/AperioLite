@@ -1,0 +1,546 @@
+package com.xlm.aperiolite.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.xlm.aperiolite.core.AppExecutors
+import com.xlm.aperiolite.core.DeviceInterconnectBridge
+import com.xlm.aperiolite.core.DeviceLink
+import com.xlm.aperiolite.data.DeviceChatMessage
+import com.xlm.aperiolite.data.DeviceChatStore
+import com.xlm.aperiolite.data.DeviceMsgStatus
+import com.xlm.aperiolite.data.PeerDevice
+import com.xlm.aperiolite.data.Store
+import kotlinx.coroutines.delay
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * 单台已配对设备的专属聊天界面（与普通 AI 聊天完全独立）。
+ *
+ * 复用现有 [DeviceLink]（发文本/上传文件/ping 探测）、[NodeServer]（收消息/收附件）
+ * 与 [DeviceChatStore]（按设备持久化最近 200 条消息）。
+ */
+@Composable
+fun DeviceChatDialog(
+    store: Store,
+    peer: PeerDevice,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    var messages by remember(peer.id) { mutableStateOf(DeviceChatStore.load(ctx, peer.id)) }
+    var draft by remember(peer.id) { mutableStateOf("") }
+    var lastVersion by remember(peer.id) { mutableLongStateOf(DeviceChatStore.version()) }
+    var online by remember(peer.id) { mutableStateOf<Boolean?>(null) }
+    var checking by remember(peer.id) { mutableStateOf(false) }
+    var statusTip by remember(peer.id) { mutableStateOf("") }
+    var previewImagePath by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    fun refreshMessages() {
+        messages = DeviceChatStore.load(ctx, peer.id)
+        lastVersion = DeviceChatStore.version()
+    }
+
+    fun probeOnline() {
+        if (checking) return
+        checking = true
+        AppExecutors.launch {
+            val (ok, info) = DeviceLink.ping(store, peer)
+            mainHandler.post {
+                online = ok
+                checking = false
+                statusTip = if (ok) "已连接" else info.ifBlank { "当前离线" }
+            }
+        }
+    }
+
+    fun sendTextMsg(existing: DeviceChatMessage? = null, rawText: String = draft) {
+        val text = (existing?.text ?: rawText).trim()
+        if (text.isEmpty()) return
+        val msg = existing?.copy(status = DeviceMsgStatus.SENDING) ?: DeviceChatMessage(
+            id = UUID.randomUUID().toString(),
+            peerId = peer.id,
+            fromMe = true,
+            text = text,
+            atMs = System.currentTimeMillis(),
+            status = DeviceMsgStatus.SENDING
+        )
+        if (existing == null) {
+            DeviceChatStore.append(ctx, msg)
+            draft = ""
+        } else {
+            DeviceChatStore.updateStatus(ctx, peer.id, msg.id, DeviceMsgStatus.SENDING)
+        }
+        refreshMessages()
+        AppExecutors.launch {
+            val (ok, err) = DeviceLink.sendText(peer, msg.text)
+            DeviceChatStore.updateStatus(
+                ctx, peer.id, msg.id,
+                if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
+            )
+            mainHandler.post {
+                online = if (ok) true else online
+                if (!ok && err.isNotBlank()) statusTip = err
+                refreshMessages()
+            }
+        }
+    }
+
+    fun sendFileMsg(localName: String, localPath: String, localSize: Long, existingId: String? = null) {
+        val file = File(localPath)
+        if (!file.exists()) {
+            Toast.makeText(ctx, "本地附件文件已不存在，无法发送", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val msgId = existingId ?: UUID.randomUUID().toString()
+        if (existingId == null) {
+            DeviceChatStore.append(
+                ctx,
+                DeviceChatMessage(
+                    id = msgId,
+                    peerId = peer.id,
+                    fromMe = true,
+                    text = "",
+                    atMs = System.currentTimeMillis(),
+                    status = DeviceMsgStatus.SENDING,
+                    attachmentName = localName,
+                    attachmentPath = localPath,
+                    attachmentSize = localSize,
+                    attachmentIsImage = DeviceChatStore.isImageName(localName)
+                )
+            )
+        } else {
+            DeviceChatStore.updateStatus(ctx, peer.id, msgId, DeviceMsgStatus.SENDING)
+        }
+        refreshMessages()
+        AppExecutors.launch {
+            val (ok, err) = DeviceLink.uploadFile(ctx, store, peer, Uri.fromFile(file))
+            DeviceChatStore.updateStatus(
+                ctx, peer.id, msgId,
+                if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
+            )
+            mainHandler.post {
+                online = if (ok) true else online
+                statusTip = if (ok) "附件已送达对方" else err.ifBlank { "附件发送失败" }
+                refreshMessages()
+            }
+        }
+    }
+
+    val pickAttachmentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        AppExecutors.launch {
+            val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
+            mainHandler.post {
+                if (copied == null) {
+                    Toast.makeText(ctx, "读取或缓存附件失败（上限 50MB）", Toast.LENGTH_SHORT).show()
+                } else {
+                    val (name, path, size) = copied
+                    sendFileMsg(name, path, size)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(peer.id) {
+        refreshMessages()
+        probeOnline()
+    }
+
+    // 实时监听 NodeServer 写入的新消息或新附件
+    LaunchedEffect(peer.id) {
+        while (true) {
+            delay(1200L)
+            val v = DeviceChatStore.version()
+            if (v != lastVersion) refreshMessages()
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+            color = Color(0xFFF4F6FA)
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // 顶部状态栏
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("返回", fontSize = 14.sp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = peer.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1A1F2C),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when (online) {
+                                            true -> Color(0xFF22C55E)
+                                            false -> Color(0xFFEF4444)
+                                            null -> Color(0xFF9CA3AF)
+                                        }
+                                    )
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    checking -> "正在探测…"
+                                    online == true -> "在线 · ${peer.address}"
+                                    online == false -> "离线 · 可点重连"
+                                    else -> peer.address
+                                },
+                                fontSize = 11.sp,
+                                color = Color(0xFF6B7280),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(enabled = !checking, onClick = { probeOnline() }) {
+                        Text(if (checking) "…" else "重连", fontSize = 13.sp)
+                    }
+                }
+
+                if (statusTip.isNotBlank()) {
+                    Text(
+                        text = statusTip,
+                        fontSize = 11.sp,
+                        color = Color(0xFF4B5563),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFEFF3F9))
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // 消息列表
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 60.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "这是与「${peer.name}」的专属会话\n（与普通 AI 聊天完全分开，可发文字、图片和文件）",
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF6B7280)
+                                )
+                            }
+                        }
+                    }
+                    items(messages, key = { it.id }) { msg ->
+                        DeviceChatBubble(
+                            msg = msg,
+                            onRetry = {
+                                if (msg.hasAttachment()) {
+                                    sendFileMsg(
+                                        msg.attachmentName,
+                                        msg.attachmentPath,
+                                        msg.attachmentSize,
+                                        existingId = msg.id
+                                    )
+                                } else {
+                                    sendTextMsg(existing = msg)
+                                }
+                            },
+                            onPreviewImage = { path -> previewImagePath = path }
+                        )
+                    }
+                }
+
+                // 底部输入栏
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            runCatching { pickAttachmentLauncher.launch(arrayOf("*/*")) }
+                                .onFailure {
+                                    Toast.makeText(ctx, "打不开文件选择器", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    ) {
+                        Text("📎", fontSize = 18.sp)
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = { Text("发给 ${peer.name}…", fontSize = 14.sp) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = false,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = draft.isNotBlank(),
+                        onClick = { sendTextMsg() },
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Text("发送", fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    // 图片全屏预览
+    previewImagePath?.let { path ->
+        val bmp = remember(path) { decodeSampledBitmap(path, 1600) }
+        Dialog(
+            onDismissRequest = { previewImagePath = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { previewImagePath = null },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "图片预览",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Text("无法预览该图片", color = Color.White, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceChatBubble(
+    msg: DeviceChatMessage,
+    onRetry: () -> Unit,
+    onPreviewImage: (String) -> Unit
+) {
+    val timeText = remember(msg.atMs) {
+        if (msg.atMs <= 0L) "" else SimpleDateFormat("HH:mm", Locale.getDefault())
+            .format(Date(msg.atMs))
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (msg.fromMe) Alignment.End else Alignment.Start
+    ) {
+        val bubbleBg = if (msg.fromMe) Color(0xFF2563EB) else Color.White
+        val textColor = if (msg.fromMe) Color.White else Color(0xFF1A1F2C)
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(bubbleBg)
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+            if (msg.hasAttachment()) {
+                if (msg.attachmentIsImage && msg.attachmentPath.isNotBlank()) {
+                    val thumb = remember(msg.attachmentPath) {
+                        decodeSampledBitmap(msg.attachmentPath, 640)
+                    }
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = msg.attachmentName,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onPreviewImage(msg.attachmentPath) },
+                            contentScale = ContentScale.Crop
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = msg.displayAttachmentLabel(),
+                        color = textColor.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("📄", fontSize = 20.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = msg.attachmentName.ifBlank { "未命名文件" },
+                                color = textColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sizeLabel = DeviceInterconnectBridge.formatSize(msg.attachmentSize)
+                            if (sizeLabel.isNotEmpty()) {
+                                Text(
+                                    text = sizeLabel,
+                                    color = textColor.copy(alpha = 0.78f),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (msg.text.isNotBlank()) {
+                Text(text = msg.text, color = textColor, fontSize = 14.sp)
+            }
+        }
+
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (timeText.isNotEmpty()) {
+                Text(timeText, fontSize = 10.sp, color = Color(0xFF9CA3AF))
+            }
+            if (msg.fromMe) {
+                Spacer(Modifier.width(6.dp))
+                when (msg.status) {
+                    DeviceMsgStatus.SENDING -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(10.dp),
+                            strokeWidth = 1.5.dp,
+                            color = Color(0xFF6B7280)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("发送中", fontSize = 10.sp, color = Color(0xFF6B7280))
+                    }
+                    DeviceMsgStatus.DELIVERED -> {
+                        Text("已送达", fontSize = 10.sp, color = Color(0xFF16A34A))
+                    }
+                    DeviceMsgStatus.FAILED -> {
+                        Text("失败", fontSize = 10.sp, color = Color(0xFFDC2626))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "重试",
+                            fontSize = 10.sp,
+                            color = Color(0xFF2563EB),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { onRetry() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? = runCatching {
+    val file = File(path)
+    if (!file.exists() || !file.isFile) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+        sample *= 2
+    }
+    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+}.getOrNull()

@@ -724,6 +724,7 @@ class MainActivity : ComponentActivity() {
             emptyList())
         var peerFiles by mutableStateOf<List<Pair<String, Long>>>(emptyList())
         var peerFilesFor by mutableStateOf("")
+        var activeDeviceChatPeer by mutableStateOf<PeerDevice?>(null)
         var deviceFilePeerId by mutableStateOf("")
         lateinit var deviceFileLauncher:
             ManagedActivityResultLauncher<Array<String>, Uri?>
@@ -8521,6 +8522,13 @@ class MainActivity : ComponentActivity() {
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp))
                 }
+                activeDeviceChatPeer?.let { chatPeer ->
+                    DeviceChatDialog(
+                        store = store,
+                        peer = chatPeer,
+                        onDismiss = { activeDeviceChatPeer = null }
+                    )
+                }
                 peers.take(peerVisibleCount).forEach { peer ->
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
@@ -8533,6 +8541,9 @@ class MainActivity : ComponentActivity() {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            chip("打开会话", true) {
+                                activeDeviceChatPeer = peer
+                            }
                             chip("测试", !peerLinkBusy) {
                                 peerAction(peer) { DeviceLink.ping(store, it) }
                             }
@@ -8646,6 +8657,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             chip("删除连接", !peerLinkBusy) {
+                                if (activeDeviceChatPeer?.id == peer.id) {
+                                    activeDeviceChatPeer = null
+                                }
                                 store.savePeerDevices(
                                     store.loadPeerDevices()
                                         .filter { d -> d.id != peer.id })

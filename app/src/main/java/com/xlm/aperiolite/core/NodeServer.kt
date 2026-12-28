@@ -1450,6 +1450,11 @@ object NodeServer {
                                     .put("at", System.currentTimeMillis()))
                                 store.saveNodeInbox(arr)
                             }
+                            runCatching {
+                                com.xlm.aperiolite.data.DeviceChatStore.appendIncomingFile(
+                                    ctx, hostDevice?.id ?: "legacy", committed
+                                )
+                            }
                         }
                         // 导出失败是部分完成：ok=false 明说，
                         // 不通知下载目录假装都在那
@@ -1837,13 +1842,17 @@ object NodeServer {
                                                 .put("requestId",
                                                     requestId)
                                                 .put("type", "device-msg")
-                                                .put("fromId", hostDevice?.id ?: "")
-                                                .put("fromName", from)
-                                                .put("text", text)
+                                                .put("text", "「" + from +
+                                                    "」：" + text)
                                                 .put("status", "已收到")
                                                 .put("at", System
                                                     .currentTimeMillis()))
                                             store.saveNodeInbox(arr)
+                                        }
+                                        runCatching {
+                                            com.xlm.aperiolite.data.DeviceChatStore.appendIncomingText(
+                                                ctx, hostDevice?.id ?: "legacy", requestId, text
+                                            )
                                         }
                                         val respBody = JSONObject()
                                             .put("ok", true)

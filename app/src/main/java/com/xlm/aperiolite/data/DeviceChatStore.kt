@@ -1,0 +1,212 @@
+package com.xlm.aperiolite.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.xlm.aperiolite.core.DeviceInterconnectBridge
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+enum class DeviceMsgStatus { SENDING, DELIVERED, FAILED }
+
+data class DeviceChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val peerId: String,
+    val fromMe: Boolean,
+    val text: String = "",
+    val atMs: Long = System.currentTimeMillis(),
+    val status: DeviceMsgStatus = DeviceMsgStatus.DELIVERED,
+    val attachmentName: String = "",
+    val attachmentPath: String = "",
+    val attachmentSize: Long = -1L,
+    val attachmentIsImage: Boolean = false
+) {
+    fun hasAttachment(): Boolean = attachmentName.isNotBlank() || attachmentPath.isNotBlank()
+
+    fun displayAttachmentLabel(): String = DeviceInterconnectBridge.formatAttachmentLabel(
+        fileName = attachmentName.ifBlank { File(attachmentPath).name },
+        mimeOrExt = if (attachmentIsImage) "image/*" else "",
+        sizeBytes = attachmentSize
+    )
+}
+
+/**
+ * 独立设备会话持久化存储（与普通 AI 聊天 Store.loadHistory() 完全隔离）。
+ *
+ * 每台配对设备单独存一个 JSON 文件：`filesDir/device_chats/<safePeerId>.json`，
+ * 最多保留最近 200 条消息；每次写入原子递增 [changeVersion] 供 UI 实时刷新。
+ */
+object DeviceChatStore {
+    private const val MAX_MESSAGES_PER_PEER = 200
+    private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+    private val lock = Any()
+    private val changeVersion = AtomicLong(0L)
+
+    fun version(): Long = changeVersion.get()
+
+    fun isImageName(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in IMAGE_EXTS
+    }
+
+    private fun dir(ctx: Context): File = File(ctx.filesDir, "device_chats").apply { mkdirs() }
+
+    private fun safeFileName(peerId: String): String {
+        val clean = peerId.trim().replace(Regex("[^A-Za-z0-9._-]"), "_").take(64)
+        return (if (clean.isBlank()) "unknown_peer" else clean) + ".json"
+    }
+
+    private fun fileFor(ctx: Context, peerId: String): File = File(dir(ctx), safeFileName(peerId))
+
+    fun mediaCacheDir(ctx: Context): File = File(ctx.filesDir, "device_chat_media").apply { mkdirs() }
+
+    /** 复制待发送附件到私有目录，确保重进会话后仍可预览图片/显示真实文件大小与名称。 */
+    fun copyOutgoingAttachment(ctx: Context, uri: Uri): Triple<String, String, Long>? = runCatching {
+        var displayName = "attachment"
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val v = c.getString(idx)?.trim().orEmpty()
+                    if (v.isNotBlank() && !v.startsWith("content:") && !v.startsWith("file:")) {
+                        displayName = v
+                    }
+                }
+            }
+        }
+        val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
+            .ifBlank { "attachment" }
+        val dst = File(mediaCacheDir(ctx), "${System.currentTimeMillis()}_$safeName")
+        var total = 0L
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            dst.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > 50L * 1024L * 1024L) {
+                        dst.delete()
+                        return@runCatching null
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        } ?: return@runCatching null
+        if (total <= 0L) {
+            dst.delete()
+            return@runCatching null
+        }
+        Triple(displayName, dst.absolutePath, total)
+    }.getOrNull()
+
+    fun load(ctx: Context, peerId: String): List<DeviceChatMessage> = synchronized(lock) {
+        val f = fileFor(ctx, peerId)
+        if (!f.exists() || !f.isFile) return emptyList()
+        runCatching {
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+                    val status = runCatching {
+                        DeviceMsgStatus.valueOf(o.optString("status", DeviceMsgStatus.DELIVERED.name))
+                    }.getOrDefault(DeviceMsgStatus.DELIVERED)
+                    add(
+                        DeviceChatMessage(
+                            id = id,
+                            peerId = o.optString("peerId", peerId),
+                            fromMe = o.optBoolean("fromMe", false),
+                            text = o.optString("text"),
+                            atMs = o.optLong("atMs", 0L),
+                            status = status,
+                            attachmentName = o.optString("attachmentName"),
+                            attachmentPath = o.optString("attachmentPath"),
+                            attachmentSize = o.optLong("attachmentSize", -1L),
+                            attachmentIsImage = o.optBoolean("attachmentIsImage", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveLocked(ctx: Context, peerId: String, list: List<DeviceChatMessage>) {
+        val capped = list.takeLast(MAX_MESSAGES_PER_PEER)
+        val arr = JSONArray()
+        capped.forEach { m ->
+            arr.put(
+                JSONObject()
+                    .put("id", m.id)
+                    .put("peerId", m.peerId)
+                    .put("fromMe", m.fromMe)
+                    .put("text", m.text)
+                    .put("atMs", m.atMs)
+                    .put("status", m.status.name)
+                    .put("attachmentName", m.attachmentName)
+                    .put("attachmentPath", m.attachmentPath)
+                    .put("attachmentSize", m.attachmentSize)
+                    .put("attachmentIsImage", m.attachmentIsImage)
+            )
+        }
+        val f = fileFor(ctx, peerId)
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(arr.toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(f)) {
+            f.writeText(arr.toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+        changeVersion.incrementAndGet()
+    }
+
+    fun append(ctx: Context, msg: DeviceChatMessage) = synchronized(lock) {
+        val list = load(ctx, msg.peerId)
+        if (list.any { it.id == msg.id }) return@synchronized
+        saveLocked(ctx, msg.peerId, list + msg)
+    }
+
+    fun updateStatus(ctx: Context, peerId: String, msgId: String, status: DeviceMsgStatus) =
+        synchronized(lock) {
+            val list = load(ctx, peerId)
+            val updated = list.map { if (it.id == msgId) it.copy(status = status) else it }
+            saveLocked(ctx, peerId, updated)
+        }
+
+    fun appendIncomingText(ctx: Context, peerId: String, requestId: String, text: String) {
+        val id = requestId.ifBlank { UUID.randomUUID().toString() }
+        append(
+            ctx,
+            DeviceChatMessage(
+                id = id,
+                peerId = peerId,
+                fromMe = false,
+                text = text,
+                atMs = System.currentTimeMillis(),
+                status = DeviceMsgStatus.DELIVERED
+            )
+        )
+    }
+
+    fun appendIncomingFile(ctx: Context, peerId: String, file: File) {
+        val cleanName = file.name.ifBlank { "收到文件" }
+        append(
+            ctx,
+            DeviceChatMessage(
+                id = UUID.randomUUID().toString(),
+                peerId = peerId,
+                fromMe = false,
+                text = "",
+                atMs = System.currentTimeMillis(),
+                status = DeviceMsgStatus.DELIVERED,
+                attachmentName = cleanName,
+                attachmentPath = file.absolutePath,
+                attachmentSize = file.length().coerceAtLeast(0L),
+                attachmentIsImage = isImageName(cleanName)
+            )
+        )
+    }
+}
