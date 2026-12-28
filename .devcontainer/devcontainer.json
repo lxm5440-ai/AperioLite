@@ -22,7 +22,8 @@
     "6080": {
       "label": "云桌面",
       "onAutoForward": "openBrowser",
-      "protocol": "http"
+      "protocol": "http",
+      "visibility": "public"
     },
     "8765": {
       "label": "AP手机配对遥控",
@@ -32,7 +33,7 @@
     }
   },
   "postCreateCommand": "bash .devcontainer/setup.sh || true",
-  "postStartCommand": "bash .devcontainer/check-desktop.sh || true",
+  "postStartCommand": "bash .devcontainer/post-start.sh || true",
   "remoteUser": "vscode",
   "runArgs": [
     "--shm-size=1g",
