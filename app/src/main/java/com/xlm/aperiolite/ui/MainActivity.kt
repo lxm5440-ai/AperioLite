@@ -812,6 +812,8 @@ class MainActivity : ComponentActivity() {
                 val client = SharedHttp.base.newBuilder()
                     .connectTimeout(4, TimeUnit.SECONDS)
                     .readTimeout(4, TimeUnit.SECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
                     .build()
                 // 返回 请求 to nonce（验响应签名用）；GET 正文为空
                 fun pcReq(path: String): Pair<Request, String> {
@@ -832,14 +834,52 @@ class MainActivity : ComponentActivity() {
                         LanAuth.MODE_PAIR, "GET", path, nonce,
                         resp.code, LanAuth.bodySha256Hex(bodyBytes), sig)
                 }
-                val ok = runCatching {
+                var probeError = ""
+                val ok = try {
                     val (req, nonce) = pcReq("/ping")
                     client.newCall(req).execute().use { resp ->
                         val bytes = resp.peekBody(4097).bytes()
-                        resp.isSuccessful && bytes.size <= 4096 &&
-                            respSigOk(resp, "/ping", nonce, bytes)
+                        when {
+                            resp.code in 300..399 -> {
+                                probeError = "HTTP " + resp.code +
+                                    " 重定向：云电脑 8765 端口可能是 Private，请设为 Public"
+                                false
+                            }
+                            resp.code == 401 -> {
+                                probeError = "HTTP 401：16 位配对码不匹配，核对手机和电脑端配对码"
+                                false
+                            }
+                            resp.code == 404 -> {
+                                probeError = "HTTP 404：地址可达，但电脑端 8765 遥控服务未启动或版本路由不匹配"
+                                false
+                            }
+                            !resp.isSuccessful -> {
+                                probeError = "电脑端返回 HTTP " + resp.code
+                                false
+                            }
+                            else -> {
+                                val valid = bytes.size <= 4096 &&
+                                    respSigOk(resp, "/ping", nonce, bytes)
+                                if (!valid) probeError =
+                                    if (resp.header(
+                                        LanAuth.H_RESPONSE_SIGNATURE
+                                    ).isNullOrBlank())
+                                        "电脑端回执缺少签名：请更新电脑端程序"
+                                    else "电脑端回执签名验证失败：配对码可能不一致或响应被篡改"
+                                valid
+                            }
+                        }
                     }
-                }.getOrDefault(false)
+                } catch (e: java.net.SocketTimeoutException) {
+                    probeError = "连接超时：电脑端服务可能没启动、8765 未监听或端口转发不可达"
+                    false
+                } catch (e: java.io.IOException) {
+                    probeError = "网络连接失败：" + (e.message ?: "电脑端不可达")
+                    false
+                } catch (e: Exception) {
+                    probeError = "连接检测失败：" + (e.message ?: e.javaClass.simpleName)
+                    false
+                }
                 // 通了顺手拿能力清单，快捷键按它显示；拿不到不挡连接。
                 // 能力清单只认验签通过的回包，冒充电脑的不采信
                 if (ok) runCatching {
@@ -859,7 +899,8 @@ class MainActivity : ComponentActivity() {
                     pcBusy = false
                     nodeInboxTick++
                     pcStatus = if (ok) "已连通电脑端 " + addr
-                        else "连不上 " + addr + "：检查电脑端服务、地址端口、网络和 16 位配对码；确认电脑端已更新到支持 HMAC 签名鉴权的版本"
+                        else "连接失败 " + addr + "：" +
+                            probeError.ifBlank { "请检查电脑端服务和网络" }
                     if (ok) openPeerChat("pc")
                 }
             }
