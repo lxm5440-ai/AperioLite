@@ -8730,7 +8730,7 @@ class MainActivity : ComponentActivity() {
                                     Text(chatPeer.name, color = Ink,
                                         fontSize = 19.sp, fontWeight = FontWeight.Bold)
                                     Text(chatPeer.address + " · 设备会话",
-                                        color = Muted, fontSize = 12.sp)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                                 }
                                 Text("关闭", color = Accent, modifier = Modifier.clickable {
                                     activePeerChatId = ""
@@ -8758,7 +8758,7 @@ class MainActivity : ComponentActivity() {
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (merged.isEmpty()) item {
                                     Text("连接已建立。发送第一条消息，双方文字会显示在这里。",
-                                        color = Muted, fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp,
                                         modifier = Modifier.fillMaxWidth().padding(24.dp))
                                 }
                                 items(merged.sortedBy { it.optLong("at") }) { msg ->
@@ -8770,10 +8770,10 @@ class MainActivity : ComponentActivity() {
                                             .background(if (incoming) Color.White else Color(0xFFDCEBFF))
                                             .padding(11.dp)) {
                                             Text(if (incoming) chatPeer.name else "我",
-                                                color = Muted, fontSize = 11.sp)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                             Text(msg.optString("text"), color = Ink, fontSize = 14.sp)
                                             Text(msg.optString("status", "已发送"),
-                                                color = Muted, fontSize = 10.sp)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                                         }
                                     }
                                 }
