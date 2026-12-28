@@ -899,6 +899,13 @@ fun runToolQueueSequential(
                             sourceTag = if (ExternalTaint.isExternalRead(tool.nameEn))
                                 "external_read" else "tool"
                         )
+                        com.xlm.aperiolite.core.ContextFactEngine.observeToolOutcome(
+                            toolName = tool.name,
+                            nameEn = tool.nameEn,
+                            ok = r.ok && outcome !is ToolOutcome.Cancelled &&
+                                outcome !is ToolOutcome.Refused,
+                            rawText = body0
+                        )
                         doneCount++
                       }
                     }

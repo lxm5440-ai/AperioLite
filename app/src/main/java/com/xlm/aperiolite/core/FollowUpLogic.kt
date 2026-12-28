@@ -42,12 +42,7 @@ object FollowUpLogic {
         if (t.isEmpty() || t.length > 40 || prev.length < 2)
             return false
         // 叫停/吐槽/质问「我叫你查了？」不是盲目重跑上一条工具指令
-        if (listOf("算了", "不用了", "别弄了", "不要弄了",
-                "别再", "不用再", "不要再", "别试了",
-                "不用试了", "停下", "别查了", "不用查了").any { t.startsWith(it) })
-            return false
-        if (listOf("你怎么这么慢", "这么慢", "太慢了", "我叫你查了", "谁叫你查", "没让你查",
-                "煞笔", "傻逼", "sb", "智障", "弱智", "废话", "啰嗦").any { it in t.lowercase() })
+        if (isNoRetryComplaint(t))
             return false
         // 纠正带新信息不是整句重试：「不对，是李四」
         // 交模型按纠正处理，不把上一条原样重跑
@@ -84,6 +79,25 @@ object FollowUpLogic {
             "卡在同一步，没办成。卡点是：" + core +
             "\n这一步处理完告诉我一声，我接着办原来的，" +
             "不用把原话再发一遍。"
+    }
+
+    /** 统一判定：叫停、催促、吐槽、辱骂或质疑型短句，严禁触发盲目重试/重查。 */
+    fun isNoRetryComplaint(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return false
+        val lower = t.lowercase()
+        val stopPrefixes = listOf(
+            "算了", "不用了", "别弄了", "不要弄了",
+            "别再", "不用再", "不要再", "别试了",
+            "不用试了", "停下", "停止", "别查了", "不用查了", "别定位了", "不用定位了"
+        )
+        if (stopPrefixes.any { t.startsWith(it) }) return true
+        val complaintContains = listOf(
+            "你怎么这么慢", "怎么这么慢", "这么慢", "太慢了", "慢死了",
+            "我叫你查了", "谁叫你查", "没让你查", "谁让你查", "别重查", "别再查",
+            "煞笔", "傻逼", "sb", "智障", "弱智", "废话", "啰嗦", "气笑了"
+        )
+        return complaintContains.any { it in lower }
     }
 
     /** 追问时要重试的上一条任务原话；不是追问返回 null。 */

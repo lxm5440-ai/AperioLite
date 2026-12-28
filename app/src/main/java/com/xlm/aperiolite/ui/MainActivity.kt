@@ -719,8 +719,6 @@ class MainActivity : ComponentActivity() {
         var peerLinkBusy by mutableStateOf(false)
         var peerLinkStatus by mutableStateOf("")
         var peerMsgText by mutableStateOf("")
-        var activePeerChatId by mutableStateOf("")
-        var peerChatDraft by mutableStateOf("")
         var showInviteQr by mutableStateOf(false)
         var discoveredDevices by mutableStateOf<List<Pair<String, String>>>(
             emptyList())
@@ -4875,9 +4873,12 @@ class MainActivity : ComponentActivity() {
             val followUpAnswer = (followUpPlan as?
                 com.xlm.aperiolite.core.FollowUpReply
                     .Plan.AnswerHere)?.text
+            val isNoRetryComplaint = com.xlm.aperiolite.core.FollowUpLogic
+                .isNoRetryComplaint(text)
             val followUpText = if (routedTool == null &&
                 contextDelete == null && contextSave == null &&
                 imageData.isEmpty() && !followUpStale &&
+                !isNoRetryComplaint &&
                 followUpAnswer == null &&
                 (com.xlm.aperiolite.core.FollowUpReply.hasFailureEvidence(prevTask) ||
                     listOf("换个办法", "再试试", "没成功", "没进去", "还没好", "为什么没", "怎么没", "没反应", "没弄好").any { it in text }))
@@ -8532,10 +8533,6 @@ class MainActivity : ComponentActivity() {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            chip("打开会话", true) {
-                                activePeerChatId = peer.id
-                                peerChatDraft = ""
-                            }
                             chip("测试", !peerLinkBusy) {
                                 peerAction(peer) { DeviceLink.ping(store, it) }
                             }
@@ -8688,137 +8685,6 @@ class MainActivity : ComponentActivity() {
                         (peers.size - peerVisibleCount) + "）", true) {
                         peerVisibleCount = (peerVisibleCount + 12)
                             .coerceAtMost(peers.size)
-                    }
-                }
-                // 独立设备会话：收发记录持久化，进入页面即可查看。
-                val chatPeer = peers.firstOrNull { it.id == activePeerChatId }
-                if (chatPeer != null) {
-                    LaunchedEffect(activePeerChatId, nodeInboxTick) {
-                        val inbox = store.loadNodeInbox()
-                        val history = store.loadDeviceChat(chatPeer.id)
-                        val known = (0 until history.length()).mapNotNull {
-                            history.optJSONObject(it)?.optString("id")
-                        }.toSet()
-                        var changed = false
-                        for (i in 0 until inbox.length()) {
-                            val item = inbox.optJSONObject(i) ?: continue
-                            if (item.optString("type") != "device-msg") continue
-                            val fromId = item.optString("fromId")
-                            val fromName = item.optString("fromName")
-                            if (fromId != chatPeer.id &&
-                                !(fromId.isEmpty() && fromName == chatPeer.name)) continue
-                            val id = item.optString("id")
-                            if (id.isNotEmpty() && id !in known) {
-                                history.put(JSONObject().put("id", id)
-                                    .put("incoming", true)
-                                    .put("text", item.optString("text"))
-                                    .put("at", item.optLong("at"))
-                                    .put("status", "已收到"))
-                                changed = true
-                            }
-                        }
-                        if (changed) store.saveDeviceChat(chatPeer.id, history)
-                    }
-                    Dialog(onDismissRequest = { activePeerChatId = "" },
-                        properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)
-                            .padding(12.dp).clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xFFF7F8FC)).padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(chatPeer.name, color = Ink,
-                                        fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                    Text(chatPeer.address + " · 设备会话",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                }
-                                Text("关闭", color = Accent, modifier = Modifier.clickable {
-                                    activePeerChatId = ""
-                                }.padding(8.dp))
-                            }
-                            Divider(color = Color(0xFFE1E5EF))
-                            val chatHistory = store.loadDeviceChat(chatPeer.id)
-                            val inboxNow = store.loadNodeInbox()
-                            val merged = mutableListOf<JSONObject>()
-                            for (i in 0 until chatHistory.length())
-                                chatHistory.optJSONObject(i)?.let { merged.add(it) }
-                            for (i in 0 until inboxNow.length()) {
-                                val item = inboxNow.optJSONObject(i) ?: continue
-                                if (item.optString("type") == "device-msg" &&
-                                    (item.optString("fromId") == chatPeer.id ||
-                                     (item.optString("fromId").isEmpty() &&
-                                      item.optString("fromName") == chatPeer.name)) &&
-                                    merged.none { it.optString("id") == item.optString("id") }) {
-                                    merged.add(JSONObject().put("id", item.optString("id"))
-                                        .put("incoming", true).put("text", item.optString("text"))
-                                        .put("at", item.optLong("at")).put("status", "已收到"))
-                                }
-                            }
-                            LazyColumn(Modifier.weight(1f).fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (merged.isEmpty()) item {
-                                    Text("连接已建立。发送第一条消息，双方文字会显示在这里。",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp,
-                                        modifier = Modifier.fillMaxWidth().padding(24.dp))
-                                }
-                                items(merged.sortedBy { it.optLong("at") }) { msg ->
-                                    val incoming = msg.optBoolean("incoming")
-                                    Row(Modifier.fillMaxWidth(),
-                                        horizontalArrangement = if (incoming) Arrangement.Start else Arrangement.End) {
-                                        Column(Modifier.widthIn(max = 300.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(if (incoming) Color.White else Color(0xFFDCEBFF))
-                                            .padding(11.dp)) {
-                                            Text(if (incoming) chatPeer.name else "我",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-                                            Text(msg.optString("text"), color = Ink, fontSize = 14.sp)
-                                            Text(msg.optString("status", "已发送"),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
-                                        }
-                                    }
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(peerChatDraft,
-                                    { peerChatDraft = it },
-                                    modifier = Modifier.weight(1f),
-                                    placeholder = { Text("输入要发送的文字") },
-                                    maxLines = 4, shape = RoundedCornerShape(18.dp))
-                                Button(enabled = peerChatDraft.isNotBlank() && !peerLinkBusy,
-                                    onClick = {
-                                        val body = peerChatDraft.trim().take(2000)
-                                        if (body.isNotEmpty()) {
-                                            val history = store.loadDeviceChat(chatPeer.id)
-                                            val id = java.util.UUID.randomUUID().toString()
-                                            history.put(JSONObject().put("id", id)
-                                                .put("incoming", false).put("text", body)
-                                                .put("at", System.currentTimeMillis())
-                                                .put("status", "发送中"))
-                                            store.saveDeviceChat(chatPeer.id, history)
-                                            peerChatDraft = ""
-                                            peerLinkBusy = true
-                                            AppExecutors.launch {
-                                                val result = DeviceLink.sendText(chatPeer, body)
-                                                runOnUiThread {
-                                                    val updated = store.loadDeviceChat(chatPeer.id)
-                                                    for (i in 0 until updated.length()) {
-                                                        val m = updated.optJSONObject(i) ?: continue
-                                                        if (m.optString("id") == id)
-                                                            m.put("status", if (result.first) "已送达" else "发送失败：" + result.second)
-                                                    }
-                                                    store.saveDeviceChat(chatPeer.id, updated)
-                                                    peerLinkBusy = false
-                                                    peerLinkStatus = result.second
-                                                    nodeInboxTick++
-                                                }
-                                            }
-                                        }
-                                    }, shape = RoundedCornerShape(16.dp)) {
-                                    Text("发送")
-                                }
-                            }
-                        }
                     }
                 }
                 // 连过我的设备：权限/撤销
@@ -13175,13 +13041,21 @@ class MainActivity : ComponentActivity() {
         val taskContextQuery = if (continuesRecentTask &&
             skillContextQuery.isNotBlank()) skillContextQuery
             else lastUserText
+        // 三层上下文 L1 核心状态（Letta + Mem0 + Graphiti）：
+        // 切回旧对话/重启后冷启动回填，每轮抽取当前原话确认/纠正/叫停，
+        // 永远排在 effContextHint 最前面，绝不被长背景或历史压缩冲掉。
+        val coreFactHint = runCatching {
+            val engine = com.xlm.aperiolite.core.ContextFactEngine
+            engine.warmFromHistoryIfCold(history.dropLast(1))
+            engine.observeUserTurn(lastUserText)
+            engine.buildCoreBlock(lastUserText)
+        }.getOrDefault("")
         val continuityHint = ConversationContinuity.buildHint(
             history, lastUserText)
         val ap1Hint = runCatching {
             Ap1State.hintForModel(store.appContext(), skillContextQuery)
         }.getOrDefault("")
-        // 限定词注入排在记忆（contextHint 里）前面：层级
-        // 硬规矩 > 限定词 > 记忆，文案里已标明冲突怎么算。
+        // 分层顺序：L1核心状态 > 任务承接 > 限定词 > 长期记忆 > AP1背景
         // 主聊天/工作区/通话/工具汇总/本地模型全走这里一处。
         val qualifierHint = runCatching {
             store.qualifierHint(
@@ -13189,7 +13063,7 @@ class MainActivity : ComponentActivity() {
                 else QualifierScope.CHAT, taskContextQuery)
         }.getOrDefault("")
         val effContextHint = listOf(
-            qualifierHint, contextHint, ap1Hint, continuityHint)
+            coreFactHint, continuityHint, qualifierHint, contextHint, ap1Hint)
             .filter { it.isNotBlank() }.joinToString(" ")
         val effBase = chatProfile?.profile?.baseUrl ?: store.baseUrl
         val effKey = chatProfile?.apiKey(store) ?: store.apiKey
