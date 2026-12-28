@@ -131,11 +131,14 @@ object PcRelay {
             store.pcRelaySecret.isNotEmpty() &&
             store.relayRepo.isNotBlank()
 
-    /** 获取一帧经 HMAC 验签的桌面画面；调用方在后台线程按需轮询。 */
-    fun fetchScreen(store: Store): ByteArray? {
-        val base = normalizePcBase(store.pcAddress) ?: return null
+    data class ScreenFetchResult(val bytes: ByteArray? = null, val message: String)
+
+    /** 获取桌面帧并区分电脑端拒绝、采集失败和网络中断；所有响应仍必须 HMAC 验签。 */
+    fun fetchScreen(store: Store): ScreenFetchResult {
+        val base = normalizePcBase(store.pcAddress)
+            ?: return ScreenFetchResult(message = "当前连接方式暂不支持桌面预览，请使用局域网配对")
         val code = store.pcPairCode
-        if (code.isBlank()) return null
+        if (code.isBlank()) return ScreenFetchResult(message = "尚未完成电脑配对")
         val path = "/screen"
         val nonce = LanAuth.newNonce()
         val request = Request.Builder().url(base + path).apply {
@@ -149,21 +152,39 @@ object PcRelay {
             .build()
         return runCatching {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val bytes = response.body?.bytes() ?: return@use null
-                if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@use null
-                val signature = response.header(LanAuth.H_RESPONSE_SIGNATURE) ?: return@use null
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (bytes.size > 2 * 1024 * 1024) {
+                    return@use ScreenFetchResult(message = "电脑返回的桌面画面超过大小限制")
+                }
+                val signature = response.header(LanAuth.H_RESPONSE_SIGNATURE)
+                    ?: return@use ScreenFetchResult(message = "电脑响应缺少认证签名，已拒绝")
                 if (!LanAuth.verifyResponse(code, LanAuth.MODE_PAIR, "GET",
                         path, nonce, response.code,
-                        LanAuth.bodySha256Hex(bytes), signature)) return@use null
+                        LanAuth.bodySha256Hex(bytes), signature)) {
+                    return@use ScreenFetchResult(message = "电脑响应验签失败，已拒绝")
+                }
+                if (!response.isSuccessful) {
+                    val detail = bytes.toString(Charsets.UTF_8).trim()
+                    val message = when (response.code) {
+                        403 -> if (detail.contains("屏幕共享")) "电脑端已关闭屏幕共享"
+                            else "电脑端拒绝桌面查看：$detail"
+                        404 -> "电脑端版本较旧，不支持桌面预览"
+                        413 -> "电脑桌面画面过大，电脑端已拒绝发送"
+                        503 -> detail.ifBlank { "电脑端暂时无法采集桌面，请检查是否有活动桌面" }
+                        else -> "电脑端返回错误（${response.code}）：$detail"
+                    }
+                    return@use ScreenFetchResult(message = message)
+                }
                 if (bytes.size < 4 || bytes[0] != 0xFF.toByte() ||
-                    bytes[1] != 0xD8.toByte()) return@use null
+                    bytes[1] != 0xD8.toByte()) {
+                    return@use ScreenFetchResult(message = "电脑返回的画面格式无效")
+                }
                 store.pcRoute = "lan"
-                bytes
+                ScreenFetchResult(bytes = bytes, message = "实时桌面 · 自动刷新")
             }
-        }.onFailure { AppLog.swallowed("PcRelay.screen", it) }.getOrNull()
+        }.onFailure { AppLog.swallowed("PcRelay.screen", it) }
+            .getOrElse { ScreenFetchResult(message = "电脑连接中断：" + (it.message ?: "网络不可达")) }
     }
-
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
     fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
         if (caps == null || caps.length() == 0) return
