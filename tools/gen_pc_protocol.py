@@ -66,6 +66,7 @@ def render(proto):
         % consts["lan_auth_window_ms"],
         "    const val LAN_AUTH_ITERATIONS = %d"
         % consts["lan_auth_iterations"],
+        "    const val FILE_GET_MAX = %d" % proto["limits"]["file_get_max"],
         "",
     ]
     lines += _set_of("CONFIRM_KINDS", confirm,
