@@ -1575,8 +1575,6 @@ def remote_main():
 
 
 
-
-
 # 界面模块再导出：旧调用方/单测 ap2_pc.PhoneLink 等入口不变。
 # 放文件尾导入：ap2_gui 回查本模块核心名时已全部定义。
 try:
