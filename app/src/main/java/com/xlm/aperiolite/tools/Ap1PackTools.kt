@@ -1762,8 +1762,8 @@ internal object McpClient {
 
 private fun mcpTool() = Ap1Tool(
     "MCP客户端", "mcp_client",
-    "连接 MCP 服务器：添加/列出/看工具/调用工具/删除。" +
-        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名",
+    "连接 MCP 服务器：添加/列出/看工具/调用工具/重试连接/删除。" +
+        "例：添加MCP 名字 https://example.com/mcp；MCP工具 名字；调用MCP 名字 工具名；重试MCP 名字",
     listOf("MCP", "mcp"), Risk.CONFIRM, contentBody = true
 ) { ctx, text ->
     if (paymentConfirmNeeded("mcp_client", text))
