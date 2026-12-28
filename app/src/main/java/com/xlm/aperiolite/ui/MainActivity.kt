@@ -1007,10 +1007,9 @@ class MainActivity : ComponentActivity() {
                     if (gen != peerGen) return@runOnUiThread
                     peerBusy = false; nodeInboxTick++
                     if (!ok) {
+                        // 发送动作已提交后不自动回填输入框；失败原因单独显示，
+                        // 避免电脑执行失败时旧指令重新出现在输入框里。
                         peerError = msg
-                        val queued = msg.contains("队列") ||
-                            msg.contains("还没回")
-                        if (!queued && peerInput.isEmpty()) peerInput = text
                     }
                 }
             }
