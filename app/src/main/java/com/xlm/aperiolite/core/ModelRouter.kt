@@ -55,9 +55,6 @@ object ModelRouter {
         cooldownHintMs: Long? = null,
         nowMs: Long = System.currentTimeMillis()
     ): Long {
-        if (states.size > MAX_TRACKED_KEYS) {
-            pruneExpired(nowMs)
-        }
         val key = keyOf(baseUrl, model)
         val prev = states[key]
         val nextFailures = (prev?.consecutiveFailures ?: 0) + 1
@@ -71,6 +68,7 @@ object ModelRouter {
             lastFailureReason = reason.take(80),
             lastUpdatedMs = nowMs
         )
+        trimTrackedStates(nowMs)
         AppLog.log(
             "ModelRouter",
             "模型进入冷却 ${waitMs / 1000}s（第 $nextFailures 次失败）：$reason"
@@ -146,6 +144,21 @@ object ModelRouter {
                 it.remove()
             }
         }
+    }
+
+    /**
+     * 健康状态只是短期路由缓存。高基数动态端点不能无限占用内存：
+     * 先清理过期项，仍超限时淘汰最近最久未更新的状态。
+     */
+    private fun trimTrackedStates(nowMs: Long) {
+        if (states.size <= MAX_TRACKED_KEYS) return
+        pruneExpired(nowMs)
+        val overflow = states.size - MAX_TRACKED_KEYS
+        if (overflow <= 0) return
+        states.entries
+            .sortedBy { it.value.lastUpdatedMs }
+            .take(overflow)
+            .forEach { entry -> states.remove(entry.key, entry.value) }
     }
 
     /** 仅用于单测重置。 */
