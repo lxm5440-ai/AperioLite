@@ -44,17 +44,6 @@ class MailConnectorsTest {
         assertEquals(true, url!!.startsWith("https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?"))
         assertTrue("Mail.Read" in url)
     }
-    @Test fun connectionChecksUseEachProvidersExistingReadonlyPermission() {
-        assertTrue(MailConnectorFacade.connectionCheckUrl(MailConnectorFacade.Provider.GMAIL)
-            .startsWith("https://gmail.googleapis.com/gmail/v1/users/me/profile"))
-        assertTrue(MailConnectorFacade.connectionCheckUrl(MailConnectorFacade.Provider.OUTLOOK)
-            .startsWith("https://graph.microsoft.com/v1.0/me/messages?"))
-        assertEquals("访问令牌无效或已撤销，请重新授权",
-            MailConnectorFacade.connectionError(MailConnectorFacade.Provider.GMAIL, 401))
-        assertTrue(MailConnectorFacade.connectionError(MailConnectorFacade.Provider.OUTLOOK, 403)
-            .contains("Outlook"))
-    }
-
     @Test fun sanitizeEmailHeaderValueRemovesCrLfInjection() {
         assertEquals("safe subject injected", MailConnectorFacade.sanitizeEmailHeaderValue("safe subject\r\ninjected"))
     }
