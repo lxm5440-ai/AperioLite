@@ -10159,7 +10159,7 @@ class MainActivity : ComponentActivity() {
                                                     val end = normalizedPoint(endX, endY)
                                                     if (start != null && end != null) {
                                                         sendPcCommand("mouse",
-                                                            "drag-rel \${start.first} \${start.second} \${end.first} \${end.second}",
+                                                            "drag-rel ${start.first} ${start.second} ${end.first} ${end.second}",
                                                             true)
                                                     }
                                                 }
