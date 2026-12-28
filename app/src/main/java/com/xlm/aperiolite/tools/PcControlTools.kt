@@ -1,6 +1,7 @@
 package com.xlm.aperiolite.tools
 
 import android.content.Context
+import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.PcProtocol
 import com.xlm.aperiolite.core.PcRelay
@@ -155,8 +156,9 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
         if (i > 0) {
             try {
                 Thread.sleep(250)
-            } catch (_: InterruptedException) {
+            } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
+                AppLog.swallowed("PcControlTools", e)
                 return ToolResult(false, "已停止，后续未发送")
             }
             if (Stop.shouldAbort())
