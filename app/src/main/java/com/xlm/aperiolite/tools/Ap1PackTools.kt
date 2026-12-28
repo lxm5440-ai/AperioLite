@@ -1650,7 +1650,7 @@ internal object McpClient {
                 val raw = SharedHttp.limitedTruncate(r, 2 * 1024 * 1024)
                 if (!r.isSuccessful) throw IllegalStateException(
                     "MCP服务器返回 HTTP " + r.code + "：" +
-                        raw.take(200))
+                        LogRedact.redact(raw).take(200))
                 val parsed = parseMcpResponse(raw, id)
                 if (parsed == null) throw IllegalStateException(
                     "MCP 响应不是有效 JSON/SSE，或没有匹配 JSON-RPC id=$id 的 result/error；Content-Type=" +
