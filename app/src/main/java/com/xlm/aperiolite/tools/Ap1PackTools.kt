@@ -40,22 +40,22 @@ private val cachedRegexAp1PackTools1 by lazy { Regex("(?:/storage/emulated/0|/sd
         "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
         "[\\w\\-./\\u4e00-\\u9fa5（）()]+") }
 private val cachedRegexAp1PackTools2 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5]+\\.md") }
-private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\s*轮") }
+private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\\s*轮") }
 private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$") }
 private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
 private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
-private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。；;]+?(?=(?:Authorization(?=[:：=\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\s]))|[\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
+private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\\s，。；;]+?(?=(?:Authorization(?=[:：=\\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\\s]))|[\\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
 private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
                         RegexOption.DOT_MATCHES_ALL) }
 private val cachedRegexAp1PackTools10 by lazy { Regex("\\{.*\\}",
                     RegexOption.DOT_MATCHES_ALL) }
-private val cachedRegexAp1PackTools12 by lazy { Regex("\s+") }
+private val cachedRegexAp1PackTools12 by lazy { Regex("\\s+") }
 private val cachedRegexAp1PackTools13 by lazy { Regex("<[^>]+>") }
 private val cachedRegexAp1PackTools14 by lazy { Regex(
                             "result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>" +
                                 "(?:.*?result__snippet\"[^>]*>(.*?)</a>)?",
                             RegexOption.DOT_MATCHES_ALL) }
-private val cachedRegexAp1PackTools15 by lazy { Regex("10\\.\\d{4,9}/[^\s，。]+") }
+private val cachedRegexAp1PackTools15 by lazy { Regex("10\\.\\d{4,9}/[^\\s，。]+") }
 
 /**
  * AP1 功能打包进 AP2（本地补齐批）：Skill / 世界书式知识条目 /
@@ -673,11 +673,11 @@ internal fun ap1FindByName(ctx: Context, name: String): File? {
  */
 internal fun skillPhraseMatches(query: String, phrase: String): Boolean {
     val q = query.trim().lowercase(Locale.ROOT)
-    val p = phrase.trim().lowercase(Locale.ROOT).replace(Regex("\s+"), " ")
+    val p = phrase.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
     if (q.isEmpty() || p.isEmpty()) return false
     val asciiWord = Regex("^[a-z0-9_ -]+$", RegexOption.IGNORE_CASE)
     return if (asciiWord.matches(p)) {
-        val escaped = p.split(Regex("\s+")).joinToString("\s+") { Regex.escape(it) }
+        val escaped = p.split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) }
         Regex("(?<![\\p{L}\\p{N}_])$escaped(?![\\p{L}\\p{N}_])",
             RegexOption.IGNORE_CASE).containsMatchIn(q)
     } else p in q
@@ -696,7 +696,7 @@ internal fun skillMatchScore(
     for (kw in kws) if (skillPhraseMatches(q, kw))
         score = maxOf(score, 80 + kw.length.coerceAtMost(20))
     val terms = description.lowercase(Locale.ROOT)
-        .split(Regex("[\s，。！？、,.!?；;：:（）()\\[\\]{}]+"))
+        .split(Regex("[\\s，。！？、,.!?；;：:（）()\\[\\]{}]+"))
         .filter { it.length >= 3 }
     for (term in terms) if (skillPhraseMatches(q, term))
         score = maxOf(score, 30 + term.length.coerceAtMost(20))
@@ -1778,8 +1778,8 @@ private fun mcpTool() = Ap1Tool(
                 else ToolResult(false, state.detail + "。请打开 Agent-VScreen，并在「接入/本机 API」中启动本机服务后再检测。")
             }
             "连接副屏" in t || "接入副屏" in t -> {
-                val token = Regex("""(?i)(?:令牌|token)\s*[:：=]\s*([A-Za-z0-9._~-]{8,})""").find(t)?.groupValues?.getOrNull(1).orEmpty()
-                val endpoint = Regex("""https?://[^\s，。；;]+""").find(t)?.value?.trimEnd('。', ',', '，', ';', '；') ?: AgentVScreenIntegration.DEFAULT_MCP_URL
+                val token = Regex("""(?i)(?:令牌|token)\\s*[:：=]\\s*([A-Za-z0-9._~-]{8,})""").find(t)?.groupValues?.getOrNull(1).orEmpty()
+                val endpoint = Regex("""https?://[^\\s，。；;]+""").find(t)?.value?.trimEnd('。', ',', '，', ';', '；') ?: AgentVScreenIntegration.DEFAULT_MCP_URL
                 val existing = servers.firstOrNull { it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true) }
                 if (token.isNotBlank()) {
                     val result = AgentVScreenIntegration.connect(ctx, token, endpoint)

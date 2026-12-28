@@ -209,6 +209,10 @@ internal object AgentVScreenUpdater {
     private fun hasPinnedSigner(signers: List<String>): Boolean =
         signers.isNotEmpty() && signers.all { it.equals(CERT_SHA256, true) }
 
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
     private fun sha256(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
