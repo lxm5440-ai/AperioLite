@@ -75,9 +75,10 @@ class LearningStore(context: Context) {
     fun observeUserText(userText: String): List<LearningEntry> {
         if (!enabled || userText.isBlank()) return emptyList()
         val out = mutableListOf<LearningEntry>()
-        SelfLearning.extractCorrection(userText)?.let { correction ->
-            record("correction", "用户纠错", correction, positive = null)
-                ?.let { out += it }
+        val correction = SelfLearning.extractCorrection(userText)
+        correction?.let {
+            record("correction", "用户纠错", it, positive = null)
+                ?.let { entry -> out += entry }
         }
         // AutoMemory.extract 会按自身的普通记忆规则筛选句子，可能丢掉
         // 「先给结论」这类依附在逗号后的短偏好。独立学习需要保留用户明确
@@ -88,8 +89,17 @@ class LearningStore(context: Context) {
                     .map { it.trim() }
                     .mapNotNull { AutoMemory.cleanText(it) }
             ).distinctBy { it.lowercase().filter(Char::isLetterOrDigit) }
+        val correctionNorm = correction?.let(::normalize).orEmpty()
         preferenceCandidates
             .filter(::isIndependentLearningCandidate)
+            // 纠错正文已经单独归类；不要把同一段「先检查源码」再次
+            // 当作长期偏好写入，否则一次纠错会生成两条重复学习记录。
+            .filter { candidate ->
+                val candidateNorm = normalize(candidate)
+                correctionNorm.isEmpty() ||
+                    !(correctionNorm.contains(candidateNorm) ||
+                        candidateNorm.contains(correctionNorm))
+            }
             .forEach { candidate ->
                 record("preference", topicOf(candidate), candidate, positive = null)
                     ?.let { out += it }
