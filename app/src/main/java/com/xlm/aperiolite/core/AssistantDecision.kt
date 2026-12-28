@@ -23,6 +23,52 @@ object AssistantDecision {
     data class Card(val title: String, val context: String, val options: List<Option>)
     data class Parsed(val body: String, val card: Card)
 
+    /**
+     * 流式朗读过滤器：决策卡位于回复末尾，检测到协议起始标记后
+     * 丢弃卡片 JSON；跨 chunk 的标记前缀会暂存，避免把半截标记念出来。
+     */
+    class SpeechFilter {
+        private var pending = ""
+        private var suppressed = false
+
+        @Synchronized
+        fun feed(chunk: String): String {
+            if (suppressed || chunk.isEmpty()) return ""
+            val combined = pending + chunk
+            val markerAt = combined.indexOf(OPEN)
+            if (markerAt >= 0) {
+                pending = ""
+                suppressed = true
+                return combined.substring(0, markerAt)
+            }
+            var hold = 0
+            for (size in 1 until OPEN.length) {
+                if (combined.endsWith(OPEN.substring(0, size)))
+                    hold = size
+            }
+            return if (hold > 0) {
+                pending = combined.takeLast(hold)
+                combined.dropLast(hold)
+            } else {
+                pending = ""
+                combined
+            }
+        }
+
+        /** 回复结束或停止时清空本轮状态；不朗读不完整的协议前缀。 */
+        @Synchronized
+        fun reset() {
+            pending = ""
+            suppressed = false
+        }
+
+        @Synchronized
+        fun finish() {
+            reset()
+        }
+    }
+
+
     fun parse(text: String): Parsed? {
         val start = text.lastIndexOf(OPEN)
         if (start < 0) return null
