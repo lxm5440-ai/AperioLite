@@ -1188,8 +1188,8 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         with(scope) {
             settingsPermissionsPart(scope, s)
             settingsTerminal()
-            settingsDevicePc()
             AgentVScreenCard()
+            settingsDevicePc()
             settingsScripts()
             settingsAccount()
             settingsBackup()
