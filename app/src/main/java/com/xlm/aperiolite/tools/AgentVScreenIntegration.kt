@@ -44,7 +44,7 @@ internal object AgentVScreenIntegration {
                         return Probe(false, detail = "本机副屏服务状态响应异常（内容过大）")
                     }
                     val json = runCatching { JSONObject(raw) }.getOrNull()
-                        ?: return Probe(false, detail = "本机 18765 端口有响应，但不是 Agent-VScreen API")
+                        ?: return Probe(false, detail = "本机 ${endpointPortLabel(url)} 端口有响应，但不是 Agent-VScreen API")
                     val endpoints = json.optJSONArray("endpoints")
                     val hasMcp = endpoints != null &&
                         (0 until endpoints.length()).any { endpoints.optString(it) == "/mcp" }
@@ -145,6 +145,11 @@ internal object AgentVScreenIntegration {
     private fun pingUrl(mcpUrl: String): String =
         mcpUrl.trim().substringBefore('?').substringBefore('#')
             .removeSuffix("/mcp").trimEnd('/') + PING_PATH
+
+    private fun endpointPortLabel(mcpUrl: String): String = runCatching {
+        val uri = java.net.URI(mcpUrl.trim())
+        if (uri.port > 0) uri.port.toString() else "18765"
+    }.getOrDefault("18765")
 
     private fun sha256(value: String): String =
         MessageDigest.getInstance("SHA-256")

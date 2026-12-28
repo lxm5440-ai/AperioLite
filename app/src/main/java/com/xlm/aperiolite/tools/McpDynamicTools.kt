@@ -265,18 +265,28 @@ private class McpDynamicTool(
                     .put("arguments", call.args.toJSONObject())
             )
             val content = result.optJSONArray("content")
+            var imageCount = 0
             val summary = if (content == null) result.toString() else
                 (0 until content.length()).mapNotNull { i ->
-                    content.optJSONObject(i)?.optString("text")
-                        ?.takeIf { it.isNotBlank() }
+                    val block = content.optJSONObject(i) ?: return@mapNotNull null
+                    if (block.optString("type") == "image") {
+                        imageCount++
+                        null
+                    } else {
+                        block.optString("text").takeIf { it.isNotBlank() }
+                    }
                 }.joinToString("\n")
+            val imageNote = if (imageCount > 0) {
+                "\n（另附 $imageCount 张图片；当前工具通道仅向模型传递文字，请优先依据上方【状态】与【屏幕文字】判断）"
+            } else ""
             if (result.optBoolean("isError")) ToolOutcome.Failure(
                 "MCP工具「" + safeRemoteLabel + "」执行失败：" +
-                    summary.ifBlank { "远端返回错误" }.take(5000),
+                    summary.ifBlank { "远端返回错误" }.take(5000) + imageNote,
                 retryable = false
             ) else ToolOutcome.Success(
                 "MCP工具「" + safeRemoteLabel + "」结果：" +
-                    summary.ifBlank { "（远端未返回文本内容）" }.take(6000)
+                    summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" }
+                        .take((6000 - imageNote.length).coerceAtLeast(1000)) + imageNote
             )
         } catch (e: Exception) {
             ToolOutcome.Failure(
