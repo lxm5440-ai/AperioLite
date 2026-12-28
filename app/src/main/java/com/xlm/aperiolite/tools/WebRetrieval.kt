@@ -30,7 +30,7 @@ import java.util.concurrent.TimeoutException
 object WebRetrieval {
 
     enum class Code {
-        OK, PARTIAL, EMPTY_QUERY, NO_RESULT, HTTP_403, HTTP_404,
+        OK, PARTIAL, EMPTY_QUERY, BAD_ARGS, NO_RESULT, HTTP_403, HTTP_404,
         HTTP_ERROR, TIMEOUT, NETWORK, SSRF_BLOCKED, RESTRICTED,
         JS_SHELL, EMPTY_BODY, CURSOR_EXPIRED, BROWSER_FAILED
     }
