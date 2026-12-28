@@ -471,11 +471,14 @@ class LanHandler(BaseHTTPRequestHandler):
             body = body.encode()
         self.send_response(code)
         self.send_header("X-AP2-PC-Version", core.PC_VERSION)
-        if urlparse(self.path).path == "/screen":
+        if (urlparse(self.path).path == "/screen" and
+                isinstance(body, bytes) and body.startswith(bytes((255, 216)))):
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        elif isinstance(body, bytes):
+            self.send_header("Content-Type", "application/octet-stream")
         else:
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
         state = getattr(self, "_auth_state", "none")
         self.send_header("X-AP2-Auth", state)
         if state == "hmac-v1":
@@ -510,6 +513,11 @@ class LanHandler(BaseHTTPRequestHandler):
         elif path == "/capabilities":
             self._send(200, core.execute("capabilities", "")[1])
         elif path == "/screen":
+            # 由电脑端用户明确授权；记录最近请求时间，界面显示手机正在查看。
+            if not core.CFG.get("allow_screen_view", True):
+                self._send(403, "电脑端已关闭屏幕共享")
+                return
+            core.REMOTE_STATUS["screen_last_request"] = time.time()
             # 独立于命令队列的桌面预览：按需采集，不落盘；响应由 _send 做 HMAC 签名。
             try:
                 from io import BytesIO
@@ -626,6 +634,9 @@ class LanHandler(BaseHTTPRequestHandler):
                 self._send(400, "签名与正文对不上，未执行")
                 return
             if path == "/command":
+                if not core.CFG.get("allow_phone_control", True):
+                    self._send(403, "电脑端已关闭手机远程控制")
+                    return
                 try:
                     o = json.loads(raw or b"{}")
                 except Exception:
