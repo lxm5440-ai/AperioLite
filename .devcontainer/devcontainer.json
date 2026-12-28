@@ -2,7 +2,11 @@
   "name": "AP电脑端云桌面",
   "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
   "features": {
-    "ghcr.io/devcontainers/features/desktop-lite:1": {}
+    "ghcr.io/devcontainers/features/desktop-lite:1": {
+      "password": "vscode",
+      "webPort": "6080",
+      "vncPort": "5901"
+    }
   },
   "forwardPorts": [
     6080
@@ -10,14 +14,26 @@
   "portsAttributes": {
     "6080": {
       "label": "云桌面",
+      "protocol": "http",
       "onAutoForward": "openBrowser"
     }
   },
+  "overrideCommand": false,
+  "init": true,
+  "containerEnv": {
+    "DISPLAY": ":1"
+  },
   "postCreateCommand": "bash .devcontainer/setup.sh || true",
+  "postStartCommand": "bash .devcontainer/check-desktop.sh || true",
   "remoteUser": "vscode",
   "runArgs": [
     "--shm-size=1g",
     "--security-opt",
     "seccomp=unconfined"
-  ]
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": []
+    }
+  }
 }
