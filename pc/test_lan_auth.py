@@ -71,6 +71,34 @@ try:
                 assert "routes" in _caps and "lan" in _caps["routes"]
                 assert _caps.get("confirm_required") == sorted(
                     pc.ap2_protocol.CONFIRM_REQUIRED)
+    # 文件通过独立二进制端点传输；响应 MIME、文件名与内容哈希均验签。
+    import tempfile
+    from urllib.parse import quote
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as _file:
+        _file.write("AP2 file download test\n".encode("utf-8"))
+        _file_path = _file.name
+    try:
+        _download_path = "/download?path=" + quote(_file_path, safe="")
+        _download_headers = tr._lan_headers(
+            "TESTCODE12345678", "GET", _download_path)
+        _download_req = urllib.request.Request(
+            "http://127.0.0.1:18765" + _download_path,
+            headers=_download_headers)
+        with urllib.request.urlopen(_download_req, timeout=10) as _download:
+            _download_body = _download.read()
+            _download_sig = tr._lan_sign_response(
+                "TESTCODE12345678", "GET", _download_path,
+                _download_headers["X-AP2-Nonce"], _download.status,
+                hashlib.sha256(_download_body).hexdigest())
+            assert _download.status == 200
+            assert _download_body == b"AP2 file download test\n"
+            assert _download.headers.get("Content-Type").startswith("text/plain")
+            assert "filename*=UTF-8''" in _download.headers.get(
+                "Content-Disposition", "")
+            assert _download.headers.get(
+                "X-AP2-Response-Signature") == _download_sig
+    finally:
+        os.unlink(_file_path)
     # LAN 命令回执与 requestId 双端契约：同号重试只执行一次，
     # 同号不同内容必须冲突，且所有结构化回执都验签。
     import uuid
