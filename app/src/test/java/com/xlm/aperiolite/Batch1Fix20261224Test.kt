@@ -86,7 +86,8 @@ class Batch1Fix20261224Test {
         // ResultAudience may be fully-qualified and line-wrapped.
         assertTrue(s.contains("forScreen(answer)"))
         // ToolReplySplit removes the raw tool payload before it is spoken.
-        assertTrue(s.contains("ToolReplySplit.split(shownAnswer)"))
+        // 决策协议先剥离内部标记，再拆分工具原始回执。
+        assertTrue(s.contains("ToolReplySplit.split(visibleAnswer)"))
         assertTrue(s.contains("speak(spokenAnswer)"))
         assertFalse(s.contains("stripDirectLabels(answer)"))
     }
