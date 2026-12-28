@@ -1142,6 +1142,7 @@ def gui_main():
         root.after(1500, update_screen_status)
 
     refresh_model_btn(); refresh_list(); render_chat(); show_view("chat")
+    root.after(1500, update_screen_status)
     # 验收/截图钩子：AP_PC_VIEW=settings|connect|chat，AP_PC_SHOT=路径.png
     view = os.environ.get("AP_PC_VIEW")
     if view in views:
