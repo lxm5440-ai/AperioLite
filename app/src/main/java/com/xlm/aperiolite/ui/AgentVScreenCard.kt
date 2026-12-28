@@ -50,22 +50,32 @@ internal fun AgentVScreenCard() {
 
     suspend fun refresh() {
         installed = withContext(Dispatchers.IO) { AgentVScreenUpdater.installed(context) }
+        val configured = McpManager.listServers(context).firstOrNull {
+            it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
+        }
         val probe = withContext(Dispatchers.IO) {
             // Prefer the exact endpoint that already completed MCP pairing.
             // The local service may move from 18765 to 18766 when an older
             // process still owns the preferred port.
-            val configured = McpManager.listServers(context).firstOrNull {
-                it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
-            }
             AgentVScreenIntegration.probe(
                 configured?.url ?: AgentVScreenIntegration.DEFAULT_MCP_URL
             )
         }
         running = probe.ok
+        // An online process is not enough: re-run initialize/tools/list so
+        // stale offline state is cleared and the live tool catalogue returns.
+        val discovery = if (probe.ok && configured != null) {
+            withContext(Dispatchers.IO) {
+                McpManager.testConnection(context, configured.name)
+            }
+        } else null
         status = when {
             installed == null -> "尚未安装 Agent-VScreen"
-            probe.ok -> "副屏服务运行中 · MCP 接口在线"
-            else -> "已安装，服务未运行或暂不可连接"
+            !probe.ok -> "已安装，服务未运行或暂不可连接"
+            configured == null -> "副屏服务在线 · 尚未接入 AP 工具"
+            discovery?.ok == true -> "副屏在线 · 已同步 ${discovery.toolCount} 个工具"
+            else -> "副屏接口在线，但工具同步失败：" +
+                (discovery?.error ?: "未知原因").take(120)
         }
     }
     fun openVScreen() {
