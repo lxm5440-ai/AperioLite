@@ -81,6 +81,7 @@
     <!-- 安装应用：系统设置里开，装下载的 APK -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <queries>
+        <package android:name="com.kilon.agentvscreen" />
         <package android:name="com.termux"/>
         <package android:name="moe.shizuku.privileged.api"/>
         <package android:name="me.weishu.kernelsu"/>

@@ -1,0 +1,149 @@
+package com.xlm.aperiolite.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xlm.aperiolite.tools.AgentVScreenIntegration
+import com.xlm.aperiolite.tools.AgentVScreenUpdater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun AgentVScreenCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var installed by remember { mutableStateOf<AgentVScreenUpdater.Installed?>(null) }
+    var running by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("正在读取副屏状态…") }
+
+    suspend fun refresh() {
+        installed = withContext(Dispatchers.IO) { AgentVScreenUpdater.installed(context) }
+        val probe = withContext(Dispatchers.IO) { AgentVScreenIntegration.probe() }
+        running = probe.ok
+        status = when {
+            installed == null -> "尚未安装 Agent-VScreen"
+            probe.ok -> "副屏服务运行中 · MCP 接口在线"
+            else -> "已安装，服务未运行或暂不可连接"
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+
+    Column(
+        Modifier.fillMaxWidth()
+            .background(Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp))
+            .border(1.dp, Color(0xFFE7ECF2), RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Agent-VScreen 副屏", color = Color(0xFF172334),
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(status, color = if (running) Color(0xFF218653) else Color(0xFF687789),
+                    fontSize = 12.sp)
+                if (installed != null) {
+                    Text("安装版本：" + installed!!.version + " (" + installed!!.code + ")",
+                        color = Color(0xFF687789), fontSize = 11.sp)
+                }
+            }
+            Text(if (running) "运行中" else if (installed != null) "已安装" else "未安装",
+                color = if (running) Color(0xFF218653) else Color(0xFF687789),
+                fontSize = 11.sp,
+                modifier = Modifier.background(Color(0xFFF0F4F7), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp))
+        }
+        if (installed == null) {
+            Button(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW,
+                            Uri.parse(AgentVScreenUpdater.RELEASE_PAGE))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { status = "无法打开副屏 Release 页面：" + it.message }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+            ) { Text("前往下载副屏 APK") }
+            Text("从你的 Agent-VScreen 仓库 Release 下载并安装；APK 不会打进 AP 安装包。",
+                color = Color(0xFF687789), fontSize = 11.sp)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (!busy) scope.launch {
+                            busy = true
+                            status = "正在检查副屏更新…"
+                            val result = withContext(Dispatchers.IO) {
+                                AgentVScreenUpdater.checkAndDownload(context) { message ->
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        status = message
+                                    }
+                                }
+                            }
+                            when (result) {
+                                is AgentVScreenUpdater.Result.Latest ->
+                                    status = "已是最新版本：" + result.version
+                                is AgentVScreenUpdater.Result.Failed ->
+                                    status = result.message
+                                is AgentVScreenUpdater.Result.Ready -> {
+                                    status = "已校验新版 v" + result.version +
+                                        "（" + if (result.viaPatch) "增量包" else "完整包" +
+                                        "），正在打开系统安装器…"
+                                    val error = AgentVScreenUpdater.install(context, result.apk)
+                                    if (error != null) status = error
+                                }
+                            }
+                            busy = false
+                            refresh()
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) { Text(if (busy) "检查中…" else "检查更新") }
+                OutlinedButton(
+                    onClick = {
+                        if (!busy) scope.launch {
+                            busy = true
+                            status = "正在刷新…"
+                            refresh()
+                            busy = false
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) { Text("刷新状态") }
+            }
+        }
+        if (status.isNotBlank()) Text(status, color = Color(0xFF687789), fontSize = 11.sp)
+    }
+}
