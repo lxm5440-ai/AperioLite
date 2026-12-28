@@ -193,7 +193,11 @@ internal object McpDynamicTools {
                         if (arr.length() > 128) return null
                         for (i in 0 until arr.length()) {
                             val key = arr.optString(i)
-                            if (key.isNotBlank() && safeProps.has(key)) required.put(key)
+                            // A required field whose schema was dropped cannot safely
+                            // become optional. Reject this tool definition instead of
+                            // silently changing the remote contract presented to the model.
+                            if (key.isBlank() || !safeProps.has(key)) return null
+                            required.put(key)
                         }
                     }
                     if (required.length() > 0 || node.has("required"))
