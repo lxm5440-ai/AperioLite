@@ -69,7 +69,7 @@ object DeviceDialogController {
         val t = raw.trim().trimEnd('。', '！', '!', '?', '？')
         if (t.isEmpty()) return null
         val lower = t.lowercase()
-        val compact = t.replace(Regex("[\s，,。！？!?；;：:]+"), "")
+        val compact = t.replace(Regex("""[\s，,。！？!?；;：:]+"""), "")
 
         // 先识别信息获取/回传类意图，避免「把屏幕截图发过来」被
         // 泛化成普通文本或打开应用；自然语言允许礼貌语和设备指代。
@@ -299,7 +299,7 @@ object DeviceDialogController {
 
     /** 三期：受控远程点击/滑动/输入/按键（依赖 Shizuku 授权与开关）。 */
     fun remoteClick(text: String): Pair<Boolean, String> {
-        val parts = text.trim().split(Regex("\s+"))
+        val parts = text.trim().split(Regex("""\s+"""))
         val x = parts.getOrNull(0)?.toIntOrNull()
         val y = parts.getOrNull(1)?.toIntOrNull()
         if (x == null || y == null || x !in 0..10000 || y !in 0..10000) {
@@ -312,7 +312,7 @@ object DeviceDialogController {
     }
 
     fun remoteSwipe(text: String): Pair<Boolean, String> {
-        val parts = text.trim().split(Regex("\s+"))
+        val parts = text.trim().split(Regex("""\s+"""))
         if (parts.size < 4) return false to "滑动参数格式不对，需要：x1 y1 x2 y2 [ms]"
         val x1 = parts[0].toIntOrNull()
         val y1 = parts[1].toIntOrNull()
