@@ -139,6 +139,14 @@ private data class PcCmd(
 private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
     if (cmd.refusal.isNotEmpty()) return ToolResult(false, cmd.refusal)
     val store = Store(ctx)
+    val remoteProtocol = store.pcRemoteProtocol
+    if (remoteProtocol > 0 &&
+        remoteProtocol != PcProtocol.PROTOCOL_VERSION) {
+        return ToolResult(false,
+            "手机与电脑协议版本不一致（手机 " +
+                PcProtocol.PROTOCOL_VERSION + "，电脑 " +
+                remoteProtocol + "），请更新电脑端后再控制，避免命令映射错误")
+    }
     if (!PcRelay.isPaired(store) && store.pcAddress.isBlank()) {
         return ToolResult(false,
             "电脑还没配对，没办成。先去设备空间→连接电脑扫码或复制配对信息" +
