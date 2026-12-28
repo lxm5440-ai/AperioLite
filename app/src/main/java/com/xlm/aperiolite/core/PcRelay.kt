@@ -72,8 +72,9 @@ object PcRelay {
                         .coerceAtLeast(1L))
                 try {
                     Thread.sleep(wait)
-                } catch (_: InterruptedException) {
+                } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
+                    AppLog.swallowed("PcRelay.pollUntil", e)
                     return null
                 }
                 if (Stop.shouldAbort()) return null
