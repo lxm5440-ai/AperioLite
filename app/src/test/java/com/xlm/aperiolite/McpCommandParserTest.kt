@@ -34,6 +34,28 @@ class McpCommandParserTest {
         assertEquals("", parsed.token)
     }
 
+    @Test fun doesNotTreatOrdinaryTokenUrlPathsAsCredentials() {
+        val tokenizer = parseMcpAddInput(
+            "添加MCP副屏 https://example.com/tokenizer/mcp")
+        assertEquals("副屏", tokenizer.name)
+        assertEquals("https://example.com/tokenizer/mcp", tokenizer.url)
+        assertEquals("", tokenizer.token)
+        assertTrue(tokenizer.error.isBlank())
+
+        val tokenPath = parseMcpAddInput(
+            "添加MCP副屏 https://example.com/token/mcp")
+        assertEquals("https://example.com/token/mcp", tokenPath.url)
+        assertEquals("", tokenPath.token)
+    }
+
+    @Test fun parsesEnglishTokenOnlyWhenExplicitlyDelimited() {
+        val parsed = parseMcpAddInput(
+            "添加MCP副屏 https://example.com/mcp token: secret-value")
+        assertEquals("https://example.com/mcp", parsed.url)
+        assertEquals("secret-value", parsed.token)
+        assertTrue(parsed.error.isBlank())
+    }
+
     @Test fun parsesWhitespaceAndColonLegacySyntax() {
         val parsed = parseMcpAddInput(
             "添加MCP 副屏 http://127.0.0.1:18766/mcp 令牌: avs_xxx"
