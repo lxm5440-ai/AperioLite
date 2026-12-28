@@ -38,3 +38,27 @@ assert pc.codespace_public_url() == ""
 assert pc.is_weak_pair_code("123456")
 assert not pc.is_weak_pair_code(pc.new_pair_code())
 print("test_codespace_url ok")
+
+# 手机新版配对同协议：签名 GET /ping 与 /capabilities 必须 200
+# 且响应签名可验（2026-12-28 云电脑配对失败实为端口变私有跳
+# GitHub 登录页，协议本身对齐；此用例防以后再误判 HMAC 不对）
+import hashlib, threading
+import ap2_transport as tr
+pc.CFG["pair_code"] = "TESTCODE12345678"
+_srv = tr.LanServer(("127.0.0.1", 18765), tr.LanHandler)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+try:
+    for _path in ("/ping", "/capabilities"):
+        _h = tr._lan_headers("TESTCODE12345678", "GET", _path)
+        _req = urllib.request.Request(
+            "http://127.0.0.1:18765" + _path, headers=_h)
+        with urllib.request.urlopen(_req, timeout=10) as _r:
+            _body = _r.read()
+            _exp = tr._lan_sign_response(
+                "TESTCODE12345678", "GET", _path, _h["X-AP2-Nonce"],
+                _r.status, hashlib.sha256(_body).hexdigest())
+            assert _r.status == 200, (_path, _r.status)
+            assert _r.headers.get("X-AP2-Response-Signature") == _exp, _path
+finally:
+    _srv.shutdown()
+print("test_signed_pair_ping ok")
