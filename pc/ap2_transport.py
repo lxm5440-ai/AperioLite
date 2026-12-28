@@ -26,6 +26,17 @@ import ap2_protocol
 core = ap2_protocol.CoreProxy()
 
 
+def codespace_public_url(port=None):
+    """返回 Codespaces 端口转发地址；本地电脑返回空。"""
+    name = os.environ.get("CODESPACE_NAME", "").strip()
+    if not name:
+        return ""
+    domain = os.environ.get(
+        "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN",
+        "app.github.dev").strip() or "app.github.dev"
+    return "https://%s-%d.%s" % (name, port or core.LAN_PORT, domain)
+
+
 def hmac_b64(data):
     raw = hmac.new(core.SECRET.encode(), data.encode(), hashlib.sha256).digest()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
