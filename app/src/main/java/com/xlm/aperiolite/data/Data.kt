@@ -326,24 +326,21 @@ data class ModelCapabilities(
     val maxTools: Int = 0, val timeoutMs: Long = 0L
 ) {
     /**
-     * 实际带工具上限（2026-12-24 与短名单同口径：默认
-     * 32、重任务 heavy 48、模型说不够用 widen 64，与
-     * ModelShortlist.DEFAULT_PICK_LIMIT/MAX_PICKED 对齐，
-     * 不再默认 12/16 把真工具筛在名单外让模型误报办不
-     * 了）。实测接口真上限（maxTools>0）永远尊重，heavy/
-     * widen 也不突破——接口真带不了硬塞只会整轮报错，
-     * 那是能力事实不是规则限制。PARTIAL 弱模型减半但
-     * 同样随 heavy/widen 放宽；tools=NO 不带。
+     * 实际带工具上限：正常模型默认 64，重任务 96，模型
+     * 明确表示不够用时放宽到 128；PARTIAL 模型按实测
+     * 能力保守给 24/32/48。接口实测 maxTools 优先，最高
+     * 防御上限 256；绝不突破供应商实测上限，也不再把
+     * 实测 65+ 的模型错误截成 64。
      */
     fun effectiveMaxTools(heavy: Boolean = false,
                           widen: Boolean = false): Int = when {
         tools == NO -> 0
-        maxTools > 0 -> maxTools.coerceIn(1, 64)
+        maxTools > 0 -> maxTools.coerceIn(1, 256)
         tools == PARTIAL -> when {
-            widen -> 32; heavy -> 24; else -> 16 }
-        widen -> 64
-        heavy -> 48
-        else -> 32
+            widen -> 48; heavy -> 32; else -> 24 }
+        widen -> 128
+        heavy -> 96
+        else -> 64
     }
 
     /** 实际请求超时：实测值优先，未测给 120 秒慢模型余量。 */

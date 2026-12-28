@@ -105,27 +105,27 @@ class ModelFree20261224Test {
     }
 
     @Test fun shortlistBudgetAndFillWidened() {
-        assertEquals(32, ModelShortlist.DEFAULT_PICK_LIMIT)
-        assertEquals(64, ModelShortlist.MAX_PICKED)
-        // 默认预算 32：不再被 14 封顶
+        assertEquals(64, ModelShortlist.DEFAULT_PICK_LIMIT)
+        assertEquals(256, ModelShortlist.MAX_PICKED)
+        // 默认预算 64：模型可见更广泛的工具候选
         val def = ModelShortlist.pick("记账花了五十", tools)
-        assertTrue("默认总量<=32，实际 " + def.tools.size,
-            def.tools.size <= 32)
+        assertTrue("默认总量<=64，实际 " + def.tools.size,
+            def.tools.size <= 64)
         assertTrue("ledger" in def.tools.map { it.nameEn })
         // 实测小上限仍尊重（能力事实，不是规则限制）
         val weak = ModelShortlist.pick("记账花了五十", tools,
             pickLimit = 6)
         assertTrue(weak.tools.size <= 6)
         assertTrue("ledger" in weak.tools.map { it.nameEn })
-        // 零命中补到 12 个多样候选（原只补 3 个）
+        // 零命中补到 24 个多样候选（原只补 12 个）
         val vague = ModelShortlist.pick("？", tools)
         assertTrue("零命中补位应>3，实际 " + vague.pickedCount,
             vague.pickedCount > 3)
-        assertTrue(vague.pickedCount <= 12)
+        assertTrue(vague.pickedCount <= 24)
         assertTrue(vague.tools.any { it.nameEn == "open_app" })
         assertFalse(vague.tools.any {
             it.nameEn == "capability_list" })
-        // 实测上限给到 64 时挑选不再被 32 吞
+        // 实测上限超过旧 64 时不再被全局旧上限吞掉
         val many = (1..40).map {
             t("登记工具$it", "reg_$it", "登记记录") }
         assertEquals(40, ModelShortlist.pick(

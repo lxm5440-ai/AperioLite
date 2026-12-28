@@ -132,19 +132,22 @@ class Batch1GuardTest {
     @Test fun modelCapsLabels() {
         assertEquals(0, ModelCapabilities(
             tools = ModelCapabilities.NO).effectiveMaxTools())
-        // 默认32/heavy48/widen64 与短名单同口径
-        assertEquals(32, ModelCapabilities(
+        // 默认64/heavy96/widen128；弱模型按能力保守放宽
+        assertEquals(64, ModelCapabilities(
             tools = ModelCapabilities.YES).effectiveMaxTools())
-        assertEquals(32, ModelCapabilities(
+        assertEquals(64, ModelCapabilities(
             tools = ModelCapabilities.UNKNOWN).effectiveMaxTools())
-        assertEquals(16, ModelCapabilities(
+        assertEquals(24, ModelCapabilities(
             tools = ModelCapabilities.PARTIAL).effectiveMaxTools())
-        assertEquals(48, ModelCapabilities(
+        assertEquals(96, ModelCapabilities(
             tools = ModelCapabilities.YES)
             .effectiveMaxTools(heavy = true))
-        assertEquals(64, ModelCapabilities(
+        assertEquals(128, ModelCapabilities(
             tools = ModelCapabilities.YES)
             .effectiveMaxTools(widen = true))
+        assertEquals(128, ModelCapabilities(
+            tools = ModelCapabilities.YES, maxTools = 128)
+            .effectiveMaxTools())
         // 实测真上限 heavy/widen 也不突破
         assertEquals(5, ModelCapabilities(
             tools = ModelCapabilities.YES, maxTools = 5)
@@ -180,9 +183,12 @@ class Batch1GuardTest {
         assertEquals(2, com.xlm.aperiolite.core.AutoToolRouter
             .candidateBudget(ModelCapabilities(
                 tools = ModelCapabilities.YES, maxTools = 2)))
-        assertEquals(32, com.xlm.aperiolite.core.AutoToolRouter
+        assertEquals(64, com.xlm.aperiolite.core.AutoToolRouter
             .candidateBudget(ModelCapabilities(
                 tools = ModelCapabilities.YES)))
+        assertEquals(128, com.xlm.aperiolite.core.AutoToolRouter
+            .candidateBudget(ModelCapabilities(
+                tools = ModelCapabilities.YES, maxTools = 128)))
         assertEquals(0, com.xlm.aperiolite.core.AutoToolRouter
             .candidateBudget(ModelCapabilities(
                 tools = ModelCapabilities.NO, maxTools = 8)))

@@ -97,8 +97,8 @@ object AutoToolRouter {
     internal fun candidateBudget(caps: ModelCapabilities): Int =
         if (caps.maxTools > 0) caps.effectiveMaxTools()
             .coerceAtMost(ModelShortlist.MAX_PICKED)
-        else maxOf(32, caps.effectiveMaxTools())
-            .coerceAtMost(ModelShortlist.MAX_PICKED)
+        else maxOf(ModelShortlist.DEFAULT_PICK_LIMIT,
+            caps.effectiveMaxTools()).coerceAtMost(ModelShortlist.MAX_PICKED)
 
     fun resolve(store: Store): Route? = resolveFrom(
         store.profiles(), store.currentProfile().id,

@@ -49,15 +49,12 @@ object ModelShortlist {
         "find_file", "read_file", "write_file", "system_status",
         "datetime", "translate_text")
 
-    /** 按原话挑的那部分封顶 64：能力实测 maxTools 给到
-     *  64 时全给，不再被更小的挑选封顶吞掉。调用方没给
-     *  预算（pickLimit<=0）时默认总量 32（原 14 太窄，
-     *  关键词一漏捞真工具就进不了名单）；调用方给了
-     *  实测上限就尊重实测（接口真带不了那么多时硬塞
-     *  只会整轮报错，那是能力事实不是规则限制）。 */
-    const val MIN_PICKED = 12
-    const val MAX_PICKED = 64
-    const val DEFAULT_PICK_LIMIT = 32
+    /** 工具候选上限随模型实测能力动态放宽：默认 64，
+     *  支持更多工具的模型可按实测扩到 256；弱模型仍按
+     *  自身真实上限收敛，不用统一小数字限制所有模型。 */
+    const val MIN_PICKED = 24
+    const val MAX_PICKED = 256
+    const val DEFAULT_PICK_LIMIT = 64
 
     /**
      * 用户口头怎么说（键是真实 nameEn）。模型认的是工具
@@ -444,8 +441,8 @@ object ModelShortlist {
         // 补位仍在总量预算内，不回 197 全量。原「纯寒暄
         // 不补位/不挂工具」已删：挂不挂、用不用由模型定，
         // 规则不替模型决定这句配不配用工具。
-        val fillTarget = if (best < 6) minOf(12, pickedCap)
-            else minOf(6, pickedCap)
+        val fillTarget = if (best < 6) minOf(24, pickedCap)
+            else minOf(12, pickedCap)
         if (pickedCount < fillTarget) {
             offer(diverseFill(usable,
                 selected.map { it.nameEn }.toSet()),
@@ -478,7 +475,7 @@ object ModelShortlist {
      */
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
-                  extraCount: Int = 16): List<Tool> {
+                  extraCount: Int = 32): List<Tool> {
         val capabilityRouting = CapabilityHub.routeTools(tools, userText)
         val routedTools = capabilityRouting.tools
         val capabilityPreferred = capabilityRouting.preferredNames
