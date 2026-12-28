@@ -3,6 +3,7 @@ package com.xlm.aperiolite
 import com.xlm.aperiolite.tools.diffSummary
 import com.xlm.aperiolite.tools.parseMcpResponse
 import com.xlm.aperiolite.tools.parseMcpAddInput
+import com.xlm.aperiolite.tools.parseHttpHeaderPairs
 import com.xlm.aperiolite.tools.parseSkillMarkdown
 import com.xlm.aperiolite.tools.sha256Hex
 import org.junit.Assert.assertEquals
@@ -60,6 +61,17 @@ class Ap1PackTest {
         assertEquals("http://127.0.0.1:18766/mcp", parsed.url)
         assertEquals("avs_xxx", parsed.token)
         assertTrue(parsed.error.isBlank())
+    }
+
+    @Test
+    fun httpCommandParserPreservesMultiWordAuthorizationAndAdjacentHeaders() {
+        val headers = parseHttpHeaderPairs(
+            " Authorization: Bearer abc123 Content-Type: application/json " +
+                "Accept: application/json, text/event-stream {\\"ok\\":true}")
+        assertEquals("Bearer abc123", headers.first { it.first == "Authorization" }.second)
+        assertEquals("application/json", headers.first { it.first == "Content-Type" }.second)
+        assertEquals("application/json, text/event-stream",
+            headers.first { it.first == "Accept" }.second)
     }
 
     @Test
