@@ -411,7 +411,7 @@ object McpManager {
                     parsed.optString("type") == "object"
                 }.getOrDefault(false)
             } ?: """{"type":"object","properties":{}}"""
-            McpToolInfo(toolName.take(80), desc, required.take(40), schemaJson)
+            McpToolInfo(toolName.take(80), desc, required, schemaJson)
         }
     }
 
@@ -453,7 +453,7 @@ object McpManager {
                     arr.put(JSONObject()
                         .put("name", tool.name.take(80))
                         .put("description", tool.description.take(240))
-                        .put("required", JSONArray(tool.requiredParams.take(40)))
+                        .put("required", JSONArray(tool.requiredParams))
                         .put("inputSchema", runCatching {
                             JSONObject(tool.inputSchemaJson).toString().take(4000)
                         }.getOrDefault("""{"type":"object","properties":{}}"""))
