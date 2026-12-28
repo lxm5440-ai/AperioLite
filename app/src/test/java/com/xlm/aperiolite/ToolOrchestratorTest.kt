@@ -479,4 +479,33 @@ class ToolOrchestratorTest {
         assertTrue(batches.any { it.size == 1 && it.single().id == "write" })
     }
 
+
+    @Test fun parallelExecutorSkipsSingletonWhenItsDependencyFailedBeforeCallingTool() {
+        val intent = ToolOrchestrator.classifyIntent(
+            "读取文件同时查询仓库然后读取邮件")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                "first", "first_read", "读取文件", "document", Risk.SAFE),
+            ToolOrchestrator.PlanStep(
+                "parallel", "parallel_read", "查询仓库", "github", Risk.SAFE),
+            ToolOrchestrator.PlanStep(
+                "dependent", "dependent_read", "读取邮件", "mail", Risk.SAFE,
+                dependsOn = listOf("first"))
+        ))
+        val calls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val report = ToolOrchestrator.executePlanParallel(
+            plan, isCancelled = { false }
+        ) { tool, _ ->
+            calls += tool
+            if (tool == "first_read") ToolResult(false, "读取失败")
+            else ToolResult(true, "读取成功")
+        }
+        assertTrue(calls.contains("first_read"))
+        assertTrue(calls.contains("parallel_read"))
+        assertFalse("dependent tool must never run after failed prerequisite",
+            calls.contains("dependent_read"))
+        assertEquals("dependency_failed",
+            report.outcomes.first { it.stepId == "dependent" }.blockedReason)
+    }
+
 }
