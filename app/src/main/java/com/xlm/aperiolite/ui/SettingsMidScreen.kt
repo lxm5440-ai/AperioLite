@@ -1118,7 +1118,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         }
         // 设备空间：只负责配对；配对成功后进入电脑控制界面。
         val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
-            if (settingsSection == "device" && peerChat == null) {
+            if (settingsSection == "device") {
                 Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
