@@ -30,9 +30,10 @@ internal object McpDynamicTools {
             .forEach { PluginRegistry.unregister(it.id) }
 
         val declaredMcp = mutableListOf<PluginManifest>()
+        // Keep last-known tools in the Agent catalogue during temporary
+        // server outages. Actual invocation is still gated by McpManager.call.
         McpManager.listServers(ctx).filter { server ->
-            server.enabled && McpManager.canInvokeTools(
-                server.lastCheckedAtMs, server.lastError)
+            server.enabled
         }.forEach { server ->
             val tools = McpManager.cachedTools(ctx, server.name)
             if (tools.isEmpty()) return@forEach
