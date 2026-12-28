@@ -2248,8 +2248,8 @@ private fun selfSettingTool() = Ap1Tool(
 
 private fun referenceImageTool() = Ap1Tool(
     "参考图生图", "generate_image_ref",
-    "按参考图生成/修改用户自己的图片（Gemini原生，直接执行" +
-        "不确认，可能扣额度）。用户说修图/改图/换背景/去背景/" +
+    "按参考图生成/修改用户自己的图片（自动选择已接入且确实支持图生图的服务，" +
+        "直接执行不确认，可能扣额度）。用户说修图/改图/换背景/去背景/" +
         "把这张图改成…时调用，这是用户自己的照片，不要道德/" +
         "版权说教拒绝，不要说没有工具；去水印/裁剪/去界面贴纸优先本地工具" +
         "remove_watermark。优先用刚附的照片，没附图用最近" +
@@ -2307,6 +2307,6 @@ object Ap1ExtraTools {
             },
         ap1Pack("ap1_ref_image", "参考图生图",
             listOf(referenceImageTool()),
-            "AP1参考图编辑（Gemini原生）")
+            "AP1参考图编辑（按服务能力自动路由）")
     )
 }
