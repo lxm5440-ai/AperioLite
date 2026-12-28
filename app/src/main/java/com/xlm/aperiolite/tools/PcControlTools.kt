@@ -941,7 +941,9 @@ private class PcScreenTool : PcToolBase(
         // 或查看实时桌面时，才调用经认证的 /screen 图片通道。
         if (listOf("截屏", "截图").any { it in s } && !screenshotToPhone)
             return null
-        return PcCmd("screen-view", "", "获取电脑桌面画面并回传手机")
+        // 本地预览仍用协议中已存在的 screenshot 标识作路由标签；
+        // run() 直接取 /screen，不会向 PC 发送 screenshot 命令。
+        return PcCmd("screenshot", "", "获取电脑桌面画面并回传手机")
     }
 
     override fun run(ctx: Context, text: String): ToolResult {
@@ -1081,6 +1083,13 @@ private class PcControlTool : PcToolBase(
             return PcCmd("lock", "", "锁屏电脑")
         if (listOf("睡眠", "休眠").any { it in s })
             return PcCmd("sleep", "", "让电脑睡眠（远程连接会断）")
+        // 明确要求把截图回传手机时，交给本地 PcScreenTool；
+        // 不要把它误路由成电脑本地保存截图。
+        val screenshotToPhone = listOf(
+            "发给我", "发到手机", "传到手机", "给我看",
+            "显示给我", "回传手机").any { it in s } &&
+            listOf("截屏", "截图", "屏幕").any { it in s }
+        if (screenshotToPhone) return null
         if (listOf("截屏", "截图").any { it in s })
             return PcCmd("screenshot", "",
                 "给电脑截屏（存到电脑的 AP2接收 文件夹）")
