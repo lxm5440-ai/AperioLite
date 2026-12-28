@@ -26,6 +26,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.*
 import androidx.compose.animation.AnimatedVisibility
@@ -10990,6 +10992,16 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun mainRoot(s: AppState) {
         with(s) {
+            // 主聊天输入焦点恢复：副屏/外部 Activity 切回时，若输入框仍持焦点，
+            // 在窗口重新 resume 后补一次 IME show，避免焦点存在但键盘没弹。
+            val chatKeyboard = LocalSoftwareKeyboardController.current
+            var chatInputFocused by remember { mutableStateOf(false) }
+            LaunchedEffect(chatInputFocused, resumeTick) {
+                if (chatInputFocused) {
+                    kotlinx.coroutines.delay(120L)
+                    chatKeyboard?.show()
+                }
+            }
             DisposableEffect(store) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                     if (key == "theme" || key == "bubble_style" ||
@@ -11855,7 +11867,9 @@ class MainActivity : ComponentActivity() {
                         }
                         OutlinedTextField(
                             input, { input = it },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).onFocusChanged {
+                                chatInputFocused = it.isFocused
+                            },
                             placeholder = { Text(
                                 if (restoring) "正在恢复备份，恢复完再发…"
                                 else if (busy) "回复中也能直接发补充…"
