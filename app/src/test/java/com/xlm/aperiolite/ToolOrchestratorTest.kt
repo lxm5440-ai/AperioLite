@@ -438,7 +438,12 @@ class ToolOrchestratorTest {
                 fallbackTools = listOf("backup"),
                 fallbackRiskByTool = mapOf("other_tool" to Risk.CONFIRM)),
             ToolOrchestrator.PlanStep("zero_timeout", "read", "query", "github", Risk.SAFE,
-                timeoutMs = 0L)
+                timeoutMs = 0L),
+            ToolOrchestrator.PlanStep("duplicate_fallback", "read", "query", "github", Risk.SAFE,
+                fallbackTools = listOf("backup", "backup")),
+            ToolOrchestrator.PlanStep("primary_as_fallback", "read", "query", "github", Risk.SAFE,
+                fallbackTools = listOf("read")),
+            ToolOrchestrator.PlanStep("padded_tool", " read ", "query", "github", Risk.SAFE)
         )
         invalidSteps.forEach { step ->
             var called = false
