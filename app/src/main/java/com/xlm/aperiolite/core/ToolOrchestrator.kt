@@ -566,8 +566,11 @@ object ToolOrchestrator {
     }
 
     /** 判断步骤是否可安全参与同批只读并行（严格排除写操作、需确认及高风险工具）。 */
-    fun isParallelSafeReadStep(step: PlanStep): Boolean =
-        step.risk == Risk.SAFE && !step.requiresConfirmation
+    fun isParallelSafeReadStep(step: PlanStep): Boolean {
+        if (step.risk != Risk.SAFE || step.requiresConfirmation) return false
+        val action = classifyIntent(step.input).actionType
+        return action == ActionType.READ || action == ActionType.ANALYZE
+    }
 
     /**
      * 按依赖图与风险等级把计划拆成可执行的有序批次：
