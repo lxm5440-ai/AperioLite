@@ -11441,6 +11441,11 @@ class MainActivity : ComponentActivity() {
                                         onLongPress = ::onTimelineLongPress,
                                         onOpenLink = ::onMarkdownLink,
                                         onCopyCode = ::onMarkdownCopyCode,
+                                        onDecisionSelect = { option ->
+                                            s.input = com.xlm.aperiolite.core.AssistantDecision
+                                                .continuation(option)
+                                            s.send()
+                                        },
                                         onVariantStep = ::onVariantStep)
                                 }
                                 if (streamingActive) {
@@ -12610,6 +12615,7 @@ class MainActivity : ComponentActivity() {
         onLongPress: ((Int) -> Unit)? = null,
         onOpenLink: ((String) -> Unit)? = null,
         onCopyCode: ((String) -> Unit)? = null,
+        onDecisionSelect: ((com.xlm.aperiolite.core.AssistantDecision.Option) -> Unit)? = null,
         // 消息变体切换：(下标, ±1)，无变体不显示切换条
         onVariantStep: ((Int, Int) -> Unit)? = null) {
         val store = remember { Store(this@MainActivity) }
@@ -12787,11 +12793,14 @@ class MainActivity : ComponentActivity() {
                         // 空白/头像仍开消息菜单
                         val parts = remember(shownText) {
                             ToolReplySplit.split(shownText) }
+                        val decision = remember(shownText) {
+                            com.xlm.aperiolite.core.AssistantDecision.parse(shownText)
+                        }
                         var showRaw by remember { mutableStateOf(false) }
                         key(bubbleSelTick) {
                         SelectionContainer {
                             MarkdownText(
-                                (parts?.body ?: shownText).ifEmpty { "…" },
+                                (decision?.body ?: parts?.body ?: shownText).ifEmpty { "…" },
                                 fontScale = fontScale,
                                 streaming = live,
                                 colors = MarkdownColors(
@@ -12803,7 +12812,11 @@ class MainActivity : ComponentActivity() {
                                 onCopyCode = onCopyCode)
                         }
                         }
-                        if (parts != null) {
+                        if (decision != null && !live && onDecisionSelect != null) {
+                            Spacer(Modifier.height(10.dp))
+                            AssistantDecisionCard(decision.card, onDecisionSelect)
+                        }
+                        if (parts != null && decision == null) {
                             Text(if (showRaw) "收起原始结果 ▴"
                                 else "查看原始结果 ▾",
                                 color = if (useLightTextPref) Color(0xFF93C5FD)

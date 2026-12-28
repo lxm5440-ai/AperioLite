@@ -1,0 +1,28 @@
+package com.xlm.aperiolite.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class AssistantDecisionTest {
+    @Test fun parsesTwoToFourChoicesAndKeepsSurroundingText() {
+        val raw = """先检查到两个可行方案。
+            [[AP_DECISION]]{"title":"怎么处理","context":"已确认文件存在。","options":[{"label":"保留","effect":"保留现有文件，不覆盖。","choice":"保留原文件"},{"label":"替换","effect":"用新文件覆盖现有文件。","choice":"备份后替换"}]}[[/AP_DECISION]]"""
+        val parsed = AssistantDecision.parse(raw)!!
+        assertEquals("怎么处理", parsed.card.title)
+        assertEquals(2, parsed.card.options.size)
+        assertTrue(parsed.body.contains("两个可行方案"))
+        assertEquals("我选择「替换」。请直接按此选择继续执行：备份后替换。不要重复确认；完成后汇报结果。",
+            AssistantDecision.continuation(parsed.card.options[1]))
+    }
+
+    @Test fun rejectsInvalidChoiceCountOrIncompleteOption() {
+        val one = """[[AP_DECISION]]{"options":[{"label":"A","effect":"x","choice":"x"}]}[[/AP_DECISION]]"""
+        val missing = """[[AP_DECISION]]{"options":[{"label":"A","effect":"x","choice":"x"},{"label":"B","effect":"","choice":"y"}]}[[/AP_DECISION]]"""
+        assertNull(AssistantDecision.parse(one))
+        assertNull(AssistantDecision.parse(missing))
+    }
+
+    @Test fun incompleteStreamingMarkerDoesNotConsumeText() {
+        assertNull(AssistantDecision.parse("正文 [[AP_DECISION]]{"))
+    }
+}
