@@ -9801,6 +9801,9 @@ class MainActivity : ComponentActivity() {
             var screenHint by remember(kind) {
                 mutableStateOf("等待电脑画面…")
             }
+            var showScreenFullscreen by remember(kind) {
+                mutableStateOf(false)
+            }
             // 桌面预览独立于命令队列：已配对局域网下每约 1.5 秒拉取一帧。
             LaunchedEffect(kind) {
                 AppExecutors.newDaemonThread("ap-pc-screen-preview") {
@@ -9916,10 +9919,13 @@ class MainActivity : ComponentActivity() {
                     }
                     if (screenFrame != null) {
                         Image(bitmap = screenFrame!!.asImageBitmap(),
-                            contentDescription = "电脑实时桌面预览",
+                            contentDescription = "点击放大查看电脑实时桌面",
                             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 230.dp)
-                                .clip(RoundedCornerShape(10.dp)),
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showScreenFullscreen = true },
                             contentScale = ContentScale.Fit)
+                        Text("点击画面可全屏查看", color = Color(0xFFCBD5E1),
+                            fontSize = 10.sp, modifier = Modifier.align(Alignment.End))
                     } else {
                         Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
                             Text(screenHint, color = Color(0xFFCBD5E1), fontSize = 12.sp,
@@ -10052,6 +10058,27 @@ class MainActivity : ComponentActivity() {
                         Text(if (peerBusy) "等待…" else "发送",
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            if (showScreenFullscreen && screenFrame != null) {
+                Dialog(
+                    onDismissRequest = { showScreenFullscreen = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Box(Modifier.fillMaxSize().background(Color.Black)) {
+                        Image(bitmap = screenFrame!!.asImageBitmap(),
+                            contentDescription = "全屏电脑桌面",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit)
+                        Text("关闭", color = Color.White, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .padding(18.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0x99000000))
+                                .clickable { showScreenFullscreen = false }
+                                .padding(horizontal = 18.dp, vertical = 10.dp))
                     }
                 }
             }
