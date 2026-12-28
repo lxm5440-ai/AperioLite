@@ -2,6 +2,7 @@ package com.xlm.aperiolite
 
 import com.xlm.aperiolite.tools.diffSummary
 import com.xlm.aperiolite.tools.parseMcpResponse
+import com.xlm.aperiolite.tools.parseMcpAddInput
 import com.xlm.aperiolite.tools.parseSkillMarkdown
 import com.xlm.aperiolite.tools.sha256Hex
 import org.junit.Assert.assertEquals
