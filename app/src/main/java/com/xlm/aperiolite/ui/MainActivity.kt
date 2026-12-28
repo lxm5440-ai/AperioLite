@@ -751,7 +751,7 @@ class MainActivity : ComponentActivity() {
         var nodeInboxTick by mutableStateOf(0)
         @Volatile var relayPollAlive = true
         // 发命令给电脑：局域网直连→点对点打洞→云端中转，实测选路线
-        fun sendPcCommand(kind: String, text: String, confirmed: Boolean) {
+        fun sendPcCommand(kind: String, text: String, confirmed: Boolean, onResult: ((Boolean) -> Unit)? = null) {
             if (pcRemoteBusy) {
                 pcStatus = "上一条还没回，等它回来再发"
                 return
@@ -777,6 +777,7 @@ class MainActivity : ComponentActivity() {
                         else -> msg
                     }
                     if (ok && kind == "notify") pcNotifyText = ""
+                    onResult?.invoke(ok)
                 }
             }
         }
@@ -10203,8 +10204,10 @@ class MainActivity : ComponentActivity() {
                                     enabled = screenKeyboardText.isNotBlank() && !pcRemoteBusy,
                                     onClick = {
                                         val textToSend = screenKeyboardText
-                                        sendPcCommand("type-text", textToSend, true)
-                                        screenKeyboardText = ""
+                                        sendPcCommand("type-text", textToSend, true) { ok ->
+                                            if (ok && screenKeyboardText == textToSend)
+                                                screenKeyboardText = ""
+                                        }
                                     }
                                 ) { Text("发送") }
                             }
