@@ -1774,22 +1774,13 @@ private fun mcpTool() = Ap1Tool(
         when {
             listOf("检测副屏", "副屏状态", "检测 Agent-VScreen").any { it in t } -> {
                 val state = AgentVScreenIntegration.probe()
-                if (state.ok) ToolResult(true,
-                    "Agent-VScreen 已在线，版本 " + state.version +
-                        "；本机 MCP 地址：" + AgentVScreenIntegration.DEFAULT_MCP_URL +
-                        "。如果尚未接入 AP，请从副屏 App 的「接入」创建长期 Agent 令牌，再说「连接副屏 令牌: <令牌>」。")
-                else ToolResult(false,
-                    state.detail + "。请打开 Agent-VScreen，并在「接入/本机 API」中启动本机服务后再检测。")
+                if (state.ok) ToolResult(true, "Agent-VScreen 已在线，版本 " + state.version + "；本机 MCP 地址：" + AgentVScreenIntegration.DEFAULT_MCP_URL + "。如果尚未接入 AP，请从副屏 App 的「接入」创建长期 Agent 令牌，再说「连接副屏 令牌: <令牌>」。")
+                else ToolResult(false, state.detail + "。请打开 Agent-VScreen，并在「接入/本机 API」中启动本机服务后再检测。")
             }
             "连接副屏" in t || "接入副屏" in t -> {
-                val token = Regex("""(?i)(?:令牌|token)\s*[:：=]\s*([A-Za-z0-9._~-]{8,})""")
-                    .find(t)?.groupValues?.getOrNull(1).orEmpty()
-                val endpoint = Regex("""https?://[^\s，。；;]+""")
-                    .find(t)?.value?.trimEnd('。', ',', '，', ';', '；')
-                    ?: AgentVScreenIntegration.DEFAULT_MCP_URL
-                val existing = servers.firstOrNull {
-                    it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)
-                }
+                val token = Regex("""(?i)(?:令牌|token)\s*[:：=]\s*([A-Za-z0-9._~-]{8,})""").find(t)?.groupValues?.getOrNull(1).orEmpty()
+                val endpoint = Regex("""https?://[^\s，。；;]+""").find(t)?.value?.trimEnd('。', ',', '，', ';', '；') ?: AgentVScreenIntegration.DEFAULT_MCP_URL
+                val existing = servers.firstOrNull { it.name.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true) }
                 if (token.isNotBlank()) {
                     val result = AgentVScreenIntegration.connect(ctx, token, endpoint)
                     ToolResult(result.ok, result.message)
