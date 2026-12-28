@@ -314,6 +314,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
     private var statusView: TextView? = null
     private var answerScroll: ScrollView? = null
     private var answerView: TextView? = null
+    private var decisionRow: LinearLayout? = null
     private var input: EditText? = null
     private var attachCheck: CheckBox? = null
     private var modelBtn: TextView? = null
@@ -459,6 +460,14 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(210)).apply {
             topMargin = dp(10)
         })
+
+        // 结构化决策卡：与主聊天/WorkZone 使用同一协议和承接指令。
+        decisionRow = LinearLayout(appCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        sheet.addView(decisionRow)
 
         copyReplyBtn = chip("复制回复草稿") { copyReply() }.apply {
             visibility = View.GONE
@@ -961,6 +970,8 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
      * 模型问答（askModel），追问历史两条路共用 turns。
      */
     private fun ask(action: AssistAction?, question: String) {
+        decisionRow?.removeAllViews()
+        decisionRow?.visibility = View.GONE
         // 生成整段持有待命让开+插话（打字问也算）：旧版
         // 只有听一句持有，听完就放，生成/朗读时待命回来
         holdMicForPanel()
@@ -1481,10 +1492,14 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                             "\n\n模型解读（未核实，以上" +
                             "真结果为准）：\n" + modelAnswer
                     }
-                    val parts = ToolReplySplit.split(shownAnswer)
-                    val spokenAnswer = parts?.body ?: shownAnswer
+                    val decision = com.xlm.aperiolite.core.AssistantDecision
+                        .parse(shownAnswer)
+                    val visibleAnswer = decision?.body ?: shownAnswer
+                    val parts = ToolReplySplit.split(visibleAnswer)
+                    val spokenAnswer = parts?.body ?: visibleAnswer
                     lastAnswer = spokenAnswer
                     turns += AssistTurn("assistant", shownAnswer)
+                    renderDecisionCard(decision)
                     answerView?.text = "你问：" +
                         (action?.label ?: question.trim()) +
                         "\n\n" + spokenAnswer +
@@ -1550,6 +1565,35 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                 turns.removeAt(turns.lastIndex)
             statusView?.text = "后台太忙，这次没排上，未发送。稍后再问。"
             answerView?.text = "没问成：后台太忙，未发送。"
+        }
+    }
+
+    /** 将统一决策协议呈现在语音助手面板；点选后直接承接，不重复确认。 */
+    private fun renderDecisionCard(
+        parsed: com.xlm.aperiolite.core.AssistantDecision.Parsed?
+    ) {
+        val row = decisionRow ?: return
+        row.removeAllViews()
+        if (parsed == null) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+        parsed.card.options.forEach { option ->
+            val choice = chip("${option.label}  ·  ${option.effect}", accent = true) {
+                row.isEnabled = false
+                row.removeAllViews()
+                row.visibility = View.GONE
+                ask(
+                    null,
+                    com.xlm.aperiolite.core.AssistantDecision
+                        .continuation(option)
+                )
+            }
+            row.addView(choice, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) })
         }
     }
 
