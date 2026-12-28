@@ -1084,11 +1084,32 @@ def gui_main():
         screen_enabled = bool(pc_core.CFG.get("allow_screen_view", True))
         control_enabled = bool(pc_core.CFG.get("allow_phone_control", True))
 
+        hero = tk.Frame(pad, bg="#25294a", highlightbackground="#454b78",
+                        highlightthickness=1)
+        hero.pack(fill="x", pady=(0, 10))
+        hero_left = tk.Frame(hero, bg="#25294a")
+        hero_left.pack(side="left", fill="both", expand=True, padx=20, pady=16)
+        tk.Label(hero_left, text="AP 设备互联", font=F(18, True),
+                 fg="#ffffff", bg="#25294a").pack(anchor="w")
+        tk.Label(hero_left, text="这台电脑作为主机，手机配对后即可查看桌面、操作电脑与传输数据。",
+                 font=F(10), fg="#c8cce8", bg="#25294a",
+                 wraplength=620, justify="left").pack(anchor="w", pady=(5, 10))
+        route_text = "局域网：" + str(REMOTE_STATUS.get("lan", "未启动"))
+        cloud_text = "云端：" + str(REMOTE_STATUS.get("cloud", "未启动"))
+        tk.Label(hero_left, text="●  " + route_text + "     ◉  " + cloud_text,
+                 font=F(9, True), fg="#a9e8c2", bg="#25294a").pack(anchor="w")
+        hero_right = tk.Frame(hero, bg="#25294a")
+        hero_right.pack(side="right", padx=20, pady=16)
+        tk.Label(hero_right, text="主机设备", font=F(9),
+                 fg="#c8cce8", bg="#25294a").pack(anchor="e")
+        tk.Label(hero_right, text=platform.node() or "AP PC",
+                 font=F(13, True), fg="#ffffff", bg="#25294a").pack(anchor="e", pady=(3, 0))
+
         card_top = card(pad)
         tk.Label(card_top, text="手机扫码，或输入配对码",
                  font=F(15, True), fg=P[0]["ink"], bg=P[0]["card"]).pack(
                      anchor="w", padx=18, pady=(16, 4))
-        tk.Label(card_top, text="与手机连接同一 Wi-Fi 效果最好；跨网络连接走已配置的云端中转。",
+        tk.Label(card_top, text="扫码最快；也可手动输入 16 位配对码。局域网优先，跨网络使用已配置的中转通道。",
                  font=F(10), fg=P[0]["sub"], bg=P[0]["card"]).pack(
                      anchor="w", padx=18, pady=(0, 12))
         row_frame = tk.Frame(card_top, bg=P[0]["card"])
