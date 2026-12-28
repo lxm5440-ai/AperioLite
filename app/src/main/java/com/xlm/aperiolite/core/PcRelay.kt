@@ -417,6 +417,25 @@ object PcRelay {
     fun sendCommand(store: Store, kind: String, text: String,
                     confirmed: Boolean,
                     onProgress: () -> Unit = {}): Pair<Boolean, String> {
+        val commandThread = Thread.currentThread()
+        val wasInterrupted = commandThread.isInterrupted
+        // 覆盖局域网、打洞、云端同步与回执轮询整个命令周期。
+        // stop 时既取消活动 Call（LAN 内部），也打断当前等待线程。
+        val unregisterStop = Stop.addListener { commandThread.interrupt() }
+        return try {
+            sendCommandInternal(store, kind, text, confirmed, onProgress)
+        } finally {
+            unregisterStop()
+            if (wasInterrupted || Stop.shouldAbort())
+                commandThread.interrupt()
+            else
+                Thread.interrupted()
+        }
+    }
+
+    private fun sendCommandInternal(store: Store, kind: String, text: String,
+                                    confirmed: Boolean,
+                                    onProgress: () -> Unit): Pair<Boolean, String> {
         lanDiagnostic.remove()
         // 1 局域网直连：同网最快，ping 通才走。
         // 用户选了「云端远程」就尊重选择，不偷偷先打局域网
