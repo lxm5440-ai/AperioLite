@@ -373,6 +373,10 @@ object DeviceLink {
                             .ifEmpty { "Aperio 设备" }
                     } catch (_: java.net.SocketTimeoutException) {
                         // 正常轮询超时：继续接收，直到发现窗口结束。
+                        val remainingMs = (deadline -
+                            System.currentTimeMillis()).coerceAtLeast(0L)
+                        if (remainingMs == 0L) break
+                        continue
                     } catch (apErr: Exception) {
                         AppLog.swallowed("DeviceLink.discover.receive", apErr)
                     }
