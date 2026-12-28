@@ -62,7 +62,10 @@ object CapabilityScanner {
         // 工具名拿 5 分钟前的状态糊弄（探测都是只读轻量检查）
         val channelProbe = try {
             ChannelPolicy.probe(ctx)
-        } catch (_: Exception) { emptyList() }
+        } catch (e: Exception) {
+            AppLog.swallowed("CapabilityScanner.channelProbe", e)
+            emptyList()
+        }
         for (ch in channelProbe) {
             key = key * 31 + ch.channel.label.hashCode()
             key = key * 31 + if (ch.ready) 1 else 0
@@ -70,7 +73,10 @@ object CapabilityScanner {
         }
         key = key * 31 + if (try {
                 SpeechRecognizer.isRecognitionAvailable(ctx)
-            } catch (_: Exception) { false }) 1 else 0
+            } catch (e: Exception) {
+                AppLog.swallowed("CapabilityScanner.voiceProbe", e)
+                false
+            }) 1 else 0
         key = key * 31 + if (OverlayReserve.canDraw(ctx)) 1 else 0
         for (tool in PluginRegistry.activeTools())
             key = key * 31 + tool.safe().nameEn.hashCode()
@@ -91,7 +97,10 @@ object CapabilityScanner {
             items += CapabilityItem("通道·${it.channel.label}", it.ready, it.note)
         }
         items += accountNotes
-        val voiceOk = try { SpeechRecognizer.isRecognitionAvailable(ctx) } catch (_: Exception) { false }
+        val voiceOk = try { SpeechRecognizer.isRecognitionAvailable(ctx) } catch (e: Exception) {
+            AppLog.swallowed("CapabilityScanner.voiceProbe", e)
+            false
+        }
         items += CapabilityItem("语音输入", voiceOk,
             if (voiceOk) "系统语音识别可用，点麦克风说话" else "本机没有可用的语音识别服务")
         val overlayOk = OverlayReserve.canDraw(ctx)
@@ -161,7 +170,10 @@ object CapabilityScanner {
 object OverlayReserve {
     fun canDraw(ctx: Context): Boolean = try {
         Settings.canDrawOverlays(ctx)
-    } catch (_: Exception) { false }
+    } catch (e: Exception) {
+        AppLog.swallowed("OverlayReserve.canDraw", e)
+        false
+    }
 
     fun guideIntent(ctx: Context): Intent =
         Intent(
