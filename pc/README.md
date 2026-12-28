@@ -33,3 +33,7 @@ GitHub 今日热门、文件列/读/写、电脑状态。流式逐字显示，
 
 注：2026-12-28 按用户要求，电脑端入口覆盖为 v2.1 界面版；
 旧协议/Clash 模块文件保留在仓库，未删。
+
+## 手机-PC 协议
+protocol.json 是唯一真源。手机遥控 kind 全表：ping batch status capabilities help list file-get open reveal clipboard-get clipboard-set clipboard-image processes process-info screenshot download file-put volume brightness media notify type-text key mouse window-list kill-process sysinfo disk battery network wifi net-ping uptime shutdown restart shutdown-cancel lock sleep file-search file-hash dir-size recent-files zip unzip mkdir rename copy-file trash-file services service-control delete-file wake shell ui-tree ui-click ui-set-text ui-read browser-open browser-search browser-fetch voice-command voice-wake-status screenshot-translate memory-put memory-get memory-list plugin-list plugin-run model-config-export model-config-import voice-call-start voice-call-stop voice-call-status voice-speak clash
+v2.1 界面版暂只真支持 ping/status/help/capabilities，其余 kind 如实返回暂不支持，旧模块保留在仓库。

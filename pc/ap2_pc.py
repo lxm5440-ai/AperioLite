@@ -483,6 +483,46 @@ def _round_rect(cv, x1, y1, x2, y2, r, **kw):
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
     return cv.create_polygon(pts, smooth=True, **kw)
 
+# ---------- 手机-PC 协议兼容层（protocol.json 唯一真源）----------
+# v2.1 界面版覆盖入口后，协议常量仍从 protocol.json 读取，
+# 保证 CI 契约校验与手机端生成常量一致。手机遥控执行 kind
+# 在 v2.1 里暂未接回（旧模块保留在仓库），如实返回不支持，
+# 不假报已执行；ping/status/help/capabilities 给真实结果。
+def _load_protocol():
+    for base in (Path(getattr(sys, "_MEIPASS", BASE)), BASE):
+        p = base / "protocol.json"
+        if p.is_file():
+            return json.loads(p.read_text(encoding="utf-8"))
+    return {"kinds": [], "constants": {}, "dangerous_shell_words": []}
+
+_PROTOCOL = _load_protocol()
+_PC_CONST = _PROTOCOL.get("constants", {})
+CONFIRM_REQUIRED = {k["kind"] for k in _PROTOCOL.get("kinds", [])
+                    if k.get("confirm") == "always"}
+DANGEROUS = _PROTOCOL.get("dangerous_shell_words", [])
+LAN_PORT = _PC_CONST.get("lan_port", 8765)
+RESULT_MAX = _PC_CONST.get("result_max", 8000)
+BATCH_MAX = _PC_CONST.get("batch_max", 200)
+LAN_AUTH_WINDOW_MS = _PC_CONST.get("lan_auth_window_ms", 300000)
+LAN_AUTH_ITERATIONS = _PC_CONST.get("lan_auth_iterations", 120000)
+LAN_AUTH_HEADERS = _PC_CONST.get("lan_auth_headers", [])
+HELP_TEXT = "AP电脑端 v" + VERSION + " 手机遥控 kind：" + " ".join(
+    k["kind"] for k in _PROTOCOL.get("kinds", []))
+
+def _execute_inner(kind, text=""):
+    if kind in ("ping", "batch", "status", "capabilities", "help", "list", "file-get", "open", "reveal", "clipboard-get", "clipboard-set", "clipboard-image", "processes", "process-info", "screenshot", "download", "file-put", "volume", "brightness", "media", "notify", "type-text", "key", "mouse", "window-list", "kill-process", "sysinfo", "disk", "battery", "network", "wifi", "net-ping", "uptime", "shutdown", "restart", "shutdown-cancel", "lock", "sleep", "file-search", "file-hash", "dir-size", "recent-files", "zip", "unzip", "mkdir", "rename", "copy-file", "trash-file", "services", "service-control", "delete-file", "wake", "shell", "ui-tree", "ui-click", "ui-set-text", "ui-read", "browser-open", "browser-search", "browser-fetch", "voice-command", "voice-wake-status", "screenshot-translate", "memory-put", "memory-get", "memory-list", "plugin-list", "plugin-run", "model-config-export", "model-config-import", "voice-call-start", "voice-call-stop", "voice-call-status", "voice-speak", "clash"):
+        if kind == "ping":
+            return "pong AP电脑端 v" + VERSION
+        if kind == "status":
+            return tool_system_info()
+        if kind == "help":
+            return HELP_TEXT
+        if kind == "capabilities":
+            return "ping status help capabilities（v2.1 界面版，其余手机遥控 kind 暂未接回）"
+        return "v2.1 界面版暂不支持手机遥控执行：" + kind + "（旧模块保留在仓库 pc/）"
+    return "未知 kind：" + str(kind)
+
+
 def main():
     import tkinter as tk
     from tkinter import font as tkfont, messagebox
