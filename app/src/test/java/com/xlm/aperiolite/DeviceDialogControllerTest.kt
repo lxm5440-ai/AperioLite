@@ -15,6 +15,7 @@ class DeviceDialogControllerTest {
             "请把最新拍的照片传过来" to ("latest-photo" to ""),
             "读取对方剪贴板内容" to ("clipboard-get" to ""),
             "打开网页 https://example.com/test?q=1" to ("open-url" to "https://example.com/test?q=1"),
+            "请在另一台手机打开 https://example.com/a?x=1&y=2#section。" to ("open-url" to "https://example.com/a?x=1&y=2#section"),
             "请把亮度设置为 60%" to ("brightness-set" to "60")
         )
         cases.forEach { (input, expected) ->

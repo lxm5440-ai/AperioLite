@@ -178,7 +178,7 @@ object DeviceDialogController {
             }
             else -> {
                 // 允许「帮我在另一台设备打开微信」「把微信打开」等口语。
-                val url = Regex("""https?://[^\s，,。！？!?]+""",
+                val url = Regex("""https?://[^\s，,。！？]+""",
                     RegexOption.IGNORE_CASE).find(t)?.value
                     ?.trimEnd(')', '）', ']', '】', '。', '，', ',')
                 if (url != null) {
