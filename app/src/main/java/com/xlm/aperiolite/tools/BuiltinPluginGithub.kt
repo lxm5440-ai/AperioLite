@@ -382,12 +382,29 @@ internal fun githubQuery(ctx: Context, text: String): ToolResult {
     val url = target.rawUrl.ifEmpty {
         "https://api.github.com/" + target.apiPath }
     return try {
-        val (code, body, rateLeft) = sharedHttp.newCall(req.build())
-            .execute().use { r ->
-                Triple(r.code,
-                    SharedHttp.limitedTruncate(r, 512 * 1024),
+        fun execute(auth: String): Triple<Int, String, String> {
+            val builder = Request.Builder().url(url)
+                .header("User-Agent", "Aperio")
+                .header("Accept", "application/vnd.github+json")
+            if (auth.isNotEmpty() && HostGuard.requireHttpsForKey(url, auth) &&
+                HostGuard.hostMatches(url, "api.github.com", "raw.githubusercontent.com")) {
+                builder.header("Authorization", "Bearer $auth")
+            }
+            return sharedHttp.newCall(builder.get().build()).execute().use { r ->
+                Triple(r.code, SharedHttp.limitedTruncate(r, 512 * 1024),
                     r.header("X-RateLimit-Remaining").orEmpty())
             }
+        }
+        var (code, body, rateLeft) = execute(token)
+        if (code == 401 && token.isNotEmpty() &&
+            (target.apiPath.startsWith("repos/") ||
+                target.rawUrl.startsWith("https://raw.githubusercontent.com/"))) {
+            // 公开只读令牌失效时匿名重试一次；私有资源不伪装成可访问。
+            val anonymous = execute("")
+            code = anonymous.first
+            body = anonymous.second
+            rateLeft = anonymous.third
+        }
         if (code !in 200..299) {
             val apiMsg = runCatching {
                 JSONObject(body).optString("message")

@@ -230,40 +230,53 @@ internal object GithubConnector {
     private fun request(ctx: Context, method: String, path: String,
         body: JSONObject? = null): ToolResult {
         val token = token(ctx)
-        if (token.isBlank()) return ToolResult(false,
-            "GitHub 账号尚未连接：先到设置→账号填写并验证访问令牌。")
-        val url = API + path.trimStart('/')
-        if (!HostGuard.requireHttpsForKey(url, token) ||
-            !HostGuard.hostMatches(url, "api.github.com"))
+        val cleanPath = path.trimStart('/')
+        // 公开仓库 GET 不依赖个人令牌；账号信息、仓库私有列表和写操作仍需授权。
+        val publicRead = method == "GET" && cleanPath.startsWith("repos/")
+        if (token.isBlank() && !publicRead) return ToolResult(false,
+            "GitHub 账号尚未连接：此操作需要账号授权；公开仓库只读查询无需令牌。")
+        val url = API + cleanPath
+        if (!HostGuard.isHttpsUrl(url) || !HostGuard.hostMatches(url, "api.github.com") ||
+            (token.isNotBlank() && !HostGuard.requireHttpsForKey(url, token)))
             return ToolResult(false, "GitHub 请求地址安全校验失败，未发送令牌。")
         return try {
-            val builder = Request.Builder().url(url)
-                .header("User-Agent", "AperioLite")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("Authorization", "Bearer $token")
-            when (method) {
-                "GET" -> builder.get()
-                "POST" -> builder.post((body ?: JSONObject()).toString()
-                    .toRequestBody("application/json; charset=utf-8".toMediaType()))
-                else -> return ToolResult(false, "不支持的 GitHub 操作，未发送请求。")
+            fun buildRequest(auth: String): Request {
+                val builder = Request.Builder().url(url)
+                    .header("User-Agent", "AperioLite")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                if (auth.isNotBlank()) builder.header("Authorization", "Bearer $auth")
+                when (method) {
+                    "GET" -> builder.get()
+                    "POST" -> builder.post((body ?: JSONObject()).toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType()))
+                }
+                return builder.build()
             }
-            val builtRequest = builder.build()
-            (if (method == "GET") executeGetWithRetry(builtRequest)
-             else SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 30, callSec = 45)
-                 .newCall(builtRequest).execute()).use { response ->
-                val raw = SharedHttp.limitedTruncate(response, 256 * 1024)
-                if (!response.isSuccessful) {
+            if (method !in setOf("GET", "POST"))
+                return ToolResult(false, "不支持的 GitHub 操作，未发送请求。")
+            var response = if (method == "GET") executeGetWithRetry(buildRequest(token))
+                else SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 30, callSec = 45)
+                    .newCall(buildRequest(token)).execute()
+            // 401 表示保存的令牌失效。公开 GET 立即匿名回退一次，不循环重试；
+            // 私有资源和任何写操作绝不匿名重放。
+            if (response.code == 401 && token.isNotBlank() && publicRead) {
+                response.close()
+                response = executeGetWithRetry(buildRequest(""))
+            }
+            response.use { current ->
+                val raw = SharedHttp.limitedTruncate(current, 256 * 1024)
+                if (!current.isSuccessful) {
                     val message = runCatching {
                         JSONObject(raw).optString("message")
                     }.getOrDefault("").take(180)
-                    val reason = when (response.code) {
-                        401 -> "GitHub 令牌无效或已过期（请到设置→账号重新连接 GitHub，不要去扫手机本地目录）"
-                        403 -> "GitHub 拒绝访问或触发额度限制（请检查令牌是否含 repo / actions:read 权限）"
+                    val reason = when (current.code) {
+                        401 -> "GitHub 令牌无效或已过期；公开匿名回退也未成功，请重新连接账号"
+                        403 -> "GitHub 拒绝访问或触发额度限制（请检查令牌权限/额度）"
                         404 -> "仓库或资源不存在，或令牌没有相应权限"
                         422 -> "GitHub 不接受这些参数，可能是标题重复或内容格式不正确"
                         in 500..599 -> "GitHub 服务暂时异常"
-                        else -> "GitHub 返回 HTTP ${response.code}"
+                        else -> "GitHub 返回 HTTP ${current.code}"
                     }
                     ToolResult(false, reason +
                         if (message.isBlank()) "；操作未完成。" else "：$message；操作未完成。")
@@ -414,7 +427,6 @@ internal object GithubConnector {
     /** 下载并解压指定 GitHub Actions 运行的失败日志尾部（runId<=0 时自动找最近一次失败构建）。 */
     fun getWorkflowRunFailureLog(ctx: Context, owner: String, repo: String, runId: Long = 0L): ToolResult {
         val tk = token(ctx)
-        if (tk.isBlank()) return ToolResult(false, "GitHub 账号尚未连接：先到设置→账号填写并验证访问令牌。")
         val targetRunId = if (runId > 0L) runId else {
             // 默认只判断最新一次运行，避免最新构建仍在跑时误抓更早的失败记录。
             val runsRes = request(ctx, "GET", "repos/$owner/$repo/actions/runs?per_page=5")
@@ -434,18 +446,27 @@ internal object GithubConnector {
         }
         if (targetRunId <= 0L) return ToolResult(false, "未找到有效的 Actions run_id。")
         val url = "${API}repos/$owner/$repo/actions/runs/$targetRunId/logs"
-        if (!HostGuard.requireHttpsForKey(url, tk) || !HostGuard.hostMatches(url, "api.github.com")) {
+        if (!HostGuard.isHttpsUrl(url) || !HostGuard.hostMatches(url, "api.github.com") ||
+            (tk.isNotBlank() && !HostGuard.requireHttpsForKey(url, tk))) {
             return ToolResult(false, "GitHub 日志地址安全校验失败。")
         }
         return try {
-            val req = Request.Builder().url(url)
-                .header("User-Agent", "AperioLite")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("Authorization", "Bearer $tk")
-                .get().build()
-            SharedHttp.client(connectSec = 15, readSec = 35, writeSec = 15, callSec = 50)
-                .newCall(req).execute().use { resp ->
+            fun logRequest(auth: String): Request {
+                val builder = Request.Builder().url(url)
+                    .header("User-Agent", "AperioLite")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                if (auth.isNotBlank()) builder.header("Authorization", "Bearer $auth")
+                return builder.get().build()
+            }
+            var logResponse = SharedHttp.client(connectSec = 15, readSec = 35, writeSec = 15, callSec = 50)
+                .newCall(logRequest(tk)).execute()
+            if (logResponse.code == 401 && tk.isNotBlank()) {
+                logResponse.close()
+                logResponse = SharedHttp.client(connectSec = 15, readSec = 35, writeSec = 15, callSec = 50)
+                    .newCall(logRequest("")).execute()
+            }
+            logResponse.use { resp ->
                     if (!resp.isSuccessful) {
                         val hint = when (resp.code) {
                             401 -> "令牌无效或已过期，请重新连接 GitHub"
