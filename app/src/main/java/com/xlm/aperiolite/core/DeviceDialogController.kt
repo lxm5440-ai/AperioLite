@@ -178,22 +178,27 @@ object DeviceDialogController {
             }
             else -> {
                 // 允许「帮我在另一台设备打开微信」「把微信打开」等口语。
-                val app = Regex(
-                    """(?:请|麻烦|帮我|请帮我)?(?:在(?:对方|另一台)?(?:手机|平板|设备)?上?)?(?:把)?(?:打开|启动|运行|拉起)(?:一下)?(.{1,24})"""
-                ).find(t)?.groupValues?.getOrNull(1)
-                    ?.trim()?.trimEnd('吧', '呀', '。', '！', '!', '？', '?')
-                    ?.takeIf { it.isNotBlank() && it !in setOf("应用", "它", "这个", "那个") }
-                if (app != null && !listOf("手电", "相机", "Aperio", "AP")
-                        .any { app.equals(it, true) }) {
-                    "open-app" to app
+                val url = Regex("""https?://[^\\s，,。！？!?]+""",
+                    RegexOption.IGNORE_CASE).find(t)?.value
+                    ?.trimEnd(')', '）', ']', '】', '。', '，', ',')
+                if (url != null) {
+                    "open-url" to url
                 } else {
-                    val url = Regex("""https?://[^\\s，,。！？!?]+""",
-                        RegexOption.IGNORE_CASE).find(t)?.value
-                        ?.trimEnd(')', '）', ']', '】', '。', '，', ',')
-                    when {
-                        url != null -> "open-url" to url
-                        else -> null
-                    }
+                    val app = Regex(
+                        """(?:请|麻烦|帮我|请帮我)?(?:在(?:对方|另一台)?(?:手机|平板|设备)?上?)?(?:把)?(?:打开|启动|运行|拉起)(?:一下)?(.{1,24})"""
+                    ).find(t)?.groupValues?.getOrNull(1)
+                        ?.trim()?.trimEnd('吧', '呀', '。', '！', '!', '？', '?')
+                        ?: Regex("""把(.{1,24}?)(?:打开|启动)""")
+                            .find(t)?.groupValues?.getOrNull(1)?.trim()
+                    val ambiguous = setOf("应用", "它", "这个", "那个", "那个东西",
+                        "刚才那个", "某个应用", "东西")
+                    if (app != null && app.isNotBlank() && app !in ambiguous &&
+                        !listOf("后", "然后", "再", "并且", "发消息", "发通知")
+                            .any { it in app } &&
+                        !listOf("手电", "相机", "Aperio", "AP")
+                            .any { app.equals(it, true) }) {
+                        "open-app" to app
+                    } else null
                 }
             }
         }
