@@ -8178,6 +8178,26 @@ class MainActivity : ComponentActivity() {
             val tick = nodeInboxTick
             val peers = store.loadPeerDevices()
             val hosts = store.loadHostDevices()
+            var peerVisibleCount by rememberSaveable { mutableIntStateOf(12) }
+            var hostVisibleCount by rememberSaveable { mutableIntStateOf(12) }
+            var discoveredVisibleCount by rememberSaveable { mutableIntStateOf(8) }
+            var peerFileVisibleCount by rememberSaveable { mutableIntStateOf(20) }
+            var nodeLanAddresses by remember(nodeServerOn) {
+                mutableStateOf("")
+            }
+            LaunchedEffect(nodeServerOn) {
+                if (!nodeServerOn) {
+                    nodeLanAddresses = ""
+                } else {
+                    AppExecutors.launch {
+                        val addresses = NodeServer.lanAddresses()
+                            .joinToString("、")
+                        runOnUiThread {
+                            if (nodeServerOn) nodeLanAddresses = addresses
+                        }
+                    }
+                }
+            }
             val chip: @Composable (String, Boolean, () -> Unit) -> Unit =
                 { label, enabled, onClick ->
                     OutlinedButton(onClick = onClick, enabled = enabled,
@@ -8202,8 +8222,9 @@ class MainActivity : ComponentActivity() {
                             color = Ink, fontSize = 15.sp,
                             fontWeight = FontWeight.Bold)
                         Text(if (nodeServerOn)
-                            NodeServer.lanAddresses().joinToString("、")
-                                .ifEmpty { "没找到局域网地址，连上 WiFi 再看" }
+                            nodeLanAddresses.ifEmpty {
+                                "正在读取局域网地址…"
+                            }
                             else "开启后对方才能连进来",
                             color = SubInk, fontSize = 13.sp)
                     }
@@ -8274,8 +8295,8 @@ class MainActivity : ComponentActivity() {
                         chip(if (showInviteQr) "收起二维码" else "邀请二维码",
                             true) { showInviteQr = !showInviteQr }
                         chip("复制邀请信息", true) {
-                            val addr = NodeServer.lanAddresses()
-                                .firstOrNull() ?: ""
+                            val addr = nodeLanAddresses
+                                .split("、").firstOrNull().orEmpty()
                             copyClip(
                                 "Aperio 设备互连：地址 " + addr +
                                     " 邀请码 " + store.deviceInviteCode +
@@ -8286,7 +8307,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (showInviteQr && DeviceLink.inviteValid(store)) {
-                        val addr = NodeServer.lanAddresses().firstOrNull()
+                        val addr = nodeLanAddresses.split("、").firstOrNull()
                         if (addr != null) {
                             val payload = DeviceLink.invitePayload(store, addr)
                             val qr = remember(payload) { pairQrBitmap(payload) }
@@ -8326,7 +8347,7 @@ class MainActivity : ComponentActivity() {
                         launchPairScan("扫对方邀请二维码")
                     }
                 }
-                discoveredDevices.forEach { (addr, name) ->
+                discoveredDevices.take(discoveredVisibleCount).forEach { (addr, name) ->
                     Text("📱 " + name + " · " + addr, color = Accent,
                         fontSize = 14.sp,
                         modifier = Modifier.clickable {
@@ -8334,6 +8355,12 @@ class MainActivity : ComponentActivity() {
                             peerLinkStatus = "已填「" + name +
                                 "」地址，输对方邀请码后点连接"
                         }.padding(vertical = 4.dp))
+                }
+                if (discoveredDevices.size > discoveredVisibleCount) {
+                    chip("加载更多附近设备", true) {
+                        discoveredVisibleCount = (discoveredVisibleCount + 8)
+                            .coerceAtMost(discoveredDevices.size)
+                    }
                 }
                 OutlinedTextField(peerAddress, { peerAddress = it },
                     label = { Text("对方地址，如 192.168.1.20:8765") },
@@ -8370,7 +8397,7 @@ class MainActivity : ComponentActivity() {
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp))
                 }
-                peers.forEach { peer ->
+                peers.take(peerVisibleCount).forEach { peer ->
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White.copy(alpha = 0.75f))
@@ -8504,7 +8531,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (peerFilesFor == peer.id) {
-                            peerFiles.forEach { (name, size) ->
+                            peerFiles.take(peerFileVisibleCount).forEach { (name, size) ->
                                 Text("⬇ " + name + "（" +
                                     (size / 1024) + "KB）",
                                     color = Accent, fontSize = 13.sp,
@@ -8516,7 +8543,24 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }.padding(vertical = 3.dp))
                             }
+                            if (peerFiles.size > peerFileVisibleCount) {
+                                Text("加载更多文件（还剩 " +
+                                    (peerFiles.size - peerFileVisibleCount) + "）",
+                                    color = Accent, fontSize = 12.sp,
+                                    modifier = Modifier.clickable {
+                                        peerFileVisibleCount =
+                                            (peerFileVisibleCount + 20)
+                                                .coerceAtMost(peerFiles.size)
+                                    }.padding(vertical = 6.dp))
+                            }
                         }
+                    }
+                }
+                if (peers.size > peerVisibleCount) {
+                    chip("加载更多已连接设备（还剩 " +
+                        (peers.size - peerVisibleCount) + "）", true) {
+                        peerVisibleCount = (peerVisibleCount + 12)
+                            .coerceAtMost(peers.size)
                     }
                 }
                 // 连过我的设备：权限/撤销
@@ -8524,7 +8568,7 @@ class MainActivity : ComponentActivity() {
                     Text("连过我的设备（权限我说了算）", color = Ink,
                         fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
-                hosts.forEach { host ->
+                hosts.take(hostVisibleCount).forEach { host ->
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White.copy(alpha = 0.75f))
@@ -8573,6 +8617,13 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                         }
+                    }
+                }
+                if (hosts.size > hostVisibleCount) {
+                    chip("加载更多授权设备（还剩 " +
+                        (hosts.size - hostVisibleCount) + "）", true) {
+                        hostVisibleCount = (hostVisibleCount + 12)
+                            .coerceAtMost(hosts.size)
                     }
                 }
                 if (peerLinkStatus.isNotEmpty()) {
@@ -9806,45 +9857,56 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(false)
             }
             var screenKeyboardText by remember(kind) { mutableStateOf("") }
-            // 桌面预览独立于命令队列：已配对局域网下每约 1.5 秒拉取一帧。
+            // 桌面预览与队列回执共用一个后台轮询者，避免两个
+            // 常驻线程同时打 GitHub/电脑；只对聊天可见的最近 200 条
+            // 计算增量指纹，状态未变不触发 Compose 重建。
             LaunchedEffect(kind) {
-                AppExecutors.newDaemonThread("ap-pc-screen-preview") {
-                    var reportedOffline = false
-                    while (peerChat == kind) {
-                        val result = PcRelay.fetchScreen(store)
-                        val bytes = result.bytes
-                        val bitmap = if (bytes != null)
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        else null
-                        if (peerChat != kind) break
-                        runOnUiThread {
-                            if (bitmap != null) {
-                                screenFrame = bitmap
-                                screenHint = result.message
-                                reportedOffline = false
-                            } else {
-                                // 明确显示电脑端权限/采集状态；保留最后一帧供用户判断。
-                                screenHint = result.message
-                                reportedOffline = true
-                            }
+                AppExecutors.newDaemonThread("ap-peer-control-poll") {
+                    var nextSyncAt = 0L
+                    var nextScreenAt = 0L
+                    fun visibleQueueFingerprint(): String {
+                        val arr = store.loadPcQueue()
+                        val out = StringBuilder()
+                        val first = (arr.length() - 200).coerceAtLeast(0)
+                        for (i in first until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            if (item.optString("type") != "pc") continue
+                            out.append(item.optString("id")).append('|')
+                                .append(item.optString("status")).append('|')
+                                .append(item.optString("result")).append('\n')
                         }
-                        try { Thread.sleep(1_500) } catch (_: InterruptedException) { break }
+                        return out.toString()
                     }
-                }.start()
-            }
-            // 页面打开期间定时刷新：电脑同步心跳/结果，电脑连接状态也靠它刷
-            LaunchedEffect(kind) {
-                AppExecutors.newDaemonThread("ap-peer-chat-poll") {
                     while (peerChat == kind) {
-                        Thread.sleep(1_000)
-                        if (peerChat != kind) break
-                        // 电脑同步只在队列真变了才刷新 UI。
-                        if (PcRelay.isPaired(store)) {
-                            val before = store.loadPcQueue().toString()
-                            PcRelay.sync(store)
-                            if (store.loadPcQueue().toString() != before) {
-                                runOnUiThread { nodeInboxTick++ }
+                        val now = System.currentTimeMillis()
+                        if (now >= nextSyncAt) {
+                            if (PcRelay.isPaired(store)) {
+                                val before = visibleQueueFingerprint()
+                                PcRelay.sync(store)
+                                if (visibleQueueFingerprint() != before &&
+                                    peerChat == kind) {
+                                    runOnUiThread { nodeInboxTick++ }
+                                }
                             }
+                            nextSyncAt = System.currentTimeMillis() + 1_000L
+                        }
+                        if (System.currentTimeMillis() >= nextScreenAt) {
+                            val result = PcRelay.fetchScreen(store)
+                            val bytes = result.bytes
+                            val bitmap = if (bytes != null)
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                    bytes, 0, bytes.size) else null
+                            if (peerChat != kind) break
+                            runOnUiThread {
+                                if (bitmap != null) screenFrame = bitmap
+                                screenHint = result.message
+                            }
+                            nextScreenAt = System.currentTimeMillis() + 1_500L
+                        }
+                        try {
+                            Thread.sleep(200L)
+                        } catch (_: InterruptedException) {
+                            break
                         }
                     }
                 }.start()
@@ -9863,7 +9925,7 @@ class MainActivity : ComponentActivity() {
                         out.add(PeerMsg(mine, t.optString("result"),
                             t.optString("status"), t.optLong("at")))
                     }
-                out.sortedBy { it.at }
+                out.sortedBy { it.at }.takeLast(200)
             }
             val peerListState = rememberLazyListState()
             LaunchedEffect(peerMsgs.size,
