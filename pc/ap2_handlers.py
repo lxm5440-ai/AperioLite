@@ -412,6 +412,32 @@ def _do_mouse(text):
         return x, y
 
     try:
+        if action == "tap-rel":
+            # 手机桌面预览经过缩放压缩；传入 0..10000 的归一化坐标，
+            # 在电脑端按当前真实桌面分辨率换算，避免点击偏移。
+            nx, ny = int(parts[1]), int(parts[2])
+            if not (0 <= nx <= 10000 and 0 <= ny <= 10000):
+                raise ValueError("归一化坐标必须在 0..10000")
+            button = parts[3] if len(parts) > 3 else "left"
+            if button not in ("left", "right", "middle"):
+                return False, "按键只能 left/right/middle"
+            if core.IS_WIN:
+                import ctypes
+                width = ctypes.windll.user32.GetSystemMetrics(0)
+                height = ctypes.windll.user32.GetSystemMetrics(1)
+            elif shutil.which("xdotool"):
+                rc, out = core.run_cmd(["xdotool", "getdisplaygeometry"])
+                if rc != 0:
+                    return False, "读取桌面分辨率失败：" + out.strip()[:160]
+                dims = out.strip().split()
+                width, height = int(dims[0]), int(dims[1])
+            else:
+                return False, "这台电脑系统不支持触控映射（Linux 需装 xdotool）"
+            if width <= 0 or height <= 0:
+                return False, "电脑桌面分辨率无效"
+            x = round(nx * (width - 1) / 10000)
+            y = round(ny * (height - 1) / 10000)
+            return _do_mouse("move-click %d %d %s" % (x, y, button))
         if action == "move":
             x, y = coords()
             if core.IS_WIN:
