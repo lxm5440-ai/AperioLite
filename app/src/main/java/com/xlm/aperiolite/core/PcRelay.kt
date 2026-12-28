@@ -515,6 +515,7 @@ object PcRelay {
         // 首次连接探测是只读 GET：只对超时/IO 瞬断补探测一次，
         // 每轮重新签名生成 nonce；401/404/验签失败等明确结果不重试。
         repeat(2) { attempt ->
+            if (pingOk) return@repeat
             var retryableNetworkError = false
             try {
                 val (builder, nonce) = signedReq("/ping", "GET",
