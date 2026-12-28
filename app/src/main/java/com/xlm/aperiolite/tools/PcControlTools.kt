@@ -920,7 +920,7 @@ private fun savePcScreenImage(ctx: Context, bytes: ByteArray): String {
 private class PcScreenTool : PcToolBase(
     "电脑桌面预览", "pc_screen",
     "查看已配对电脑当前桌面画面并直接显示图片，如「查看电脑桌面」" +
-        "「看看电脑屏幕」「电脑实时桌面」；与「截图保存到电脑」区分",
+        "「看看电脑屏幕」「电脑实时桌面」；当前返回单帧预览，截图保存另走电脑端命令",
     Risk.SAFE,
     "没看到电脑桌面：说「查看电脑桌面」，并确保电脑已在局域网配对且屏幕共享开启"
 ) {
@@ -935,7 +935,7 @@ private class PcScreenTool : PcToolBase(
             "查看电脑桌面", "看看电脑桌面", "看电脑桌面",
             "查看电脑屏幕", "看看电脑屏幕", "看电脑屏幕",
             "查看桌面", "看桌面", "查看屏幕", "看屏幕",
-            "实时桌面").any { it in s }
+            "实时桌面", "电脑当前桌面").any { it in s }
         if (!explicitView && !screenshotToPhone) return null
         // 「截屏保存到电脑」仍走 PC 本地截图；明确要求回传手机
         // 或查看实时桌面时，才调用经认证的 /screen 图片通道。
