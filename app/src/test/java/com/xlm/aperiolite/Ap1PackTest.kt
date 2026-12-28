@@ -45,8 +45,21 @@ class Ap1PackTest {
         assertEquals("副屏", parsed.name)
         assertEquals("http://127.0.0.1:18766/mcp", parsed.url)
         assertEquals("local-secret", parsed.token)
-        assertTrue(parseMcpAddInput(
-            "添加MCP副屏 http://127.0.0.1:18766/mcp令牌").error.isNotBlank())
+        val missing = parseMcpAddInput(
+            "添加MCP副屏 http://127.0.0.1:18766/mcp令牌")
+        assertTrue(missing.error.isNotBlank())
+        assertEquals("副屏", missing.name)
+        assertEquals("http://127.0.0.1:18766/mcp", missing.url)
+    }
+
+    @Test
+    fun mcpAddParserSupportsChineseLabelPunctuation() {
+        val parsed = parseMcpAddInput(
+            "添加MCP副屏，地址，http://127.0.0.1:18766/mcp，令牌：avs_xxx")
+        assertEquals("副屏", parsed.name)
+        assertEquals("http://127.0.0.1:18766/mcp", parsed.url)
+        assertEquals("avs_xxx", parsed.token)
+        assertTrue(parsed.error.isBlank())
     }
 
     @Test
