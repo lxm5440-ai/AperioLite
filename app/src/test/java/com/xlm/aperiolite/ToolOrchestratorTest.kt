@@ -394,4 +394,36 @@ class ToolOrchestratorTest {
         assertFalse(called)
         assertEquals("confirmation_required", report.outcomes.single().blockedReason)
     }
+
+    @Test fun mixedPlanKeepsReadFallbackButNeverRetriesWriteStep() {
+        val intent = ToolOrchestrator.classifyIntent(
+            "查询 GitHub 仓库然后创建 Issue")
+        val plan = ToolOrchestrator.ExecutionPlan(intent, listOf(
+            ToolOrchestrator.PlanStep(
+                id = "read", toolName = "primary_read", input = "查询 GitHub 仓库",
+                domain = "github", risk = Risk.SAFE,
+                fallbackTools = listOf("backup_read"), maxRetries = 0
+            ),
+            ToolOrchestrator.PlanStep(
+                id = "write", toolName = "create_issue", input = "创建 Issue",
+                domain = "github", risk = Risk.SAFE,
+                maxRetries = 2, requiresConfirmation = false
+            )
+        ))
+        val calls = mutableListOf<String>()
+        val report = ToolOrchestrator.executePlan(
+            plan, permissionApprover = { true }, isCancelled = { false }
+        ) { tool, _ ->
+            calls += tool
+            when (tool) {
+                "primary_read" -> ToolResult(false, "HTTP 503")
+                "backup_read" -> ToolResult(true, "仓库列表已读取")
+                else -> ToolResult(false, "HTTP 503")
+            }
+        }
+        assertEquals(listOf("primary_read", "backup_read", "create_issue"), calls)
+        assertEquals("backup_read", report.outcomes[0].executedTool)
+        assertEquals(1, report.outcomes[1].attempts)
+        assertFalse(report.allVerified)
+    }
 }
