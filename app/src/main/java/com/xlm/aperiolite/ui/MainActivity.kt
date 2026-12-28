@@ -856,8 +856,9 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     pcBusy = false
                     nodeInboxTick++
-                    pcStatus = if (ok) "已连通电脑端 " + addr + "，可以传文件"
-                        else "连不上 " + addr + "：检查电脑端服务开没开、地址端口对不对、同一网络，两边连接码一致且至少6位，电脑端程序更新到支持签名鉴权的新版（旧版只认明文码的已不再降级连接）"
+                    pcStatus = if (ok) "已连通电脑端 " + addr
+                        else "连不上 " + addr + "：检查电脑端服务、地址端口、网络和 16 位配对码；确认电脑端已更新到支持 HMAC 签名鉴权的版本"
+                    if (ok) openPeerChat("pc")"
                 }
             }
         }
@@ -9839,7 +9840,7 @@ class MainActivity : ComponentActivity() {
                             .padding(vertical = 6.dp, horizontal = 4.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("电脑对话",
+                        Text("电脑控制",
                             color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -9961,7 +9962,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     OutlinedTextField(peerInput, { peerInput = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("给电脑的命令，如 dir", color = SubInk) },
+                        placeholder = { Text("给电脑发指令，例如：查看桌面、电脑状态、打开浏览器", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3,
                         keyboardOptions = KeyboardOptions(
