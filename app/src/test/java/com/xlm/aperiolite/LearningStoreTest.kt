@@ -82,4 +82,15 @@ class LearningStoreTest {
         assertEquals(1, stats.failures)
         assertTrue(learning.recall("web_search").isNotEmpty())
     }
+
+    @Test fun explicitLearnedPreferencesAreInjectedEvenWhenTopicDoesNotMatch() {
+        val learning = LearningStore(context)
+        learning.clear()
+        learning.enabled = true
+        learning.applyEnabled = true
+        learning.observeUserText("以后回复请用简体中文，先给结论")
+        val hint = learning.hintForModel("讲一个笑话")
+        assertTrue(hint.contains("简体中文"))
+        assertTrue(hint.contains("先给结论"))
+    }
 }
