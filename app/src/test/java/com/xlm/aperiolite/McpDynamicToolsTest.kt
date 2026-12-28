@@ -110,6 +110,22 @@ class McpDynamicToolsTest {
         assertEquals("string", cursor.optString("type"))
     }
 
+    @Test fun retainsValidNonIdentifierPropertyNamesAndLargerEnums() {
+        val values = org.json.JSONArray()
+        repeat(60) { values.put("mode_$it") }
+        val raw = JSONObject().put("type", "object")
+            .put("properties", JSONObject()
+                .put("repo.owner", JSONObject().put("type", "string"))
+                .put("mode", JSONObject().put("type", "string").put("enum", values)))
+            .put("required", org.json.JSONArray().put("repo.owner").put("mode"))
+            .toString()
+        val safe = JSONObject(McpDynamicTools.safeInputSchemaOrNull(raw)!!)
+        val props = safe.optJSONObject("properties")!!
+        assertTrue(props.has("repo.owner"))
+        assertEquals(60, props.optJSONObject("mode")!!.optJSONArray("enum")!!.length())
+        assertEquals(2, safe.optJSONArray("required")!!.length())
+    }
+
     @Test fun rejectsSchemasThatWouldPreviouslyLosePropertiesOrRequiredFields() {
         val properties = JSONObject()
         val required = org.json.JSONArray()
