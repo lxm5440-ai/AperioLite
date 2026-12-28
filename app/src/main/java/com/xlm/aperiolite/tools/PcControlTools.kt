@@ -150,18 +150,33 @@ private fun sendPc(ctx: Context, cmd: PcCmd): ToolResult {
     ToolProgress.report("正在发给电脑：" + cmd.label + "…")
     var last: Pair<Boolean, String> = false to "没发出去"
     repeat(cmd.repeat.coerceIn(1, 3)) { i ->
+        if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+            return ToolResult(false, "已停止，未继续发送电脑命令")
         if (i > 0) {
-            if (Stop.stopped) return ToolResult(false, "已停止，后续未发")
-            Thread.sleep(250)
+            try {
+                Thread.sleep(250)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return ToolResult(false, "已停止，后续未发送")
+            }
+            if (Stop.shouldAbort())
+                return ToolResult(false, "已停止，后续未发送")
         }
         last = try {
             PcRelay.sendCommand(store, cmd.kind, cmd.payload,
                 confirmed = cmd.kind in PcProtocol.CONFIRM_KINDS) {
                 ToolProgress.report("等电脑回结果：" + cmd.label + "…")
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return ToolResult(false, "已停止等待电脑回执；执行结果未确认")
         } catch (_: Exception) {
+            if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
+                return ToolResult(false, "已停止等待电脑回执；执行结果未确认")
             false to "发给电脑失败：检查网络和电脑端程序后重试，没确认执行"
         }
+        if (Stop.shouldAbort())
+            return ToolResult(false, "已停止等待电脑回执；执行结果未确认")
         if (!last.first) return ToolResult(false, limitResult(last.second))
     }
     return ToolResult(last.first, limitResult(last.second))
