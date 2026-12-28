@@ -115,7 +115,18 @@ class McpDynamicToolsTest {
             """{"type":"object","properties":{},"required":[]}""",
             McpDynamicTools.safeInputSchema("""{"type":"array"}""")
         )
-        assertTrue(McpDynamicTools.safeInputSchema("x".repeat(12001))
-            .contains("\"properties\""))
+        val oversizedProperties = JSONObject()
+        repeat(180) { index ->
+            oversizedProperties.put("field_$index", JSONObject()
+                .put("type", "string")
+                .put("description", "oversized schema field ".repeat(10)))
+        }
+        val oversized = JSONObject().put("type", "object")
+            .put("properties", oversizedProperties).toString()
+        assertTrue(oversized.length > 32 * 1024)
+        assertEquals(
+            """{"type":"object","properties":{},"required":[]}""",
+            McpDynamicTools.safeInputSchema(oversized)
+        )
     }
 }
