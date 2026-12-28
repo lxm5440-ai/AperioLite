@@ -379,6 +379,7 @@ object PcRelay {
     /** capabilities 结果顺手存能力清单，其余原样返回。 */
     private fun finish(store: Store, kind: String,
                        r: Pair<Boolean, String>): Pair<Boolean, String> {
+        if (r.first) store.pcRemoteOnlineAt = System.currentTimeMillis()
         if (kind == "capabilities" && r.first) {
             saveCapabilitiesJson(store, r.second)
         }
