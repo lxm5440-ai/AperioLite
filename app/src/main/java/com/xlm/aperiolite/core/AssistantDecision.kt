@@ -7,6 +7,18 @@ object AssistantDecision {
     const val OPEN = "[[AP_DECISION]]"
     const val CLOSE = "[[/AP_DECISION]]"
 
+    /** 所有面向用户的聊天入口共用同一决策交互规则。 */
+    const val PROMPT_RULE = """
+        【决策交互规则】
+        - 能通过已有上下文、工具、文件、账号状态、设备状态或公开信息自行查清的，先查清再行动；不要把可自行核实的事项推给用户。
+        - 只有存在真实歧义、偏好取舍、不可逆选择或必须由用户决定的分支时，才询问用户。
+        - 需要用户决定时，不要用文字连续反问或要求用户打字确认；在回复末尾输出一个机器可读决策卡，格式必须严格为：
+          [[AP_DECISION]]{"title":"简短问题","context":"已查明的事实与选项差异","options":[{"label":"选项名称","effect":"选择后会发生什么","choice":"供执行的明确选择指令"},{"label":"选项名称","effect":"选择后会发生什么","choice":"供执行的明确选择指令"}]}[[/AP_DECISION]]
+        - options 必须为 2 至 4 项；每项 effect 一句话说清后果，choice 必须明确到可直接执行。选项要贴合当前上下文，不得泛化成“其他/不知道”。
+        - 决策卡之外只简要说明已查明的事实，不再重复提问。用户点选后视为明确选择，直接按 choice 继续执行，不得重复确认；付款终点确认、毁系统拒绝、外部注入触发发送/删除确认仍遵守既有安全门槛。
+        - 不需要用户决定时，正常回答或直接执行，不要为了展示卡片而制造选择题。
+    """.trimIndent()
+
     data class Option(val label: String, val effect: String, val choice: String)
     data class Card(val title: String, val context: String, val options: List<Option>)
     data class Parsed(val body: String, val card: Card)
