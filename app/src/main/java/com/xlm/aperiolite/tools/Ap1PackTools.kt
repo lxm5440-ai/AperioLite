@@ -44,7 +44,7 @@ private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\\s*轮") }
 private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$") }
 private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
 private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
-private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。]+?(?=(?:Authorization|令牌|密钥|token)(?:[:：=\s]|$)|[\s，。]|$)""", RegexOption.IGNORE_CASE) }
+private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。]+?(?=(?:Authorization(?:[:：=\s]|$)|令牌|密钥|token(?:[:：=\s]|$))|[\s，。]|$)""", RegexOption.IGNORE_CASE) }
 private val cachedRegexAp1PackTools8 by lazy { Regex("""(?i)(?:令牌|密钥)(?:[:：=\s]*)(\S+)|(?:token)(?:[:：=\s]+)(\S+)""") }
 private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
                         RegexOption.DOT_MATCHES_ALL) }
