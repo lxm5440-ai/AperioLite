@@ -161,6 +161,9 @@ object ModelRouter {
             .forEach { entry -> states.remove(entry.key, entry.value) }
     }
 
+    /** 仅用于单测验证缓存容量。 */
+    internal fun trackedStateCountForTest(): Int = states.size
+
     /** 仅用于单测重置。 */
     internal fun resetForTest() {
         states.clear()
