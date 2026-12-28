@@ -279,22 +279,74 @@ class OpenAppTool : Tool {
                 else app to pm.getApplicationLabel(app).toString()
             } catch (_: Exception) { null }
         }.filter { it.second.isNotBlank() }
-        // 全名精确命中优先；只说一部分时，唯一包含才认。
-        // 多个都包含（如「地图」对上好几个）不明说猜一个，列出来让用户说全名；
-        // 单字只认全名，免得「打开微」乱认微博/微信。
-        val exact = launchable.filter { it.second == name }
-        val partial = if (name.length >= 2)
-            launchable.filter { name in it.second } else emptyList()
+        // 名称匹配分层：全名 > 常见简称/品牌别名 > 唯一包含。
+        // 别名只映射到本机实际安装且有启动入口的应用；多命中绝不猜。
+        fun norm(s: String) = s.lowercase(Locale.ROOT)
+            .replace(Regex("[\\s·・._-]+"), "")
+            .replace("（", "(").replace("）", ")")
+        val aliases = mapOf(
+            "微信" to listOf("wechat", "weixin"),
+            "wechat" to listOf("微信", "weixin"),
+            "微聊" to listOf("微信", "wechat"),
+            "qq" to listOf("腾讯qq"),
+            "腾讯qq" to listOf("qq"),
+            "b站" to listOf("哔哩哔哩", "bilibili"),
+            "哔哩" to listOf("哔哩哔哩", "bilibili"),
+            "bilibili" to listOf("哔哩哔哩", "b站"),
+            "红书" to listOf("小红书", "red"),
+            "小红书" to listOf("red"),
+            "支付宝" to listOf("alipay"),
+            "alipay" to listOf("支付宝"),
+            "淘宝" to listOf("手机淘宝", "taobao"),
+            "京东" to listOf("京东", "jd"),
+            "抖音" to listOf("douyin"),
+            "快手" to listOf("kuaishou"),
+            "微博" to listOf("weibo"),
+            "谷歌" to listOf("google"),
+            "谷歌浏览器" to listOf("chrome", "googlechrome"),
+            "浏览器" to listOf("chrome", "browser")
+        )
+        val wanted = buildSet {
+            add(norm(name))
+            aliases[norm(name)].orEmpty().forEach { add(norm(it)) }
+        }
+        fun matches(app: Pair<android.content.pm.ApplicationInfo, String>): Boolean {
+            val labelNorm = norm(app.second)
+            val packageNorm = norm(app.first.packageName.substringAfterLast('.'))
+            return wanted.any { it == labelNorm || it == packageNorm ||
+                (it.length >= 2 && (it in labelNorm || it in packageNorm)) } ||
+                (labelNorm.length >= 2 && labelNorm in norm(name))
+        }
+        val exact = launchable.filter { app ->
+            val labelNorm = norm(app.second)
+            val packageNorm = norm(app.first.packageName.substringAfterLast('.'))
+            wanted.any { it == labelNorm || it == packageNorm }
+        }
+        val aliasHits = if (exact.isEmpty())
+            launchable.filter(::matches) else emptyList()
         val hit = when {
             exact.size == 1 -> exact[0]
             exact.size > 1 -> return ToolResult(false,
-                "有 ${exact.size} 个应用都叫「$name」，Aperio 分不清，没打开")
-            partial.size == 1 -> partial[0]
-            partial.size > 1 -> return ToolResult(false,
-                "「$name」对上多个应用：" +
-                    partial.take(5).joinToString("、") { it.second } +
+                "有 ${exact.size} 个应用符合「$name」，Aperio 分不清，没打开")
+            aliasHits.size == 1 -> aliasHits[0]
+            aliasHits.size > 1 -> return ToolResult(false,
+                "「$name」可能是多个应用：" +
+                    aliasHits.take(5).joinToString("、") { it.second } +
                     "，说全名再打开，没打开")
-            else -> return ToolResult(false, "没找到应用「$name」，确认装了且名字没说错")
+            else -> {
+                val partial = if (name.length >= 2)
+                    launchable.filter { norm(name) in norm(it.second) ||
+                        norm(it.second) in norm(name) } else emptyList()
+                when {
+                    partial.size == 1 -> partial[0]
+                    partial.size > 1 -> return ToolResult(false,
+                        "「$name」对上多个应用：" +
+                            partial.take(5).joinToString("、") { it.second } +
+                            "，说全名再打开，没打开")
+                    else -> return ToolResult(false,
+                        "没找到应用「$name」。已检查可启动应用和常见简称；确认已安装，或说应用完整名称")
+                }
+            }
         }
         val app = hit.first; val label = hit.second
         // 应用接入：未接入不操作，接入了按授权等级打开/小窗
