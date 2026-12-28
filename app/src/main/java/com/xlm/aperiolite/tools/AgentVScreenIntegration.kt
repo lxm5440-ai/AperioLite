@@ -1,5 +1,6 @@
 package com.xlm.aperiolite.tools
 
+import android.content.Context
 import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.Request
 import org.json.JSONObject
@@ -55,7 +56,7 @@ internal object AgentVScreenIntegration {
     }
 
     /** Add/update the dedicated MCP entry, then let McpManager handshake and discover tools. */
-    fun connect(token: String): McpManager.McpOpResult {
+    fun connect(ctx: Context, token: String): McpManager.McpOpResult {
         val cleanToken = token.trim()
         if (cleanToken.isBlank()) {
             return McpManager.McpOpResult(false, "缺少 Agent-VScreen 接入令牌；请从副屏 App 的「接入」创建本机 Agent 令牌。")
@@ -66,8 +67,20 @@ internal object AgentVScreenIntegration {
             state.detail + "。请先在 Agent-VScreen 中开启本机 API，再重试。"
         )
 
-        val existing = McpManager.listServers(AppContextHolder.contextOrNull())
-        // This method is normally called from the app tool context; context is supplied below.
-        return McpManager.McpOpResult(false, "内部连接上下文不可用")
+        val existing = McpManager.listServers(ctx).firstOrNull {
+            it.name.equals(SERVER_NAME, ignoreCase = true)
+        }
+        return if (existing == null) {
+            McpManager.addServer(
+                ctx, SERVER_NAME, DEFAULT_MCP_URL, cleanToken,
+                enabled = true, verifyConnection = true
+            )
+        } else {
+            McpManager.updateServer(
+                ctx, existing.name, SERVER_NAME, DEFAULT_MCP_URL,
+                newToken = cleanToken, clearToken = false,
+                enabled = true, verifyConnection = true
+            )
+        }
     }
 }
