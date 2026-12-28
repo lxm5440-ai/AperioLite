@@ -511,51 +511,66 @@ object PcRelay {
                 LanAuth.bodySha256Hex(bodyBytes), sig)
         }
         val t0 = System.currentTimeMillis()
-        val pingOk = try {
-            val (builder, nonce) = signedReq("/ping", "GET",
-                ByteArray(0))
-            client.newCall(builder.build()).execute().use { resp ->
-                val bytes = resp.peekBody(4097).bytes()
-                when {
-                    resp.code in 300..399 -> {
-                        lanDiagnostic.set("HTTP " + resp.code +
-                            " 重定向：云电脑 8765 端口可能被设为 Private，请设为 Public")
-                        false
-                    }
-                    resp.code == 401 -> {
-                        lanDiagnostic.set("HTTP 401：16 位配对码不匹配或电脑端拒绝认证")
-                        false
-                    }
-                    resp.code == 404 -> {
-                        lanDiagnostic.set("HTTP 404：8765 可达，但电脑遥控服务未启动或路由不匹配")
-                        false
-                    }
-                    !resp.isSuccessful -> {
-                        lanDiagnostic.set("电脑端探测返回 HTTP " + resp.code)
-                        false
-                    }
-                    else -> {
-                        val body = String(bytes, Charsets.UTF_8)
-                        val valid = bytes.size <= 4096 &&
-                            body.startsWith("电脑在线") &&
-                            respSigOk(resp, "GET", "/ping", nonce, bytes)
-                        if (!valid) lanDiagnostic.set(
-                            if (resp.header(LanAuth.H_RESPONSE_SIGNATURE).isNullOrBlank())
-                                "在线探测回执缺少签名或格式不匹配"
-                            else "在线探测响应签名验证失败")
-                        valid
+        var pingOk = false
+        // 首次连接探测是只读 GET：只对超时/IO 瞬断补探测一次，
+        // 每轮重新签名生成 nonce；401/404/验签失败等明确结果不重试。
+        repeat(2) { attempt ->
+            var retryableNetworkError = false
+            try {
+                val (builder, nonce) = signedReq("/ping", "GET",
+                    ByteArray(0))
+                pingOk = client.newCall(builder.build()).execute().use { resp ->
+                    val bytes = resp.peekBody(4097).bytes()
+                    when {
+                        resp.code in 300..399 -> {
+                            lanDiagnostic.set("HTTP " + resp.code +
+                                " 重定向：云电脑 8765 端口可能被设为 Private，请设为 Public")
+                            false
+                        }
+                        resp.code == 401 -> {
+                            lanDiagnostic.set("HTTP 401：16 位配对码不匹配或电脑端拒绝认证")
+                            false
+                        }
+                        resp.code == 404 -> {
+                            lanDiagnostic.set("HTTP 404：8765 可达，但电脑遥控服务未启动或路由不匹配")
+                            false
+                        }
+                        !resp.isSuccessful -> {
+                            lanDiagnostic.set("电脑端探测返回 HTTP " + resp.code)
+                            false
+                        }
+                        else -> {
+                            val body = String(bytes, Charsets.UTF_8)
+                            val valid = bytes.size <= 4096 &&
+                                body.startsWith("电脑在线") &&
+                                respSigOk(resp, "GET", "/ping", nonce, bytes)
+                            if (!valid) lanDiagnostic.set(
+                                if (resp.header(LanAuth.H_RESPONSE_SIGNATURE).isNullOrBlank())
+                                    "在线探测回执缺少签名或格式不匹配"
+                                else "在线探测响应签名验证失败")
+                            valid
+                        }
                     }
                 }
+            } catch (e: java.net.SocketTimeoutException) {
+                retryableNetworkError = true
+                lanDiagnostic.set("连接超时：电脑服务可能未启动、8765 未监听或转发不可达")
+            } catch (e: java.io.IOException) {
+                retryableNetworkError = true
+                lanDiagnostic.set("网络连接失败：" + (e.message ?: "电脑服务不可达"))
+            } catch (e: Exception) {
+                lanDiagnostic.set("探测失败：" + (e.message ?: e.javaClass.simpleName))
             }
-        } catch (e: java.net.SocketTimeoutException) {
-            lanDiagnostic.set("连接超时：电脑服务可能未启动、8765 未监听或转发不可达")
-            false
-        } catch (e: java.io.IOException) {
-            lanDiagnostic.set("网络连接失败：" + (e.message ?: "电脑服务不可达"))
-            false
-        } catch (e: Exception) {
-            lanDiagnostic.set("探测失败：" + (e.message ?: e.javaClass.simpleName))
-            false
+            if (pingOk) return@repeat
+            if (attempt == 0 && retryableNetworkError) {
+                try {
+                    Thread.sleep(180L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    lanDiagnostic.set("电脑连接探测已取消")
+                    return null
+                }
+            }
         }
         if (!pingOk) return null
         // 已收到带有效 HMAC 的在线探测回包：即时刷新在线时间，
