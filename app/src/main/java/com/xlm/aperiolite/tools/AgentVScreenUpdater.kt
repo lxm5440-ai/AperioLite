@@ -79,12 +79,14 @@ internal object AgentVScreenUpdater {
                     if (sha256(old) != m.patchFromSha) false else {
                         progress("正在下载增量更新…")
                         download(m.patchUrl, patch, m.patchSize) { progress("正在下载增量更新… " + it + "%") }
-                        val applied = when (m.patchFormat) {
-                            "bsdiff4" -> applyBsdiff(old, patch, output, m.apkSize)
-                            "AP2PATCH1" -> applyPatch(old, patch, output, m.apkSize)
-                            else -> false
+                        if (sha256(patch) != m.patchSha) false else {
+                            val applied = when (m.patchFormat) {
+                                "bsdiff4" -> applyBsdiff(old, patch, output, m.apkSize)
+                                "AP2PATCH1" -> applyPatch(old, patch, output, m.apkSize)
+                                else -> false
+                            }
+                            applied && sha256(output) == m.apkSha
                         }
-                        sha256(patch) == m.patchSha && applied && sha256(output) == m.apkSha
                     }
                 }.getOrDefault(false)
                 patch.delete()
