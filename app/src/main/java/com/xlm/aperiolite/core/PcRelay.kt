@@ -236,7 +236,7 @@ object PcRelay {
             val o = JSONObject(json)
             if (o.has("protocol") &&
                 o.optInt("protocol", -1) != PcProtocol.PROTOCOL_VERSION) {
-                AppLog.event("PcRelay", "电脑协议版本不匹配，未更新能力清单")
+                AppLog.log("PcRelay", "电脑协议版本不匹配，未更新能力清单")
                 return@runCatching
             }
             saveCapabilities(store, o.optJSONArray("capabilities"),
@@ -612,7 +612,10 @@ object PcRelay {
             try {
                 val (builder, nonce) = signedReq("/ping", "GET",
                     ByteArray(0))
-                pingOk = client.newCall(builder.build()).execute().use { resp ->
+                val pingCall = client.newCall(builder.build())
+                val unregisterPingStop = Stop.addListener { pingCall.cancel() }
+                try {
+                    pingOk = pingCall.execute().use { resp ->
                     val bytes = resp.peekBody(4097).bytes()
                     when {
                         resp.code in 300..399 -> {
@@ -647,6 +650,9 @@ object PcRelay {
                             valid
                         }
                     }
+                    }
+                } finally {
+                    unregisterPingStop()
                 }
             } catch (e: java.net.SocketTimeoutException) {
                 retryableNetworkError = true
