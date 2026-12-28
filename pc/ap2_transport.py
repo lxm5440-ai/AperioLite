@@ -488,9 +488,7 @@ class LanHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         elif isinstance(body, bytes):
             self.send_header("Content-Type", "application/octet-stream")
-        elif (urlparse(self.path).path == "/capabilities" or
-              (urlparse(self.path).path == "/command" and
-               body.lstrip().startswith(b"{"))):
+        elif body.lstrip().startswith(b"{"):
             self.send_header("Content-Type", "application/json; charset=utf-8")
         else:
             self.send_header("Content-Type", "text/plain; charset=utf-8")
