@@ -468,13 +468,8 @@ object DeviceLink {
     }
 
     /** 传文件给对方（先落临时文件再流式发，不整包进内存，上限 50MB）。 */
-    fun uploadFile(
-        ctx: Context,
-        store: Store,
-        peer: PeerDevice,
-        uri: Uri,
-        requestId: String = java.util.UUID.randomUUID().toString()
-    ): Pair<Boolean, String> {
+    fun uploadFile(ctx: Context, store: Store, peer: PeerDevice,
+                   uri: Uri): Pair<Boolean, String> {
         if (!isValidPeerAddress(peer.address))
             return false to "对方地址不对，未传：重新配对再试"
         if (peerExpired(peer)) return false to expiredText(peer)
@@ -516,10 +511,8 @@ object DeviceLink {
                     digest.update(buf, 0, n)
                 }
             }
-            val rid = requestId.trim().ifBlank { java.util.UUID.randomUUID().toString() }
             val url = "http://" + peer.address + "/device/upload?filename=" +
-                java.net.URLEncoder.encode(name, "UTF-8") +
-                "&requestId=" + java.net.URLEncoder.encode(rid, "UTF-8")
+                java.net.URLEncoder.encode(name, "UTF-8")
             val signed = signedReq(url, newTokenHash(peer.token),
                 LanAuth.MODE_DEVICE, "POST", digest.hex(),
                 altSecret = tokenHash(peer.token,
@@ -912,9 +905,60 @@ object DeviceLink {
      * 响铃找机/打开应用/查状态；shell 不直执行，进任务队列等本机确认。
      */
     fun executeCommand(ctx: Context, store: Store, fromName: String,
-                       kind: String, text: String): Pair<Boolean, String> {
+                       kind: String, text: String,
+                       peerId: String = "",
+                       requestId: String = ""): Pair<Boolean, String> {
         return try {
             when (kind) {
+                "capabilities" -> true to DeviceDialogController.capabilitiesSummary(ctx, peerId)
+                "open-camera" -> DeviceDialogController.openCamera(ctx)
+                "open-ap" -> DeviceDialogController.openAp(ctx)
+                "latest-photo" -> {
+                    val (ok, msg, file) = DeviceDialogController.captureLatestPhoto(ctx)
+                    if (ok && file != null && requestId.isNotBlank()) {
+                        DeviceDialogController.stashPendingReplyFile(requestId, file)
+                    }
+                    ok to msg
+                }
+                "screen-capture" -> {
+                    if (!DeviceDialogController.isScreenControlAllowed(ctx, peerId)) {
+                        false to "对方尚未开启「允许对方看屏/操控」开关（默认关闭）"
+                    } else {
+                        val (ok, msg, file) = DeviceDialogController.captureScreen(ctx)
+                        if (ok && file != null && requestId.isNotBlank()) {
+                            DeviceDialogController.stashPendingReplyFile(requestId, file)
+                        }
+                        ok to msg
+                    }
+                }
+                "ui-click" -> {
+                    if (!DeviceDialogController.isScreenControlAllowed(ctx, peerId))
+                        false to "对方尚未开启「允许对方看屏/操控」开关（默认关闭）"
+                    else DeviceDialogController.remoteClick(text)
+                }
+                "ui-swipe" -> {
+                    if (!DeviceDialogController.isScreenControlAllowed(ctx, peerId))
+                        false to "对方尚未开启「允许对方看屏/操控」开关（默认关闭）"
+                    else DeviceDialogController.remoteSwipe(text)
+                }
+                "ui-key" -> {
+                    if (!DeviceDialogController.isScreenControlAllowed(ctx, peerId))
+                        false to "对方尚未开启「允许对方看屏/操控」开关（默认关闭）"
+                    else DeviceDialogController.remoteKey(text)
+                }
+                "ui-input" -> {
+                    if (!DeviceDialogController.isScreenControlAllowed(ctx, peerId))
+                        false to "对方尚未开启「允许对方看屏/操控」开关（默认关闭）"
+                    else DeviceDialogController.remoteInput(text)
+                }
+                "agent-task" -> {
+                    val parsed = DeviceDialogController.parseNaturalCommand(text)
+                    if (parsed == null) {
+                        false to "暂未识别该设备指令：「${text.take(60)}」。可试：打开相机、打开微信、音量50%、查电量、最新照片、截屏、返回、回桌面"
+                    } else {
+                        executeCommand(ctx, store, fromName, parsed.first, parsed.second, peerId, requestId)
+                    }
+                }
                 "ping" -> {
                     true to "在线：${myName(store)} (${System.currentTimeMillis()})"
                 }

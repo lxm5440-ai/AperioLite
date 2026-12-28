@@ -91,6 +91,13 @@ fun DeviceChatDialog(
     var checking by remember(peer.id) { mutableStateOf(false) }
     var statusTip by remember(peer.id) { mutableStateOf("") }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
+    var commandMode by remember(peer.id) { mutableStateOf(false) }
+    var allowRemoteScreen by remember(peer.id) {
+        mutableStateOf(
+            com.xlm.aperiolite.core.DeviceDialogController
+                .isScreenControlAllowed(ctx, peer.id)
+        )
+    }
     val listState = rememberLazyListState()
 
     fun refreshMessages() {
@@ -144,6 +151,41 @@ fun DeviceChatDialog(
         }
     }
 
+    fun sendCommandMsg(kind: String, cmdText: String, displayLabel: String = cmdText) {
+        val label = displayLabel.trim().ifBlank { kind }
+        val msgId = UUID.randomUUID().toString()
+        DeviceChatStore.append(
+            ctx,
+            DeviceChatMessage(
+                id = msgId,
+                peerId = peer.id,
+                fromMe = true,
+                text = "[指令] $label",
+                atMs = System.currentTimeMillis(),
+                status = DeviceMsgStatus.SENDING
+            )
+        )
+        draft = ""
+        refreshMessages()
+        AppExecutors.launch {
+            val (ok, replyText) = DeviceLink.sendCommand(store, peer, kind, cmdText, requestId = msgId)
+            DeviceChatStore.updateStatus(
+                ctx, peer.id, msgId,
+                if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
+            )
+            if (replyText.isNotBlank()) {
+                DeviceChatStore.appendIncomingText(
+                    ctx, peer.id, "${msgId}_reply", replyText
+                )
+            }
+            mainHandler.post {
+                online = if (ok) true else online
+                statusTip = replyText.ifBlank { if (ok) "指令已执行" else "指令失败" }
+                refreshMessages()
+            }
+        }
+    }
+
     fun sendFileMsg(localName: String, localPath: String, localSize: Long, existingId: String? = null) {
         val file = File(localPath)
         if (!file.exists()) {
@@ -172,9 +214,7 @@ fun DeviceChatDialog(
         }
         refreshMessages()
         AppExecutors.launch {
-            val (ok, err) = DeviceLink.uploadFile(
-                ctx, store, peer, Uri.fromFile(file), requestId = msgId
-            )
+            val (ok, err) = DeviceLink.uploadFile(ctx, store, peer, Uri.fromFile(file))
             DeviceChatStore.updateStatus(
                 ctx, peer.id, msgId,
                 if (ok) DeviceMsgStatus.DELIVERED else DeviceMsgStatus.FAILED
@@ -377,6 +417,86 @@ fun DeviceChatDialog(
                     }
                 }
 
+                // 模式切换 + 快捷指令 + 看屏/操控权限开关条
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF8FAFC))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (!commandMode) "消息模式" else "切换消息",
+                            fontSize = 11.sp,
+                            fontWeight = if (!commandMode) FontWeight.Bold else FontWeight.Normal,
+                            color = if (!commandMode) Color(0xFF2563EB) else Color(0xFF6B7280),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (!commandMode) Color(0xFFDBEAFE) else Color.Transparent)
+                                .clickable { commandMode = false }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            text = if (commandMode) "指令模式" else "切换指令",
+                            fontSize = 11.sp,
+                            fontWeight = if (commandMode) FontWeight.Bold else FontWeight.Normal,
+                            color = if (commandMode) Color(0xFF7C3AED) else Color(0xFF6B7280),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (commandMode) Color(0xFFEDE9FE) else Color.Transparent)
+                                .clickable { commandMode = true }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = if (allowRemoteScreen) "已允许看屏/操控" else "允许对方看屏/操控: 关",
+                            fontSize = 10.sp,
+                            color = if (allowRemoteScreen) Color(0xFF15803D) else Color(0xFF6B7280),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (allowRemoteScreen) Color(0xFFDCFCE7) else Color(0xFFE5E7EB))
+                                .clickable {
+                                    val next = !allowRemoteScreen
+                                    allowRemoteScreen = next
+                                    com.xlm.aperiolite.core.DeviceDialogController
+                                        .setScreenControlAllowed(ctx, peer.id, next)
+                                    statusTip = if (next) "已允许「${peer.name}」查看/操控本机屏幕（仍需 Shizuku 授权）"
+                                    else "已关闭「${peer.name}」看屏/操控权限"
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (commandMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                Triple("截屏", "screen-capture", ""),
+                                Triple("最新照片", "latest-photo", ""),
+                                Triple("电量", "battery", ""),
+                                Triple("开相机", "open-camera", ""),
+                                Triple("能力", "capabilities", "")
+                            ).forEach { (label, kind, arg) ->
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF374151),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White)
+                                        .clickable { sendCommandMsg(kind, arg, label) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 // 底部输入栏
                 Row(
                     modifier = Modifier
@@ -398,7 +518,13 @@ fun DeviceChatDialog(
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        placeholder = { Text("发给 ${peer.name}…", fontSize = 14.sp) },
+                        placeholder = {
+                            Text(
+                                if (commandMode) "发给 ${peer.name} 的指令（如：打开相机 / 截屏 / 电量）"
+                                else "发给 ${peer.name}…",
+                                fontSize = 13.sp
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                         singleLine = false,
                         maxLines = 4,
@@ -407,10 +533,13 @@ fun DeviceChatDialog(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         enabled = draft.isNotBlank(),
-                        onClick = { sendTextMsg() },
+                        onClick = {
+                            if (commandMode) sendCommandMsg("agent-task", draft, draft)
+                            else sendTextMsg()
+                        },
                         shape = RoundedCornerShape(22.dp)
                     ) {
-                        Text("发送", fontSize = 13.sp)
+                        Text(if (commandMode) "执行" else "发送", fontSize = 13.sp)
                     }
                 }
             }

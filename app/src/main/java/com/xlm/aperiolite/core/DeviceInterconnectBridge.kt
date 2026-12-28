@@ -71,7 +71,9 @@ object DeviceInterconnectBridge {
         "volume-up", "volume-down", "volume-mute", "volume-unmute", "volume-get", "volume-set", "brightness-set",
         "media-play-pause", "media-next", "media-prev", "media-stop",
         "ring", "ring-stop", "vibrate", "screen-wake", "open-url",
-        "open-app", "list-apps", "files"
+        "open-app", "list-apps", "files",
+        "agent-task", "capabilities", "open-camera", "open-ap", "latest-photo",
+        "screen-capture", "ui-click", "ui-swipe", "ui-key", "ui-input"
     )
 
     val PC_DEFAULT_CAPABILITIES: Set<String> = setOf(
