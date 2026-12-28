@@ -61,11 +61,7 @@ object ConnectorRegistry {
             lastCheckedAtMs = store.accountVerifiedAt("github")
         )
 
-        // Gmail & Outlook：两个现有邮件连接器都纳入统一状态快照。
-        listOf(
-            MailConnectorFacade.Provider.GMAIL to Kind.GMAIL,
-            MailConnectorFacade.Provider.OUTLOOK to Kind.OUTLOOK
-        ).forEach { (provider, kind) ->
+        // Gmail
             val st = MailConnectorFacade.status(ctx, provider)
             val health = when (st.state) {
                 MailConnectorFacade.HealthState.CONNECTED -> Health.CONNECTED
@@ -77,7 +73,7 @@ object ConnectorRegistry {
             }
             out += Snapshot(
                 id = provider.id,
-                kind = kind,
+                kind = Kind.GMAIL,
                 displayName = provider.displayName,
                 health = health,
                 summary = st.summary,
