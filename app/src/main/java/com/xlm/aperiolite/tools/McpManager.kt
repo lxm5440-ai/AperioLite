@@ -62,6 +62,7 @@ object McpManager {
 
     private const val META_KEY = "ap1_mcp_server_meta"
     private const val MAX_NAME_LEN = 60
+    internal const val MAX_INPUT_SCHEMA_CHARS = 32 * 1024
 
     private fun syncDynamicCatalog(ctx: Context) {
         runCatching {
@@ -378,7 +379,7 @@ object McpManager {
                     requiredArr.optString(j).takeIf { it.isNotBlank() }
                 }
             val schema = item.optString("inputSchema")
-                .takeIf { it.length <= 4000 && runCatching {
+                .takeIf { it.length <= MAX_INPUT_SCHEMA_CHARS && runCatching {
                     JSONObject(it).optString("type") == "object"
                 }.getOrDefault(false) }
                 ?: """{"type":"object","properties":{}}"""
@@ -404,9 +405,9 @@ object McpManager {
                 }
             }
             val schemaJson = schema?.let {
-                runCatching { it.toString().take(4000) }.getOrDefault("")
+                runCatching { it.toString() }.getOrDefault("")
             }?.takeIf { raw ->
-                raw.isNotBlank() && runCatching {
+                raw.isNotBlank() && raw.length <= MAX_INPUT_SCHEMA_CHARS && runCatching {
                     val parsed = JSONObject(raw)
                     parsed.optString("type") == "object"
                 }.getOrDefault(false)
@@ -455,7 +456,7 @@ object McpManager {
                         .put("description", tool.description.take(240))
                         .put("required", JSONArray(tool.requiredParams))
                         .put("inputSchema", runCatching {
-                            JSONObject(tool.inputSchemaJson).toString().take(4000)
+                            JSONObject(tool.inputSchemaJson).toString().take(MAX_INPUT_SCHEMA_CHARS)
                         }.getOrDefault("""{"type":"object","properties":{}}"""))
                     )
                 }
