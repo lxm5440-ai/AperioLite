@@ -1454,6 +1454,8 @@ object NodeServer {
                                 com.xlm.aperiolite.data.DeviceChatStore.appendIncomingFile(
                                     ctx, hostDevice?.id ?: "legacy", committed
                                 )
+                            }.onFailure {
+                                AppLog.swallowed("NodeServer.appendIncomingFile", it)
                             }
                         }
                         // 导出失败是部分完成：ok=false 明说，
@@ -1872,6 +1874,8 @@ object NodeServer {
                                             com.xlm.aperiolite.data.DeviceChatStore.appendIncomingText(
                                                 ctx, hostDevice?.id ?: "legacy", requestId, text
                                             )
+                                        }.onFailure {
+                                            AppLog.swallowed("NodeServer.appendIncomingText", it)
                                         }
                                         val respBody = JSONObject()
                                             .put("ok", true)

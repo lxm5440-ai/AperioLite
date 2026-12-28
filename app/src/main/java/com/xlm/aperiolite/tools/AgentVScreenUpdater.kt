@@ -133,6 +133,8 @@ internal object AgentVScreenUpdater {
             runCatching {
                 ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                AppLog.swallowed("AgentVScreenUpdater.openInstallPermissionSettings", it)
             }
             return "请在系统设置允许 Aperio 安装应用，再回来重新检查更新。"
         }

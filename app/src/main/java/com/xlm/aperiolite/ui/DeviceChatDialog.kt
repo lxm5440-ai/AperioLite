@@ -568,7 +568,9 @@ fun DeviceChatDialog(
                         },
                         shape = RoundedCornerShape(22.dp)
                     ) {
-                        Text(if (commandMode) "执行" else "发送", fontSize = 13.sp)
+                        val naturalCommand = com.xlm.aperiolite.core.DeviceDialogController
+                            .parseNaturalCommand(draft) != null
+                        Text(if (commandMode || naturalCommand) "执行" else "发送", fontSize = 13.sp)
                     }
                 }
             }
