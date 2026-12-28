@@ -149,8 +149,9 @@ def main():
           "手机聊天入口 kind 与协议 phone=chat 不一致：入口多 %s，"
           "协议多 %s" % (sorted(pccmd - chat), sorted(chat - pccmd)))
     main_kt = (APP / "ui/MainActivity.kt").read_text(encoding="utf-8")
-    check('PcRelay.sendCommand(store, "shell"' in main_kt,
-          "shell 应有电脑页入口（协议 phone=pc-page）")
+    check(bool(re.search(
+        r'PcRelay\\.sendCommand\\(\\s*store,\\s*"shell"\\s*,', main_kt)),
+        "shell 应有电脑页入口（协议 phone=pc-page）")
     check("PC_CONFIRM_KINDS = setOf" not in tools_src
           and "PC_READ_KINDS = setOf" not in tools_src
           and "PC_CONTENT_KINDS = setOf" not in tools_src,
