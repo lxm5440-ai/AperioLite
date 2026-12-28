@@ -6883,7 +6883,7 @@ class MainActivity : ComponentActivity() {
                     it.first.startsWith("pc_")
                 }
                 if (pcReceipts.isNotEmpty() && !callActive) {
-                    val receipt = "电脑执行回执：\\n" +
+                    val receipt = "电脑执行回执：\n" +
                         formatToolQueueResults(pcReceipts)
                     msgs = msgs + assistantMsg(
                         receipt, "电脑命令回执已返回")
