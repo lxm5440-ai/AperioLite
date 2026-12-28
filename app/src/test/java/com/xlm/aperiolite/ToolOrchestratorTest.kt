@@ -253,15 +253,26 @@ class ToolOrchestratorTest {
         assertEquals(Risk.SAFE, step.fallbackRiskByTool["secondary"])
     }
 
-    @Test fun buildPlanSplitsSimultaneousActionsIntoDependentSteps() {
-        val intent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库同时读取邮件")
-        val ranked = ToolOrchestrator.rankCandidates(intent, listOf(
+    @Test fun buildPlanRunsSimultaneousActionsInParallelAndKeepsSequentialDependencies() {
+        val parallelIntent = ToolOrchestrator.classifyIntent("查询 GitHub 仓库同时读取邮件")
+        val ranked = ToolOrchestrator.rankCandidates(parallelIntent, listOf(
             ToolOrchestrator.ToolCandidate("github_read", "github", setOf("仓库")),
             ToolOrchestrator.ToolCandidate("mail_read", "mail", setOf("邮件"))
         ))
-        val plan = ToolOrchestrator.buildPlan(intent, ranked)
-        assertEquals(2, plan.steps.size)
-        assertEquals(listOf("step_1"), plan.steps[1].dependsOn)
+        val parallel = ToolOrchestrator.buildPlan(parallelIntent, ranked)
+        assertEquals(2, parallel.steps.size)
+        assertTrue(parallel.steps.all { it.dependsOn.isEmpty() })
+
+        val sequential = ToolOrchestrator.buildPlan(
+            ToolOrchestrator.classifyIntent("查询 GitHub 仓库然后读取邮件"), ranked)
+        assertEquals(listOf("step_1"), sequential.steps[1].dependsOn)
+
+        val grouped = ToolOrchestrator.buildPlan(
+            ToolOrchestrator.classifyIntent(
+                "先查仓库然后同时读邮件并且查 issue 再总结"), ranked)
+        assertEquals(listOf("step_1"), grouped.steps[1].dependsOn)
+        assertEquals(listOf("step_1"), grouped.steps[2].dependsOn)
+        assertEquals(listOf("step_2", "step_3"), grouped.steps[3].dependsOn)
     }
 
     @Test fun failedDependencySkipsDependentStep() {

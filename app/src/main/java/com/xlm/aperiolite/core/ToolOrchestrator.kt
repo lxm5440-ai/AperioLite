@@ -169,14 +169,40 @@ object ToolOrchestrator {
         if (rankedCandidates.isEmpty()) {
             return ExecutionPlan(intent, emptyList())
         }
-        val segments = if (intent.isMultiStep) {
-            intent.rawText.split(Regex("(?:然后|接着|并且|同时|再|[；;\\n])+"))
+        val splitPattern = Regex("(然后|接着|并且|同时|再|[；;\\n])+")
+        val rawSegments = if (intent.isMultiStep) {
+            intent.rawText.split(splitPattern)
                 .map { it.trim() }
                 .filter { it.length >= 2 }
                 .take(maxSteps.coerceAtLeast(1))
-        } else {
-            listOf(intent.rawText)
+        } else listOf(intent.rawText)
+        val separators = if (intent.isMultiStep) {
+            splitPattern.findAll(intent.rawText).map { it.value.trim() }.toList()
+        } else emptyList()
+        // 「同时/并且」加入当前并行组；「然后/接着/再/分号」开启下一组，
+        // 下一组依赖上一整组完成，而不是错误地把所有动作串成单链。
+        val dependencies = ArrayList<List<String>>(rawSegments.size)
+        var currentGroup = mutableListOf<String>()
+        var currentGroupBase = emptyList<String>()
+        rawSegments.forEachIndexed { idx, _ ->
+            if (idx == 0) {
+                dependencies += emptyList()
+                currentGroup = mutableListOf("step_1")
+                currentGroupBase = emptyList()
+            } else {
+                val separator = separators.getOrNull(idx - 1).orEmpty()
+                if (separator == "同时" || separator == "并且") {
+                    dependencies += currentGroupBase
+                    currentGroup += "step_${idx + 1}"
+                } else {
+                    val deps = currentGroup.toList()
+                    dependencies += deps
+                    currentGroupBase = deps
+                    currentGroup = mutableListOf("step_${idx + 1}")
+                }
+            }
         }
+        val segments = rawSegments
         val steps = segments.mapIndexed { idx, seg ->
             val segIntent = if (segments.size == 1) intent else classifyIntent(seg)
             val segCandidates = rankedCandidates.filter {
@@ -189,7 +215,7 @@ object ToolOrchestrator {
                 input = seg,
                 domain = primary.domain,
                 risk = primary.risk,
-                dependsOn = if (idx > 0) listOf("step_$idx") else emptyList(),
+                dependsOn = dependencies.getOrElse(idx) { emptyList() },
                 // 只读/分析任务预留同领域备选工具；写入和外部修改不自动换法，
                 // 避免主工具结果不确定时重复产生副作用。
                 fallbackTools = if (segIntent.actionType == ActionType.READ ||
