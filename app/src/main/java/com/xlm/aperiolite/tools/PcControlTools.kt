@@ -881,48 +881,77 @@ private class PcFileOpsTool : PcToolBase(
 
 // ---------- 电脑桌面实时预览 ----------
 
-/** 将经 HMAC 验证的电脑桌面帧保存为 MediaStore 内容 URI，供聊天气泡直接显示。 */
-private fun savePcScreenImage(ctx: Context, bytes: ByteArray): String {
+/** 保存经 HMAC 验证的电脑文件；图片放 Pictures，其它文件放 Downloads。 */
+private fun savePcDownloadedFile(
+    ctx: Context, fileName: String, mimeType: String, bytes: ByteArray
+): Pair<String, Boolean> {
     if (Build.VERSION.SDK_INT < 29)
-        throw IllegalStateException("当前 Android 版本不支持安全保存桌面预览")
-    if (bytes.size < 4 || bytes[0] != 0xFF.toByte() ||
-        bytes[1] != 0xD8.toByte())
-        throw IllegalArgumentException("电脑返回的不是有效 JPEG")
-    val name = "电脑桌面-" + SimpleDateFormat(
-        "yyyyMMdd-HHmmss", Locale.CHINA).format(Date()) + ".jpg"
+        throw IllegalStateException("当前 Android 版本暂不支持安全保存电脑文件")
+    if (bytes.isEmpty() || bytes.size > PcProtocol.FILE_GET_MAX)
+        throw IllegalArgumentException("电脑文件大小无效")
+    val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+        .filterNot { it.isISOControl() }.take(180).ifBlank { "电脑文件" }
+    val imageBytesValid = when (mimeType.lowercase()) {
+        "image/jpeg", "image/jpg" ->
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() &&
+                bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        "image/png" -> bytes.size >= 8 &&
+            bytes.copyOfRange(0, 8).contentEquals(byteArrayOf(
+                0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        "image/gif" -> bytes.size >= 6 &&
+            String(bytes, 0, 6, Charsets.US_ASCII).startsWith("GIF8")
+        "image/webp" -> bytes.size >= 12 &&
+            String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
+        else -> false
+    }
+    val image = mimeType.lowercase().startsWith("image/") && imageBytesValid
     val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+        put(MediaStore.MediaColumns.MIME_TYPE,
+            if (image) mimeType else mimeType.take(100))
         put(MediaStore.MediaColumns.RELATIVE_PATH,
-            Environment.DIRECTORY_PICTURES + "/Aperio")
+            (if (image) Environment.DIRECTORY_PICTURES
+             else Environment.DIRECTORY_DOWNLOADS) + "/Aperio")
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val uri = ctx.contentResolver.insert(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        ?: throw IllegalStateException("无法创建桌面图片")
+    val collection = if (image) MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        else MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    val uri = ctx.contentResolver.insert(collection, values)
+        ?: throw IllegalStateException("无法创建电脑文件")
     try {
         ctx.contentResolver.openOutputStream(uri, "w")?.use {
             it.write(bytes)
             it.flush()
-        } ?: throw IllegalStateException("无法写入桌面图片")
+        } ?: throw IllegalStateException("无法写入电脑文件")
         val publish = ContentValues().apply {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
         if (ctx.contentResolver.update(uri, publish, null, null) != 1)
-            throw IllegalStateException("桌面图片发布失败")
+            throw IllegalStateException("电脑文件发布失败")
         var actualSize = -1L
         ctx.contentResolver.query(uri,
             arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst() && !it.isNull(0)) actualSize = it.getLong(0)
         }
         if (actualSize != bytes.size.toLong())
-            throw IllegalStateException("桌面图片保存校验失败")
-        return uri.toString()
+            throw IllegalStateException("电脑文件保存校验失败")
+        return uri.toString() to image
     } catch (e: Exception) {
         runCatching { ctx.contentResolver.delete(uri, null, null) }
-            .onFailure { AppLog.swallowed("PcControlTools.screen", it) }
+            .onFailure { AppLog.swallowed("PcControlTools.file", it) }
         throw e
     }
+}
+
+/** 将经 HMAC 验证的电脑桌面帧保存为 MediaStore 内容 URI，供聊天气泡直接显示。 */
+private fun savePcScreenImage(ctx: Context, bytes: ByteArray): String {
+    if (bytes.size < 4 || bytes[0] != 0xFF.toByte() ||
+        bytes[1] != 0xD8.toByte())
+        throw IllegalArgumentException("电脑返回的不是有效 JPEG")
+    val name = "电脑桌面-" + SimpleDateFormat(
+        "yyyyMMdd-HHmmss", Locale.CHINA).format(Date()) + ".jpg"
+    return savePcDownloadedFile(ctx, name, "image/jpeg", bytes).first
 }
 
 private class PcScreenTool : PcToolBase(
@@ -1374,9 +1403,9 @@ private class PcClashTool : PcToolBase(
 
 private class PcFileTransferTool : PcToolBase(
     "电脑文件传输", "pc_file_transfer",
-    "取已配对电脑的小文件内容、传文件到电脑、取/设电脑剪贴板图片，" +
-        "如「取电脑文件 ~/Downloads/a.txt」「电脑剪贴板图片」" +
-        "「把电脑图片 ~/Pictures/a.png 设为剪贴板」",
+    "从已配对电脑下载小文件到手机（图片直接显示）、传文件到电脑、" +
+        "取/设电脑剪贴板图片，如「取电脑文件 ~/Downloads/a.txt」" +
+        "「电脑剪贴板图片」「把电脑图片 ~/Pictures/a.png 设为剪贴板」",
     Risk.CONFIRM,
     "没取：告诉我取电脑上哪个文件，或要剪贴板图片"
 ) {
@@ -1410,7 +1439,7 @@ private class PcFileTransferTool : PcToolBase(
             return PcCmd("file-put", "$name|$b64",
                 "传文件到电脑：" + name)
         }
-        // 取电脑文件内容（≤200KB，电脑回 base64）
+        // 取电脑文件（≤200KB），由 run() 使用独立 HMAC 二进制通道回传
         if (listOf("取电脑文件", "拿电脑文件", "读电脑文件",
                 "下载电脑文件").any { it in s }) {
             val path = pcPathInText(s) ?: return PcCmd.refuse(
@@ -1418,6 +1447,37 @@ private class PcFileTransferTool : PcToolBase(
             return PcCmd("file-get", path, "取电脑文件：" + path)
         }
         return null
+    }
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        if (paymentConfirmNeeded(nameEn, text))
+            return ToolResult(false, "这一步未确认，未从电脑取文件")
+        val cmd = parse(unwrapModelText(text), strict = false)
+            ?: return ToolResult(false, usage)
+        if (cmd.refusal.isNotEmpty()) return ToolResult(false, cmd.refusal)
+        if (cmd.kind != "file-get") return super.run(ctx, text)
+        if (Stop.shouldAbort())
+            return ToolResult(false, "已停止，未下载电脑文件")
+        ToolProgress.report("正在从电脑安全下载文件：" + cmd.payload.take(80))
+        val result = PcRelay.fetchFile(Store(ctx), cmd.payload)
+        val bytes = result.bytes
+            ?: return ToolResult(false, result.message)
+        if (Stop.shouldAbort())
+            return ToolResult(false, "已停止，下载完成但未保存到手机")
+        return try {
+            val (uri, image) = savePcDownloadedFile(
+                ctx, result.fileName, result.mimeType, bytes)
+            val destination = if (image) "Pictures/Aperio" else "Downloads/Aperio"
+            val display = result.fileName.take(100)
+            ToolResult(true, "已从电脑下载「" + display + "」（" +
+                bytes.size + " 字节），保存到手机 " + destination +
+                if (image) "\n[生成图片：" + uri + "]"
+                else "\n文件位置：" + uri)
+        } catch (e: Exception) {
+            AppLog.swallowed("PcControlTools.file", e)
+            ToolResult(false, "电脑文件已取回，但手机保存失败：" +
+                (e.message ?: "存储失败").take(120))
+        }
     }
 }
 
