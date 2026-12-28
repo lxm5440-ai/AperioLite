@@ -12460,9 +12460,11 @@ class MainActivity : ComponentActivity() {
         // 短追问/补充要求必须继承当前任务语境：限定词、任务经验、
         // 普通记忆都使用同一任务查询，避免只拿「继续/还有」做召回。
         // 新的完整问题仍以最新原话为准，防止旧任务约束串入新任务。
-        val continuesRecentTask = lastUserText.length <= 24 ||
+        val continuesRecentTask =
             listOf("继续", "接着", "按刚才", "照之前", "上面那个",
-                "刚才那个", "还有", "另外", "再把", "仍然", "照旧")
+                "刚才那个", "还有", "另外", "再把", "仍然", "照旧",
+                "这个", "那个", "它", "也", "第二个", "第三个",
+                "下一步", "然后", "好", "可以", "对", "不对")
                 .any { it in lastUserText }
         val taskContextQuery = if (continuesRecentTask &&
             skillContextQuery.isNotBlank()) skillContextQuery
