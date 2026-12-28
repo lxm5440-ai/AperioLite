@@ -481,9 +481,8 @@ def _do_mouse(text):
             x = round(nx * (width - 1) / 10000)
             y = round(ny * (height - 1) / 10000)
             return _do_mouse("move %d %d" % (x, y))
-        if action == "tap-rel":
-            # 手机桌面预览经过缩放压缩；传入 0..10000 的归一化坐标，
-            # 在电脑端按当前真实桌面分辨率换算，避免点击偏移。
+        if action in ("tap-rel", "double-tap-rel"):
+            # 归一化坐标点击；双击在电脑端原子完成，避免两条队列命令间隔过长。
             nx, ny = int(parts[1]), int(parts[2])
             if not (0 <= nx <= 10000 and 0 <= ny <= 10000):
                 raise ValueError("归一化坐标必须在 0..10000")
@@ -506,7 +505,15 @@ def _do_mouse(text):
                 return False, "电脑桌面分辨率无效"
             x = round(nx * (width - 1) / 10000)
             y = round(ny * (height - 1) / 10000)
-            return _do_mouse("move-click %d %d %s" % (x, y, button))
+            count = 2 if action == "double-tap-rel" else 1
+            for index in range(count):
+                ok, msg = _do_mouse("move-click %d %d %s" % (x, y, button))
+                if not ok:
+                    return ok, msg
+                if index + 1 < count:
+                    time.sleep(0.09)
+            return True, ("电脑双击操作已完成" if count == 2
+                          else "电脑已%s键点击" % button)
         if action == "move":
             x, y = coords()
             if core.IS_WIN:

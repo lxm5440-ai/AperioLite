@@ -10204,10 +10204,28 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().background(Color.Black)) {
                         val desktopBitmap = screenFrame!!
                         Image(bitmap = desktopBitmap.asImageBitmap(),
-                            contentDescription = "电脑桌面，可点按控制鼠标，长按右键，上下滑动滚动",
+                            contentDescription = "电脑桌面，单击、双击、长按右键、拖拽、滚动和移动鼠标",
                             modifier = Modifier.fillMaxSize()
                                 .pointerInput(desktopBitmap, screenClickButton) {
                                     detectTapGestures(
+                                        onDoubleTap = { point ->
+                                            val scale = minOf(
+                                                size.width.toFloat() / desktopBitmap.width,
+                                                size.height.toFloat() / desktopBitmap.height)
+                                            val drawW = desktopBitmap.width * scale
+                                            val drawH = desktopBitmap.height * scale
+                                            val left = (size.width - drawW) / 2f
+                                            val top = (size.height - drawH) / 2f
+                                            if (point.x in left..(left + drawW) &&
+                                                point.y in top..(top + drawH)) {
+                                                val nx = (((point.x - left) / drawW) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                val ny = (((point.y - top) / drawH) * 10000)
+                                                    .roundToInt().coerceIn(0, 10000)
+                                                sendPcCommand("mouse",
+                                                    "double-tap-rel $nx $ny $screenClickButton", true)
+                                            }
+                                        },
                                         onTap = { point ->
                                             val scale = minOf(
                                                 size.width.toFloat() / desktopBitmap.width,
