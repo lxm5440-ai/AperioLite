@@ -44,7 +44,7 @@ private val cachedRegexAp1PackTools3 by lazy { Regex("(\\d+)\\s*轮") }
 private val cachedRegexAp1PackTools4 by lazy { Regex("「(.+?)」.*(?:改名为|改为|改成)「?(.+?)」?$") }
 private val cachedRegexAp1PackTools5 by lazy { Regex("\\d{4}-\\d{6}-\\d{3}") }
 private val cachedRegexAp1PackTools6 by lazy { Regex("[\\w\\-\\u4e00-\\u9fa5（）()]+\\.[a-zA-Z][a-zA-Z0-9]{0,4}") }
-private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。]+?(?=(?:Authorization(?:[:：=\s]|$)|令牌|密钥|token)|[\s，。]|$)""", RegexOption.IGNORE_CASE) }
+private val cachedRegexAp1PackTools7 by lazy { Regex("""https?://[^\s，。；;]+?(?=(?:Authorization(?=[:：=\s])|令牌(?=[^/]|$)|密钥(?=[^/]|$)|token(?=[:：=\s]))|[\s，。；;]|$)""", RegexOption.IGNORE_CASE) }
 private val cachedRegexAp1PackTools8 by lazy { Regex("""(?i)(?:令牌|密钥)(?:[:：=\s]*)(\S+)|(?:token)(?:[:：=\s]+)(\S+)""") }
 private val cachedRegexAp1PackTools9 by lazy { Regex("\\{.*\\}",
                         RegexOption.DOT_MATCHES_ALL) }
@@ -2071,14 +2071,12 @@ private fun httpTool() = Ap1Tool(
                 val builder = Request.Builder().url(url)
                     .header("User-Agent", "Aperio/1.0")
                 // 头：key: value 形式（在网址之后、正文之前）
-                cachedRegexAp1PackTools11
-                    .findAll(t.substringAfter(url)).forEach { m ->
-                        val k = m.groupValues[1]
-                        if (k.lowercase() !in listOf("http", "https"))
-                            runCatching {
-                                builder.header(k, m.groupValues[2])
-                            }.onFailure { AppLog.swallowed("Ap1PackTools", it) }
-                    }
+                parseHttpHeaderPairs(t.substringAfter(url)).forEach { (k, value) ->
+                    if (k.lowercase() !in listOf("http", "https"))
+                        runCatching {
+                            builder.header(k, value)
+                        }.onFailure { AppLog.swallowed("Ap1PackTools.httpHeader", it) }
+                }
                 when (method) {
                     "GET", "DELETE" ->
                         if (method == "DELETE") builder.delete()
@@ -2105,7 +2103,7 @@ private fun httpTool() = Ap1Tool(
                     if (Stop.shouldAbort())
                         ToolResult(false, "已停止，请求未完成")
                     else ToolResult(false, "请求失败，未完成：" +
-                        (e.message ?: "连不上").take(200))
+                        LogRedact.redact(e.message ?: "连不上").take(200))
                 } finally {
                     unlisten()
                 }
