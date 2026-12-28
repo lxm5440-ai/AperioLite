@@ -189,6 +189,9 @@ class ToolOrchestratorTest {
             assertTrue("distinct call $index should remain available",
                 guard.allow("tool_$index", "parameter_$index").first)
         }
+        val sharedPrefix = "x".repeat(200)
+        assertTrue(guard.allow("same_tool", sharedPrefix + "a").first)
+        assertTrue(guard.allow("same_tool", sharedPrefix + "b").first)
         assertTrue(guard.allow("list_repos", "owner/repo").first)
         assertFalse(guard.allow("list_repos", "owner/repo").first)
     }
