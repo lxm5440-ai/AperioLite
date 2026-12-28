@@ -471,6 +471,11 @@ class LanHandler(BaseHTTPRequestHandler):
             body = body.encode()
         self.send_response(code)
         self.send_header("X-AP2-PC-Version", core.PC_VERSION)
+        if urlparse(self.path).path == "/screen":
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        else:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
         state = getattr(self, "_auth_state", "none")
         self.send_header("X-AP2-Auth", state)
         if state == "hmac-v1":
@@ -504,6 +509,29 @@ class LanHandler(BaseHTTPRequestHandler):
             self._send(200, "电脑在线：" + platform.node())
         elif path == "/capabilities":
             self._send(200, core.execute("capabilities", "")[1])
+        elif path == "/screen":
+            # 独立于命令队列的桌面预览：按需采集，不落盘；响应由 _send 做 HMAC 签名。
+            try:
+                from io import BytesIO
+                from PIL import ImageGrab
+                image = ImageGrab.grab().convert("RGB")
+                image.thumbnail((1600, 1200))
+                buf = BytesIO()
+                image.save(buf, format="JPEG", quality=68, optimize=True)
+                payload = buf.getvalue()
+                if len(payload) > 2 * 1024 * 1024:
+                    image.thumbnail((1280, 960))
+                    buf = BytesIO()
+                    image.save(buf, format="JPEG", quality=55, optimize=True)
+                    payload = buf.getvalue()
+                if not payload or len(payload) > 2 * 1024 * 1024:
+                    self._send(413, "屏幕画面过大，已拒绝发送")
+                else:
+                    self._send(200, payload)
+            except ImportError:
+                self._send(503, "电脑端缺少 Pillow，无法采集桌面")
+            except Exception as exc:
+                self._send(503, "桌面采集失败（确认电脑有活动桌面）：" + str(exc)[:160])
         else:
             self._send(404, "没有这个地址")
 
