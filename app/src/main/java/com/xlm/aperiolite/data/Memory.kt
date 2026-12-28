@@ -304,13 +304,13 @@ object AutoMemory {
             var total = 0
             val kept = mutableListOf<String>()
             for (item in instructions) {
-                if (total + item.text.length > 1_200 &&
+                if (total + item.text.length > HINT_MAX_CHARS &&
                     kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
             // 自动提取的说法只是参考、不是用户亲手定的
             // 限定词；当前说法和限定词都优先于它
-            parts += "长期记忆（当前说法>限定词>记忆）：" + kept.joinToString("；") + "。" +
+            parts += "长期记忆（当前说法优先；与记忆冲突时以限定词为准）：" + kept.joinToString("；") + "。" +
                 (if (kept.size < instructions.size)
                     "（另有 " + (instructions.size - kept.size) +
                         " 条未带入）" else "")

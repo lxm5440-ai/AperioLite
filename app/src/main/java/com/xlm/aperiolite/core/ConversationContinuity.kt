@@ -9,7 +9,7 @@ import com.xlm.aperiolite.data.Msg
  * 避免把「打开微信」这类短但完整的命令污染成上一件事。
  */
 object ConversationContinuity {
-    private const val STALE_AFTER_MS = 4 * 60 * 60 * 1000L
+    private const val STALE_AFTER_MS = 2 * 60 * 60 * 1000L
     private const val MAX_TASK_CHARS = 960
     private const val MAX_PROGRESS_CHARS = 1_800
 

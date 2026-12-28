@@ -150,8 +150,9 @@ fun historyForModel(
     // 整体后移，400 条窗口是平方级搬移。
     val picked = ArrayDeque<Msg>()
     // 预留独立摘要预算，避免对话刚满时 remaining < 120 导致早期上下文被静默跳过。
-    val reserveForAnchor = if (autoCompactDropped && preamble.isEmpty() && merged.size > 4) {
-        (maxChars / 8).coerceIn(400, 2_400)
+    val reserveForAnchor = if (autoCompactDropped && preamble.isEmpty() &&
+        merged.size > 4 && maxChars >= 800) {
+        minOf((maxChars / 8).coerceAtLeast(400), 2_400, maxChars / 3)
     } else 0
     val usableForPicked = (maxChars - preambleChars - reserveForAnchor).coerceAtLeast(0)
     var remaining = usableForPicked
@@ -176,7 +177,8 @@ fun historyForModel(
     // 强制保留最初目标、关键要求与早先结论，避免长对话断片。
     val autoAnchor = if (autoCompactDropped && preamble.isEmpty() && picked.size < merged.size) {
         val droppedCount = merged.size - picked.size
-        val anchorBudget = (reserveForAnchor + remaining).coerceIn(240, 2_400)
+        val usedChars = preambleChars + picked.sumOf { it.text.length }
+        val anchorBudget = (maxChars - usedChars).coerceAtLeast(0)
         if (droppedCount >= 1 && anchorBudget >= 120) {
             val dropped = merged.subList(0, droppedCount)
             val sb = StringBuilder("【早期对话压缩摘要（共折叠 ").append(droppedCount).append(" 条）】")
@@ -197,7 +199,7 @@ fun historyForModel(
                     sb.append(line)
                 }
             }
-            if (sb.length > 36) listOf(Msg("user", sb.toString())) else emptyList()
+            if (sb.length > 36) listOf(Msg("user", sb.toString().take(anchorBudget))) else emptyList()
         } else emptyList()
     } else emptyList()
     return preamble + autoAnchor + picked
@@ -215,14 +217,16 @@ object ContextBudget {
     fun limitChars(model: String): Int {
         val m = model.trim().lowercase()
         return when {
-            m.isEmpty() -> 64_000
+            m.isEmpty() -> 48_000
             "glm-5" in m || "1m" in m || "1000k" in m || "gemini-2.5" in m || "gemini-3" in m -> 500_000
-            "doubao-seed" in m || "qwen3" in m || "kimi-k2" in m || "gpt-5" in m || "claude-4" in m || "sonnet-4" in m || "opus-4" in m -> 200_000
+            "doubao-seed" in m -> 160_000
+            "qwen3" in m || "kimi-k2" in m || "gpt-5" in m || "claude-4" in m || "sonnet-4" in m || "opus-4" in m -> 200_000
             "glm-4.7" in m || "glm-4-long" in m || "moonshot-v1-128k" in m ||
                 "deepseek" in m || "gpt-4o" in m || "gpt-4.1" in m || "o3" in m || "o4" in m ||
                 "claude" in m || "gemini" in m -> 128_000
+            "glm-4-flash" in m -> 80_000
             "glm-4" in m || "qwen" in m || "gpt-4" in m -> 100_000
-            else -> 64_000
+            else -> 48_000
         }
     }
 

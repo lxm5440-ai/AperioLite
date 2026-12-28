@@ -564,7 +564,7 @@ object AutoToolRouter {
                 .put("content", headTail(
                     if (m.role == "tool")
                         "【工具观察】" + clean else clean,
-                    if (isToolObs) 12000 else 1500)))
+                    if (isToolObs) 12000 else 800)))
         }
         arr.put(JSONObject().put("role", "user").put("content", userText))
         applyDisambiguation(compactTools)
