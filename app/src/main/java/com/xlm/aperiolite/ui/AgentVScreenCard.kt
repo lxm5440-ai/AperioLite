@@ -73,7 +73,7 @@ internal fun AgentVScreenCard() {
                     status = "已校验新版 v" + result.version + "（" +
                         (if (result.viaPatch) "增量包" else "完整包") +
                         "），正在打开系统安装器…"
-                    val error = AgentVScreenUpdater.install(context, result.apk)
+                    val error = AgentVScreenUpdater.install(context, result.apk, result.sha256)
                     if (error != null) status = error
                 }
             }

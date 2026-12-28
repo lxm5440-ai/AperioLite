@@ -33,7 +33,7 @@ internal object AgentVScreenUpdater {
     data class Installed(val version: String, val code: Long)
     sealed class Result {
         data class Latest(val version: String) : Result()
-        data class Ready(val version: String, val apk: File, val viaPatch: Boolean, val bytes: Long) : Result()
+        data class Ready(val version: String, val apk: File, val viaPatch: Boolean, val bytes: Long, val sha256: String) : Result()
         data class Failed(val message: String) : Result()
     }
     private data class Manifest(
@@ -95,23 +95,28 @@ internal object AgentVScreenUpdater {
                 output.delete()
                 return Result.Failed("副屏 APK 的包名、版本或固定签名证书校验失败，已阻止安装。")
             }
-            Result.Ready(m.version, output, patched, if (patched) m.patchSize else m.apkSize)
+            Result.Ready(m.version, output, patched, if (patched) m.patchSize else m.apkSize, m.apkSha)
         } catch (e: Exception) {
             AppLog.swallowed("AgentVScreenUpdater", e)
             Result.Failed("检查副屏更新失败：" + (e.message ?: e.javaClass.simpleName))
         }
     }
 
-    fun install(ctx: Context, apk: File): String? {
+    fun install(ctx: Context, apk: File, expectedSha256: String): String? {
         val dir = File(ctx.cacheDir, "update").canonicalFile
         if (!apk.isFile || !apk.canonicalPath.startsWith(dir.path + File.separator))
             return "安装文件路径不正确，已阻止安装。"
+        if (expectedSha256.length != 64 || !sha256(apk).equals(expectedSha256, true))
+            return "安装前 APK SHA-256 复验失败，已阻止安装。"
         val pm = ctx.packageManager
         val info = runCatching { pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES) }.getOrNull()
             ?: return "无法读取副屏 APK。"
         val certs = info.signingInfo?.apkContentsSigners?.map { sha256(it.toByteArray()) }.orEmpty()
         if (info.packageName != PACKAGE || !hasPinnedSigner(certs))
             return "副屏 APK 固定签名校验失败，已阻止安装。"
+        val installedNow = installed(ctx)
+        if (installedNow != null && info.longVersionCode <= installedNow.code)
+            return "检测到已安装版本不低于待安装包，已阻止降级覆盖。"
         if (!pm.canRequestPackageInstalls()) {
             runCatching {
                 ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
