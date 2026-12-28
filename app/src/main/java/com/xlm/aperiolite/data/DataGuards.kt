@@ -355,6 +355,16 @@ object MediaGenSupport {
         return m.isNotEmpty() && videoHints.any { it in m }
     }
 
+    /**
+     * 仅将已知确实提供参考图编辑端点的组合标为可用。
+     * 文生图能力不能推导出图生图能力；未知兼容站点不猜接口。
+     */
+    fun supportsReferenceImageEdit(baseUrl: String, model: String): Boolean {
+        val m = model.trim().lowercase()
+        return HostGuard.isOpenAi(baseUrl) &&
+            (m == "gpt-image-1" || m.startsWith("gpt-image-1-"))
+    }
+
     /** 这家供应商账号默认能调的生成模型（免费/便宜优先）；没有就 null，不乱猜。
      *  供应商只认 host 精确匹配，地址里含域名子串不算这家。 */
     fun providerDefault(baseUrl: String, video: Boolean): String? =
