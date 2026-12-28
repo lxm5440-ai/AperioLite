@@ -809,6 +809,9 @@ object DirectRouter {
                 }
         }
         if (name.isEmpty() || name.length > 20) return false
+        // 「打开了」「开启了」「启动好了」等完成态/语气确认不是应用名，交给模型结合上下文理解
+        val statusParticles = setOf("了", "过", "好", "完", "着", "到", "没", "吗", "呢", "吧", "啊", "呀", "啦", "嘛", "哈", "嗯", "哦", "好了", "完了")
+        if (name in statusParticles || (name.length == 1 && name.all { it in "了过好完着到没吗呢吧啊呀啦嘛哈嗯哦" })) return false
         if (name.any { it in "，。；：、？?！! " }) return false
         if ("的" in name || name in SYSTEM_ENTRY_NAMES) return false
         if (SECOND_ACTION_WORDS.any { it in name }) return false

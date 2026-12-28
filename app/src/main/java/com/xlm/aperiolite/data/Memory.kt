@@ -296,7 +296,7 @@ object AutoMemory {
         if (memories.isEmpty()) return ""
         // 长期指令常驻：以前只在关键词撞上时才喂，用户交代的规矩经常被模型漏掉
         val instructions = memories.filter { isInstruction(it.text) }
-            .sortedByDescending { it.createdAt }.take(8)
+            .sortedByDescending { it.createdAt }.take(12)
         val facts = relevant(query, memories)
             .filter { it !in instructions }
         val parts = mutableListOf<String>()
@@ -304,15 +304,13 @@ object AutoMemory {
             var total = 0
             val kept = mutableListOf<String>()
             for (item in instructions) {
-                if (total + item.text.length > 700 &&
+                if (total + item.text.length > 1_200 &&
                     kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
             // 自动提取的说法只是参考、不是用户亲手定的
             // 限定词；当前说法和限定词都优先于它
-            parts += "记忆里的长期说法（自动提取的参考，可能过时；" +
-                "与限定词冲突时以限定词为准，与用户刚说的冲突时" +
-                "以刚说的为准）：" + kept.joinToString("；") + "。" +
+            parts += "长期记忆（当前说法>限定词>记忆）：" + kept.joinToString("；") + "。" +
                 (if (kept.size < instructions.size)
                     "（另有 " + (instructions.size - kept.size) +
                         " 条未带入）" else "")
@@ -325,9 +323,7 @@ object AutoMemory {
                     kept.isNotEmpty()) break
                 kept += item.text; total += item.text.length
             }
-            parts += "相关用户记忆（事实参考，可能过时；" +
-                "与限定词冲突时以限定词为准，与用户刚说的冲突时" +
-                "以刚说的为准）：" + kept.joinToString("；") + "。" +
+            parts += "相关记忆（可能过时，以当前说法为准）：" + kept.joinToString("；") + "。" +
                 (if (kept.size < facts.size)
                     "（另有 " + (facts.size - kept.size) +
                         " 条未带入）" else "")

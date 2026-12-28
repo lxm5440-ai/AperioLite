@@ -84,9 +84,10 @@ internal fun compactToolHistory(text: String): String {
             t.startsWith("Caused by:") ||
             cachedRegexDataGuards2.matches(t)
     }.joinToString("\n").trim()
-    return if (noStack.length <= 600) noStack
-    else noStack.take(600) +
-        "\n…（工具原始输出已折叠，只保留摘要；完整结果在对话记录里）"
+    return if (noStack.length <= 2_000) noStack
+    else noStack.take(1_200) +
+        "\n…（中间已折叠，保留首尾关键结果；完整结果在对话记录里）\n" +
+        noStack.takeLast(720)
 }
 
 fun historyForModel(
@@ -148,8 +149,12 @@ fun historyForModel(
     // ArrayDeque 头插 O(1)：以前 MutableList.add(0) 每装一条
     // 整体后移，400 条窗口是平方级搬移。
     val picked = ArrayDeque<Msg>()
-    // 前导占的额度先扣掉，装不下时宁可少带旧消息也不丢前导
-    var remaining = (maxChars - preambleChars).coerceAtLeast(0)
+    // 预留独立摘要预算，避免对话刚满时 remaining < 120 导致早期上下文被静默跳过。
+    val reserveForAnchor = if (autoCompactDropped && preamble.isEmpty() && merged.size > 4) {
+        (maxChars / 8).coerceIn(400, 2_400)
+    } else 0
+    val usableForPicked = (maxChars - preambleChars - reserveForAnchor).coerceAtLeast(0)
+    var remaining = usableForPicked
     for (m in merged.asReversed()) {
         when {
             m.text.length <= remaining -> {
@@ -167,28 +172,28 @@ fun historyForModel(
     // 只剩助手消息（续写场景）就保留
     while (picked.size > 1 && picked.first().role == "assistant")
         picked.removeFirst()
-    // 若没有显式前导且超额丢掉了较早的对话，在本地零延迟压缩一条轻量锚点，
-    // 保留最初目标与近期被挤掉的关键要求，避免静默丢失长对话脉络。
+    // 若没有显式前导且超额丢掉了较早的对话，在本地零延迟压缩一条高密度锚点，
+    // 强制保留最初目标、关键要求与早先结论，避免长对话断片。
     val autoAnchor = if (autoCompactDropped && preamble.isEmpty() && picked.size < merged.size) {
         val droppedCount = merged.size - picked.size
-        val anchorBudget = (maxChars / 5).coerceIn(240, 1_200)
-        if (droppedCount >= 2 && remaining >= 120) {
+        val anchorBudget = (reserveForAnchor + remaining).coerceIn(240, 2_400)
+        if (droppedCount >= 1 && anchorBudget >= 120) {
             val dropped = merged.subList(0, droppedCount)
             val sb = StringBuilder("【早期对话压缩摘要（共折叠 ").append(droppedCount).append(" 条）】")
             val firstUser = dropped.firstOrNull { it.role == "user" }
             if (firstUser != null) {
-                sb.append("\n最初目标：").append(capText(firstUser.text.replace('\n', ' '), 180))
+                sb.append("\n最初目标：").append(capText(firstUser.text.replace('\n', ' '), 240))
             }
-            val recentDroppedUsers = dropped.filter { it.role == "user" && it !== firstUser }.takeLast(3)
+            val recentDroppedUsers = dropped.filter { it.role == "user" && it !== firstUser }.takeLast(5)
             for (u in recentDroppedUsers) {
-                val line = "\n早先要求：" + capText(u.text.replace('\n', ' '), 140)
-                if (sb.length + line.length > minOf(anchorBudget, remaining)) break
+                val line = "\n早先要求：" + capText(u.text.replace('\n', ' '), 180)
+                if (sb.length + line.length > anchorBudget) break
                 sb.append(line)
             }
             val lastDroppedAssist = dropped.lastOrNull { it.role == "assistant" }
             if (lastDroppedAssist != null) {
-                val line = "\n早先结论：" + capText(lastDroppedAssist.text.replace('\n', ' '), 180)
-                if (sb.length + line.length <= minOf(anchorBudget, remaining)) {
+                val line = "\n早先结论：" + capText(lastDroppedAssist.text.replace('\n', ' '), 280)
+                if (sb.length + line.length <= anchorBudget) {
                     sb.append(line)
                 }
             }
@@ -210,13 +215,14 @@ object ContextBudget {
     fun limitChars(model: String): Int {
         val m = model.trim().lowercase()
         return when {
-            m.isEmpty() -> 48_000
-            "glm-5" in m || "1m" in m || "1000k" in m -> 500_000
-            "doubao-seed" in m || "qwen3" in m || "kimi-k2" in m -> 160_000
-            "glm-4.7" in m || "glm-4-long" in m || "moonshot-v1-128k" in m -> 120_000
-            "glm-4" in m || "deepseek" in m || "qwen" in m ||
-                "gpt-4" in m || "claude" in m || "gemini" in m -> 80_000
-            else -> 48_000
+            m.isEmpty() -> 64_000
+            "glm-5" in m || "1m" in m || "1000k" in m || "gemini-2.5" in m || "gemini-3" in m -> 500_000
+            "doubao-seed" in m || "qwen3" in m || "kimi-k2" in m || "gpt-5" in m || "claude-4" in m || "sonnet-4" in m || "opus-4" in m -> 200_000
+            "glm-4.7" in m || "glm-4-long" in m || "moonshot-v1-128k" in m ||
+                "deepseek" in m || "gpt-4o" in m || "gpt-4.1" in m || "o3" in m || "o4" in m ||
+                "claude" in m || "gemini" in m -> 128_000
+            "glm-4" in m || "qwen" in m || "gpt-4" in m -> 100_000
+            else -> 64_000
         }
     }
 
@@ -1064,8 +1070,8 @@ object ZeroActionGuard {
         "^(好的|好|没问题|收到|明白|知道了|可以|行|嗯|哦|ok|OK)" +
             "[，。！!~～ ]*$")
     private val promise = Regex(
-        "(我来|我这就|马上|这就|稍等|请稍等|正在为你|正在为您)" +
-            "[^。！？\\n]{0,24}(处理|删除|打开|发送|设置|清理|生成|下载|安装|办|弄)")
+        "(我来|我这就|我现在|顺手|马上|这就|稍等|请稍等|正在为你|正在为您)" +
+            "[^。！？\\n]{0,28}(处理|删除|打开|发送|设置|清理|生成|下载|安装|定位|查准|查询|查一下|再查|看看|办|弄)")
     private val honestBlock = listOf(
         "办不了", "不能", "无法", "没权限", "没有权限", "需要你",
         "未执行", "没办成", "我先不乱动", "没有真正", "纯聊天模型", "切换支持工具")
@@ -1094,7 +1100,9 @@ object ZeroActionGuard {
         if (!isWriteTask(userText)) return Verdict.ALLOW
         val claim = FakeToolCallGuard.looksLike(r, userText) ||
             FakeToolCallGuard.containsCompletionClaim(r, userText)
-        val emptyPromise = shortAck.matches(r) || promise.containsMatchIn(r)
+        val trailingColonPromise = (r.endsWith("：") || r.endsWith(":")) && r.length <= 80 &&
+            listOf("我", "现在", "这就", "马上", "重新", "顺手", "再查", "定位", "查询", "看看").any { it in r }
+        val emptyPromise = shortAck.matches(r) || promise.containsMatchIn(r) || trailingColonPromise
         if (!claim && !emptyPromise) return Verdict.ALLOW
         // 明说办不了/问清缺口是诚实回答，不驳回；但已声称办成的除外
         if (!claim && honestBlock.any { it in r }) return Verdict.ALLOW
