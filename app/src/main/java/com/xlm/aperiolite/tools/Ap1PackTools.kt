@@ -440,22 +440,85 @@ internal fun parseSkillMarkdown(md: String): SkillDraft {
 }
 
 /** MCP 响应解析：纯 JSON 或 SSE（data: 行）都认，取带 result/error 的。 */
-internal fun parseMcpResponse(raw: String): JSONObject? {
-    val s = raw.trim()
-    if (s.isEmpty()) return null
-    runCatching { JSONObject(s) }.getOrNull()?.let { return it }
-    var last: JSONObject? = null
-    s.lineSequence().forEach { line ->
-        val t = line.trim()
-        if (t.startsWith("data:")) {
-            val payload = t.removePrefix("data:").trim()
-            runCatching { JSONObject(payload) }.getOrNull()?.let { o ->
-                if (o.has("result") || o.has("error")) last = o
-                else if (last == null) last = o
-            }
+internal data class McpAddInput(
+    val name: String,
+    val url: String,
+    val token: String,
+    val error: String = ""
+)
+
+internal fun parseMcpAddInput(raw: String): McpAddInput {
+    val text = raw.trim()
+    val urlMatch = Regex("""https?://[^\s，。；;]+""", RegexOption.IGNORE_CASE)
+        .find(text) ?: return McpAddInput("", "", "", "缺少 MCP 地址")
+    var urlPart = urlMatch.value.trimEnd('。', ',', '，', ';', '；', ')', '）', '】', '」')
+    var token = ""
+    var markerSeen = false
+    val marker = Regex("""(?i)(?:令牌|密钥|token)(?:[:：=\s]*)(.*)$""")
+    val inUrl = marker.find(urlPart)
+    if (inUrl != null) {
+        markerSeen = true
+        token = inUrl.groupValues[1].trim().trimEnd('。', ',', '，', ';', '；')
+        urlPart = urlPart.substring(0, inUrl.range.first)
+    } else {
+        val suffix = text.substring(urlMatch.range.last + 1)
+        val after = marker.find(suffix)
+        if (after != null) {
+            markerSeen = true
+            token = after.groupValues[1].trim().trimEnd('。', ',', '，', ';', '；')
         }
     }
-    return last
+    if (urlPart.isBlank()) return McpAddInput("", "", "", "MCP 地址为空或格式不完整")
+    if (markerSeen && token.isBlank())
+        return McpAddInput("", urlPart, "", "令牌标记后缺少令牌内容")
+    var name = text.substring(0, urlMatch.range.first)
+    listOf("添加MCP", "添加mcp", "新建MCP", "添加", "新建", "MCP", "mcp")
+        .forEach { name = name.replace(it, " ") }
+    name = name.trim().trim('「', '」', '：', ':', ' ')
+    if (name.isBlank()) name = runCatching {
+        java.net.URI(urlPart).host.orEmpty()
+    }.getOrDefault("")
+    return McpAddInput(name, urlPart, token)
+}
+
+internal fun parseMcpResponse(raw: String, expectedId: Int? = null): JSONObject? {
+    val s = raw.trim()
+    if (s.isEmpty()) return null
+    fun matches(o: JSONObject): Boolean {
+        if (!o.has("result") && !o.has("error")) return false
+        if (expectedId == null) return true
+        val id = o.opt("id") ?: return false
+        return id.toString() == expectedId.toString()
+    }
+    runCatching { JSONObject(s) }.getOrNull()?.let {
+        return if (matches(it)) it else null
+    }
+    val dataLines = mutableListOf<String>()
+    val events = mutableListOf<String>()
+    s.lineSequence().forEach { line ->
+        if (line.isEmpty()) {
+            if (dataLines.isNotEmpty()) {
+                events += dataLines.joinToString("\n")
+                dataLines.clear()
+            }
+        } else if (line.startsWith("data:")) {
+            dataLines += line.removePrefix("data:").removePrefix(" ").trimEnd()
+        }
+    }
+    if (dataLines.isNotEmpty()) events += dataLines.joinToString("\n")
+    return events.asReversed().firstNotNullOfOrNull { payload ->
+        runCatching { JSONObject(payload) }.getOrNull()?.takeIf(::matches)
+    }
+}
+
+internal fun mcpFailureDetail(error: Throwable): String {
+    val chain = generateSequence(error) { it.cause }.take(4).toList()
+    val type = chain.firstOrNull()?.javaClass?.simpleName
+        ?.takeIf { it.isNotBlank() } ?: "Exception"
+    val messages = chain.mapNotNull { it.message?.trim()?.takeIf { m -> m.isNotBlank() } }
+        .distinct().joinToString("；")
+    val detail = type + if (messages.isNotBlank()) "：" + messages else ""
+    return LogRedact.redact(detail).take(420)
 }
 
 /**
@@ -1669,7 +1732,12 @@ internal object McpClient {
                 if (!r.isSuccessful) throw IllegalStateException(
                     "MCP服务器返回 HTTP " + r.code + "：" +
                         raw.take(200))
-                return parseMcpResponse(raw) to newSession
+                val parsed = parseMcpResponse(raw, id)
+                if (parsed == null) throw IllegalStateException(
+                    "MCP 响应不是有效 JSON/SSE，或没有匹配 JSON-RPC id=$id 的 result/error；Content-Type=" +
+                        (r.header("Content-Type") ?: "未提供") +
+                        "；响应摘要=" + LogRedact.redact(raw).take(180))
+                return parsed to newSession
             }
         } finally {
             unlisten()
@@ -1791,14 +1859,13 @@ private fun mcpTool() = Ap1Tool(
                     "- " + it.name + " · " + it.url + if (it.enabled) "" else "（停用）"
                 })
             "添加" in t || "新建" in t -> {
-                val url = cachedRegexAp1PackTools7.find(t)?.value
-                if (url == null) ToolResult(false, "没添加：还缺 MCP 服务器地址，把地址发我就行")
+                val parsed = parseMcpAddInput(t)
+                if (parsed.error.isNotBlank()) ToolResult(false,
+                    "MCP 添加参数错误，未发起连接：" + parsed.error)
                 else {
-                    val token = cachedRegexAp1PackTools8.find(t)?.groupValues?.get(1).orEmpty()
-                    var name = t.substringBefore(url)
-                    listOf("添加MCP", "添加mcp", "新建MCP", "添加", "MCP", "mcp").forEach { name = name.replace(it, " ") }
-                    name = name.trim().trim('「', '」', '：', ':', ' ').ifBlank { HostGuard.hostOf(url) }
-                    val result = McpManager.addServer(ctx, name, url, token, enabled = true, verifyConnection = true)
+                    val name = parsed.name.ifBlank { HostGuard.hostOf(parsed.url) }
+                    val result = McpManager.addServer(ctx, name, parsed.url,
+                        parsed.token, enabled = true, verifyConnection = true)
                     ToolResult(result.ok, result.message)
                 }
             }
@@ -1841,7 +1908,7 @@ private fun mcpTool() = Ap1Tool(
         }
     } catch (e: Exception) {
         if (Stop.shouldAbort()) ToolResult(false, "已停止，MCP未完成")
-        else ToolResult(false, "MCP操作失败，未完成：" + (e.message ?: "连不上服务器").take(300))
+        else ToolResult(false, "MCP操作失败，未完成：" + mcpFailureDetail(e))
     }
 }
 /* ================= 子代理 / 问另一个模型 ================= */
