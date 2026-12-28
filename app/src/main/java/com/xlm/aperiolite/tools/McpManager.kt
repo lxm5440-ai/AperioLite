@@ -384,7 +384,7 @@ object McpManager {
                 ?: """{"type":"object","properties":{}}"""
             McpToolInfo(name.take(80),
                 sanitizeToolDescription(item.optString("description")),
-                required.take(40), schema)
+                required, schema)
         }
     }
 
@@ -449,7 +449,7 @@ object McpManager {
             .put("lastError", lastError.take(200))
             .put("checkedAt", System.currentTimeMillis())
             .put("tools", JSONArray().also { arr ->
-                tools.take(40).forEach { tool ->
+                tools.forEach { tool ->
                     arr.put(JSONObject()
                         .put("name", tool.name.take(80))
                         .put("description", tool.description.take(240))
