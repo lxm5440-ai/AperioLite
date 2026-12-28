@@ -1,6 +1,13 @@
 package com.xlm.aperiolite.tools
 
 import android.content.Context
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.core.PcProtocol
@@ -111,7 +118,7 @@ object PcControlTools {
         PcNetTool(), PcServiceTool(), PcClashTool(), PcUiTool(),
         PcBrowserPcTool(),
         PcVoicePcTool(), PcSyncTool(),
-        PcStatusTool(), PcClipboardTool(), PcControlTool()
+        PcScreenTool(), PcStatusTool(), PcClipboardTool(), PcControlTool()
     )
 }
 
@@ -861,6 +868,95 @@ private class PcFileOpsTool : PcToolBase(
                     "在电脑上打开：" + target.take(60))
             }
         return null
+    }
+}
+
+// ---------- 电脑桌面实时预览 ----------
+
+/** 将经 HMAC 验证的电脑桌面帧保存为 MediaStore 内容 URI，供聊天气泡直接显示。 */
+private fun savePcScreenImage(ctx: Context, bytes: ByteArray): String {
+    if (Build.VERSION.SDK_INT < 29)
+        throw IllegalStateException("当前 Android 版本不支持安全保存桌面预览")
+    if (bytes.size < 4 || bytes[0] != 0xFF.toByte() ||
+        bytes[1] != 0xD8.toByte())
+        throw IllegalArgumentException("电脑返回的不是有效 JPEG")
+    val name = "电脑桌面-" + SimpleDateFormat(
+        "yyyyMMdd-HHmmss", Locale.CHINA).format(Date()) + ".jpg"
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        put(MediaStore.MediaColumns.RELATIVE_PATH,
+            Environment.DIRECTORY_PICTURES + "/Aperio")
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = ctx.contentResolver.insert(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: throw IllegalStateException("无法创建桌面图片")
+    try {
+        ctx.contentResolver.openOutputStream(uri, "w")?.use {
+            it.write(bytes)
+            it.flush()
+        } ?: throw IllegalStateException("无法写入桌面图片")
+        val publish = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        if (ctx.contentResolver.update(uri, publish, null, null) != 1)
+            throw IllegalStateException("桌面图片发布失败")
+        var actualSize = -1L
+        ctx.contentResolver.query(uri,
+            arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) actualSize = it.getLong(0)
+        }
+        if (actualSize != bytes.size.toLong())
+            throw IllegalStateException("桌面图片保存校验失败")
+        return uri.toString()
+    } catch (e: Exception) {
+        runCatching { ctx.contentResolver.delete(uri, null, null) }
+            .onFailure { AppLog.swallowed("PcControlTools.screen", it) }
+        throw e
+    }
+}
+
+private class PcScreenTool : PcToolBase(
+    "电脑桌面预览", "pc_screen",
+    "查看已配对电脑当前桌面画面并直接显示图片，如「查看电脑桌面」" +
+        "「看看电脑屏幕」「电脑实时桌面」；与「截图保存到电脑」区分",
+    Risk.SAFE,
+    "没看到电脑桌面：说「查看电脑桌面」，并确保电脑已在局域网配对且屏幕共享开启"
+) {
+    override fun parse(text: String, strict: Boolean): PcCmd? {
+        val s = stripPolite(text)
+        if (strict && "电脑" !in s) return null
+        if (listOf("截屏", "截图").any { it in s }) return null
+        if (!listOf("查看桌面", "看桌面", "查看屏幕", "看屏幕",
+                "看看电脑屏幕", "电脑桌面", "电脑屏幕", "实时桌面")
+                .any { it in s }) return null
+        return PcCmd("screen-view", "", "获取电脑实时桌面画面")
+    }
+
+    override fun run(ctx: Context, text: String): ToolResult {
+        if (paymentConfirmNeeded(nameEn, text))
+            return ToolResult(false, "未执行：这不是需要付款的操作")
+        if (parse(unwrapModelText(text), strict = false) == null)
+            return ToolResult(false, "没看成：说「查看电脑桌面」")
+        if (Stop.shouldAbort())
+            return ToolResult(false, "已停止，未获取电脑桌面")
+        ToolProgress.report("正在获取电脑桌面画面…")
+        val result = PcRelay.fetchScreen(Store(ctx))
+        val bytes = result.bytes
+            ?: return ToolResult(false, result.message)
+        if (Stop.shouldAbort())
+            return ToolResult(false, "已停止，桌面图片未保存")
+        return try {
+            val uri = savePcScreenImage(ctx, bytes)
+            ToolResult(true, result.message + "（" +
+                (bytes.size / 1024).coerceAtLeast(1) + "KB）\n" +
+                "[生成图片：" + uri + "]")
+        } catch (e: Exception) {
+            AppLog.swallowed("PcControlTools.screen", e)
+            ToolResult(false, "桌面已从电脑取回，但手机保存图片失败：" +
+                (e.message ?: "存储失败").take(100))
+        }
     }
 }
 
