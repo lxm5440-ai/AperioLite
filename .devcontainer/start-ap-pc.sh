@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# 一键启动 AP 电脑端界面（在 Codespaces 终端里运行）
-cd "$(dirname "$0")/../pc" || exit 1
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT/pc" || exit 1
 export DISPLAY="${DISPLAY:-:1}"
-python3 ap2_pc.py
+if [ -f ap2_gui.py ]; then
+  python3 ap2_gui.py
+else
+  python3 ap2_pc.py
+fi

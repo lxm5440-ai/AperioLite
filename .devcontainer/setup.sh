@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-set -e
-# 安装 tkinter 和中文字体（界面中文不乱码）
-sudo apt-get update -qq
-sudo apt-get install -y -qq python3-tk fonts-noto-cjk >/dev/null
-# 桌面一键启动快捷方式
-mkdir -p "$HOME/Desktop"
-cat > "$HOME/Desktop/AP电脑端.desktop" <<'EOF'
+# 容错安装：任何一步失败都不阻断容器创建，能进桌面优先
+sudo apt-get update -qq || true
+sudo apt-get install -y -qq python3-tk fonts-noto-cjk || true
+
+# 桌面一键图标：相对定位仓库根目录，不写死路径
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$HOME/Desktop" || true
+cat > "$HOME/Desktop/AP电脑端.desktop" <<DESKTOP || true
 [Desktop Entry]
 Type=Application
 Name=AP电脑端
-Comment=启动 AP 电脑端界面
-Exec=bash -c "cd /workspaces/AperioLite/pc && DISPLAY=:1 python3 ap2_pc.py"
+Exec=bash -c "cd '$ROOT/pc' && DISPLAY=\${DISPLAY:-:1} python3 ap2_gui.py || DISPLAY=\${DISPLAY:-:1} python3 ap2_pc.py"
 Terminal=false
 Categories=Utility;
-EOF
-chmod +x "$HOME/Desktop/AP电脑端.desktop"
-echo "AP云桌面准备好：打开6080端口的桌面，双击 AP电脑端 图标启动。"
+DESKTOP
+chmod +x "$HOME/Desktop/AP电脑端.desktop" || true
+echo "setup done (容错模式)"
+exit 0

@@ -1,1 +1,23 @@
-{"customizations":{"vscode":{"extensions":[]}},"features":{"ghcr.io/devcontainers/features/desktop-lite:1":{}},"forwardPorts":[6080],"image":"mcr.microsoft.com/devcontainers/universal:2","name":"AP电脑端云测试","portsAttributes":{"6080":{"label":"AP云桌面","onAutoForward":"openBrowser"}},"postCreateCommand":"bash .devcontainer/setup.sh"}
+{
+  "name": "AP电脑端云桌面",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/desktop-lite:1": {}
+  },
+  "forwardPorts": [
+    6080
+  ],
+  "portsAttributes": {
+    "6080": {
+      "label": "云桌面",
+      "onAutoForward": "openBrowser"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh || true",
+  "remoteUser": "vscode",
+  "runArgs": [
+    "--shm-size=1g",
+    "--security-opt",
+    "seccomp=unconfined"
+  ]
+}
