@@ -62,6 +62,8 @@ try:
             assert _r.status == 200, (_path, _r.status)
             assert _r.headers.get("X-AP2-Response-Signature") == _exp, _path
             if _path == "/capabilities":
+                assert _r.headers.get("Content-Type", "").startswith(
+                    "application/json"), _r.headers.get("Content-Type")
                 _caps = json.loads(_body.decode("utf-8"))
                 assert _caps.get("protocol") == pc.ap2_protocol.PROTOCOL_VERSION
                 assert _caps.get("version") == pc.PC_VERSION
