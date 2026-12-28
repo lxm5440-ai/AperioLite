@@ -18,6 +18,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.zip.InflaterInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
 /** On-demand Agent-VScreen update. Certificate pin comes from the VScreen release process. */
 internal object AgentVScreenUpdater {
@@ -38,7 +39,8 @@ internal object AgentVScreenUpdater {
     }
     private data class Manifest(
         val version: String, val code: Long, val apkUrl: String, val apkSize: Long, val apkSha: String,
-        val patchFromCode: Long, val patchFromSha: String, val patchUrl: String, val patchSize: Long, val patchSha: String
+        val certSha: String, val patchFormat: String, val patchFromCode: Long, val patchFromSha: String,
+        val patchUrl: String, val patchSize: Long, val patchSha: String, val patchResultSha: String
     )
 
     fun installed(ctx: Context): Installed? = runCatching {
@@ -57,6 +59,7 @@ internal object AgentVScreenUpdater {
                     "；仓库=" + (rawError ?: "成功") + "。为避免下载错误版本，已停止。")
             if (release.code != raw.code || release.version != raw.version ||
                 release.apkSha != raw.apkSha || release.patchSha != raw.patchSha ||
+                release.patchFormat != raw.patchFormat || release.certSha != raw.certSha ||
                 release.apkUrl != raw.apkUrl) {
                 return Result.Failed("副屏 Release 与仓库 update.json 不一致，已拒绝更新。")
             }
@@ -73,8 +76,12 @@ internal object AgentVScreenUpdater {
                     if (sha256(old) != m.patchFromSha) false else {
                         progress("正在下载增量更新…")
                         download(m.patchUrl, patch, m.patchSize) { progress("正在下载增量更新… " + it + "%") }
-                        sha256(patch) == m.patchSha && applyPatch(old, patch, output, m.apkSize) &&
-                            sha256(output) == m.apkSha
+                        val applied = when (m.patchFormat) {
+                            "bsdiff4" -> applyBsdiff(old, patch, output, m.apkSize)
+                            "AP2PATCH1" -> applyPatch(old, patch, output, m.apkSize)
+                            else -> false
+                        }
+                        sha256(patch) == m.patchSha && applied && sha256(output) == m.apkSha
                     }
                 }.getOrDefault(false)
                 patch.delete()
@@ -137,20 +144,26 @@ internal object AgentVScreenUpdater {
             if (!r.isSuccessful) return null to ("HTTP " + r.code)
             val raw = SharedHttp.limited(r, 256 * 1024) ?: return null to "清单为空"
             val o = JSONObject(raw)
-            val p = o.optJSONObject("patch")
+            val d = o.optJSONObject("delta")
             val m = Manifest(o.optString("versionName"), o.optLong("versionCode"),
                 o.optString("apkUrl"), o.optLong("apkSize"), o.optString("apkSha256").lowercase(),
-                p?.optLong("fromVersionCode") ?: -1, p?.optString("fromSha256")?.lowercase().orEmpty(),
-                p?.optString("url").orEmpty(), p?.optLong("size") ?: 0,
-                p?.optString("sha256")?.lowercase().orEmpty())
+                o.optString("signingCertSha256").lowercase(), d?.optString("format").orEmpty(),
+                d?.optLong("fromVersionCode") ?: -1, d?.optString("fromSha256")?.lowercase().orEmpty(),
+                d?.optString("patchUrl").orEmpty(), d?.optLong("patchSize") ?: 0,
+                d?.optString("patchSha256")?.lowercase().orEmpty(),
+                d?.optString("resultSha256")?.lowercase().orEmpty())
             val validSha: (String) -> Boolean = { v -> v.length == 64 && v.all { c -> c in "0123456789abcdef" } }
             if (m.version.isBlank() || m.code <= 0 || !allowed(m.apkUrl) ||
                 m.apkSize !in 1..(500L * 1024 * 1024) || !validSha(m.apkSha))
                 return null to "清单字段无效"
-            val patchOk = allowed(m.patchUrl) &&
+            if (m.certSha != CERT_SHA256)
+                return null to "副屏清单签名指纹与 AP 固定证书不一致，已拒绝安装"
+            val deltaOk = m.patchFormat in setOf("bsdiff4", "AP2PATCH1") &&
+                allowed(m.patchUrl) &&
                 m.patchSize in 1..minOf(m.apkSize, 100L * 1024 * 1024) &&
-                validSha(m.patchSha) && validSha(m.patchFromSha)
-            (if (patchOk) m else m.copy(patchUrl = "", patchSize = 0)) to null
+                validSha(m.patchSha) && validSha(m.patchFromSha) &&
+                m.patchResultSha == m.apkSha
+            (if (deltaOk) m else m.copy(patchUrl = "", patchSize = 0)) to null
         }
     } catch (e: Exception) { AppLog.swallowed("AgentVScreenUpdater", e); null to (e.message ?: "读取失败") }
 
@@ -220,6 +233,128 @@ internal object AgentVScreenUpdater {
             while (true) { val n = input.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
         }
         return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Apply a standard BSDIFF40/bsdiff4 patch using bounded BZip2 streams. */
+    private fun applyBsdiff(oldApk: File, patchFile: File, output: File, expectedSize: Long): Boolean = runCatching {
+        RandomAccessFile(patchFile, "r").use { patch ->
+            val header = ByteArray(32)
+            patch.readFully(header)
+            check(String(header, 0, 8, Charsets.US_ASCII) == "BSDIFF40") { "bsdiff header" }
+            val controlLength = bsdiffOffset(header, 8)
+            val diffLength = bsdiffOffset(header, 16)
+            val newSize = bsdiffOffset(header, 24)
+            check(controlLength > 0 && diffLength > 0 && newSize == expectedSize &&
+                newSize in 1..(500L * 1024 * 1024))
+            val diffStart = 32L + controlLength
+            val extraStart = diffStart + diffLength
+            check(controlLength <= patch.length() && diffLength <= patch.length() &&
+                extraStart in 33..patch.length())
+            val oldSize = oldApk.length()
+            val ctrl = BZip2CompressorInputStream(FileRangeInputStream(patchFile, 32L, controlLength), true)
+            val diff = BZip2CompressorInputStream(FileRangeInputStream(patchFile, diffStart, diffLength), true)
+            val extra = BZip2CompressorInputStream(FileRangeInputStream(patchFile, extraStart, patch.length() - extraStart), true)
+            ctrl.use { control ->
+                diff.use { differences ->
+                    extra.use { extras ->
+                        RandomAccessFile(oldApk, "r").use { old ->
+                            FileOutputStream(output).use { out ->
+                                val digest = MessageDigest.getInstance("SHA-256")
+                                val ctrlBytes = ByteArray(24)
+                                val diffBytes = ByteArray(64 * 1024)
+                                val oldBytes = ByteArray(64 * 1024)
+                                val extraBytes = ByteArray(64 * 1024)
+                                var oldPos = 0L
+                                var newPos = 0L
+                                var operations = 0
+                                while (newPos < newSize) {
+                                    check(++operations <= 2_000_000)
+                                    readExactly(control, ctrlBytes)
+                                    val addLength = bsdiffOffset(ctrlBytes, 0)
+                                    val copyLength = bsdiffOffset(ctrlBytes, 8)
+                                    val seek = bsdiffOffset(ctrlBytes, 16)
+                                    check(addLength >= 0 && copyLength >= 0 &&
+                                        addLength + copyLength > 0 &&
+                                        addLength <= newSize - newPos &&
+                                        copyLength <= newSize - newPos - addLength)
+                                    var left = addLength
+                                    while (left > 0) {
+                                        val n = minOf(diffBytes.size.toLong(), left).toInt()
+                                        readExactly(differences, diffBytes, n)
+                                        val chunkStart = oldPos + (addLength - left)
+                                        var from = 0
+                                        var source = chunkStart
+                                        if (source < 0) {
+                                            from = minOf(n.toLong(), -source).toInt()
+                                            source += from
+                                        }
+                                        if (from < n && source < oldSize) {
+                                            val count = minOf((n - from).toLong(), oldSize - source).toInt()
+                                            old.seek(source)
+                                            old.readFully(oldBytes, 0, count)
+                                            for (i in 0 until count)
+                                                diffBytes[from + i] = ((diffBytes[from + i].toInt() + oldBytes[i].toInt()) and 255).toByte()
+                                        }
+                                        out.write(diffBytes, 0, n)
+                                        digest.update(diffBytes, 0, n)
+                                        newPos += n
+                                        left -= n
+                                    }
+                                    left = copyLength
+                                    while (left > 0) {
+                                        val n = minOf(extraBytes.size.toLong(), left).toInt()
+                                        readExactly(extras, extraBytes, n)
+                                        out.write(extraBytes, 0, n)
+                                        digest.update(extraBytes, 0, n)
+                                        newPos += n
+                                        left -= n
+                                    }
+                                    oldPos += addLength + seek
+                                    check(oldPos in -oldSize..(oldSize * 2 + newSize))
+                                }
+                                check(newPos == newSize && digest.digest().joinToString("") { "%02x".format(it) } == sha256(output))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }.getOrElse { output.delete(); false }
+
+    private class FileRangeInputStream(file: File, start: Long, length: Long) : InputStream() {
+        private val source = RandomAccessFile(file, "r")
+        private var remaining = length
+        init { source.seek(start) }
+        override fun read(): Int {
+            if (remaining <= 0) return -1
+            val value = source.read()
+            if (value >= 0) remaining--
+            return value
+        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (remaining <= 0) return -1
+            val count = source.read(buffer, offset, minOf(length.toLong(), remaining).toInt())
+            if (count > 0) remaining -= count
+            return count
+        }
+        override fun close() = source.close()
+    }
+
+    private fun bsdiffOffset(bytes: ByteArray, start: Int): Long {
+        var value = bytes[start + 7].toLong() and 0x7f
+        for (i in 6 downTo 0) value = value * 256 + (bytes[start + i].toLong() and 255)
+        return if (bytes[start + 7].toInt() and 0x80 != 0) -value else value
+    }
+
+    private fun readExactly(input: InputStream, bytes: ByteArray) = readExactly(input, bytes, bytes.size)
+    private fun readExactly(input: InputStream, bytes: ByteArray, count: Int) {
+        var offset = 0
+        while (offset < count) {
+            val n = input.read(bytes, offset, count - offset)
+            check(n > 0) { "bsdiff stream truncated" }
+            offset += n
+        }
     }
 
     private fun applyPatch(oldApk: File, patchFile: File, output: File, expectedSize: Long): Boolean = runCatching {

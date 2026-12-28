@@ -97,6 +97,7 @@ dependencies{
  implementation("androidx.compose.material3:material3")
  implementation("androidx.compose.ui:ui")
  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+ implementation("org.apache.commons:commons-compress:1.27.1") // bsdiff4/BZip2 delta patch decoder
  // 协程/StateFlow（技术点 4）：以前只靠 Compose/Work
  // 传递依赖带进来，版本随上游漂移且没声明就用
  // （delay 已在用）。显式声明固定 1.7.3，与现有

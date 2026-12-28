@@ -48,7 +48,8 @@
    "io.github.takahirom.roborazzi:roborazzi": "1.59.0",
    "io.github.takahirom.roborazzi:roborazzi-compose": "1.59.0",
    "androidx.compose.ui:ui-test-junit4": "(bom)",
-   "com.google.mlkit:segmentation-selfie": "16.0.0-beta6"
+   "com.google.mlkit:segmentation-selfie": "16.0.0-beta6",
+   "org.apache.commons:commons-compress": "1.27.1"
   },
   "ciGradle": "8.9",
   "ciJava": "17"
