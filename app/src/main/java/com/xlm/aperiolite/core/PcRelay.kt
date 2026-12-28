@@ -197,7 +197,7 @@ object PcRelay {
                     }
                     store.pcRoute = "lan"
                     store.pcRemoteOnlineAt = System.currentTimeMillis()
-                    ScreenFetchResult(bytes = bytes, message = "实时桌面 · 自动刷新")
+                    ScreenFetchResult(bytes = bytes, message = "电脑桌面画面已取回")
                 }
             } catch (e: Exception) {
                 if (Stop.shouldAbort() || Thread.currentThread().isInterrupted()) {
