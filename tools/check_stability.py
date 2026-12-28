@@ -175,7 +175,8 @@ def scan_sources():
             # 其闸门在工具层上游，不计直调；Tool 实例直调才计
             for m in re.finditer(
                     r"\b(\w+)(?:\(\))?\.run\(\s*ctx\b", code):
-                if m.group(1).endswith("Engine") or m.group(1) == "safe":
+                if (m.group(1).endswith("Engine") or
+                        m.group(1) in {"safe", "super"}):
                     continue
                 if code[max(0, m.start() - 8):m.start()] \
                         .endswith(".safe()"):
