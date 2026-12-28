@@ -35,7 +35,6 @@ class AssistantDecisionTest {
     @Test fun incompleteStreamingMarkerDoesNotConsumeText() {
         assertNull(AssistantDecision.parse("正文 [[AP_DECISION]]{"))
     }
-}
 
     @Test fun sharedPromptRequiresResearchBeforeTwoToFourExecutableChoices() {
         val rule = AssistantDecision.PROMPT_RULE
@@ -45,3 +44,4 @@ class AssistantDecisionTest {
         assertTrue(rule.contains("不得重复确认"))
         assertTrue(rule.contains("不要为了展示卡片而制造选择题"))
     }
+}
