@@ -15,9 +15,21 @@ RUN apt-get update \
       python3 python3-tk python3-cryptography \
       fonts-noto-cjk \
       fluxbox xterm dbus-x11 x11-utils \
-      tigervnc-standalone-server tigervnc-common \
+      tigervnc-standalone-server tigervnc-common tigervnc-tools \
       novnc websockify \
  && rm -rf /var/lib/apt/lists/*
+
+# 构建时逐个验入口/图标/启动脚本用到的命令，缺哪个构建直接失败，
+# 不再等容器起来才发现（vncpasswd 在 tigervnc-tools 里，漏装过一次，
+# 密码文件生成 0 字节、VNC 认证失败）。
+RUN for c in bash mkdir printf chmod rm pgrep sleep echo cat dirname pwd \
+      Xtigervnc vncpasswd fluxbox websockify xterm dbus-launch xdpyinfo \
+      git sudo python3; do \
+      command -v "$c" >/dev/null 2>&1 || { echo "缺命令: $c"; exit 1; }; \
+    done \
+ && [ -f /usr/share/novnc/vnc.html ] || { echo "缺 noVNC 页面"; exit 1; } \
+ && /usr/bin/python3 -c "import tkinter, cryptography" \
+ && echo "桌面命令齐全"
 
 # vscode 用户（Codespaces 约定），免密 sudo
 RUN useradd -m -s /bin/bash -u 1000 vscode \

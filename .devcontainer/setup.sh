@@ -7,8 +7,8 @@ cat > "$HOME/Desktop/AP电脑端.desktop" <<DESKTOP || true
 [Desktop Entry]
 Type=Application
 Name=AP电脑端
-Exec=bash "$ROOT/.devcontainer/start-ap-pc.sh"
-Terminal=true
+Exec=xterm -e bash "$ROOT/.devcontainer/start-ap-pc.sh"
+Terminal=false
 Categories=Utility;
 DESKTOP
 chmod +x "$HOME/Desktop/AP电脑端.desktop" \
