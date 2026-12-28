@@ -309,8 +309,13 @@ object DeviceLink {
                     store.loadPeerDevices().filter { it.id != peer.id } + peer)
                 true to "已连接「" + peer.name + "」，可以传文件/控制/同步"
             }
-        } catch (_: Exception) {
-            false to "连不上 $addr：两台要在同一 WiFi，对方要开设备互连"
+        } catch (e: Exception) {
+            // 配对是一次性邀请码 POST：超时后不能盲目重发，
+            // 主机可能已领取邀请码并生成令牌，只是回执没到手机。
+            false to "配对请求未完成：" +
+                ErrorText.of(e, "网络连接失败") +
+                "。确认两台在同一 Wi-Fi、对方已开启设备互连；" +
+                "若主机邀请码已被消耗，请在主机刷新邀请码后重新配对"
         }
     }
 
