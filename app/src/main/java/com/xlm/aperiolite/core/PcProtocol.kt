@@ -84,7 +84,7 @@ object PcProtocol {
         "notify" to "标题|内容",
         "type-text" to "文本（≤2000字）",
         "key" to "组合键，如 ctrl+c / alt+tab / win+d",
-        "mouse" to "tap-rel x y [left|right|middle] / double-tap-rel x y / drag-rel x1 y1 x2 y2 / move-rel x y / move x y / click [left|right|middle] / move-click x y / scroll n",
+        "mouse" to "tap-rel x y [left|right|middle] / double-tap-rel x y / drag-rel x1 y1 x2 y2 / down-rel x y [left|right|middle] / up-rel [x y] [left|right|middle] / mouse-down [left|right|middle] / mouse-up [left|right|middle] / move-rel x y / move x y / click [left|right|middle] / move-click x y / scroll n",
         "window-list" to "空",
         "kill-process" to "进程名或PID",
         "sysinfo" to "空",

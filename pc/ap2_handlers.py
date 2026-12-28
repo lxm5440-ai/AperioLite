@@ -580,6 +580,48 @@ def _do_mouse(text):
             else:
                 return False, "这台电脑系统不支持操控鼠标（Linux 需装 xdotool）"
             return True, "鼠标已%s键点击" % button
+        if action in ("down-rel", "up-rel", "mouse-down", "mouse-up"):
+            is_down = action in ("down-rel", "mouse-down")
+            button = "left"
+            if action in ("down-rel", "up-rel") and len(parts) >= 3:
+                nx, ny = int(parts[1]), int(parts[2])
+                if not (0 <= nx <= 10000 and 0 <= ny <= 10000):
+                    raise ValueError("归一化坐标必须在 0..10000")
+                if len(parts) > 3:
+                    button = parts[3]
+                if core.IS_WIN:
+                    import ctypes
+                    user32 = ctypes.windll.user32
+                    width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+                    x = round(nx * (width - 1) / 10000)
+                    y = round(ny * (height - 1) / 10000)
+                    user32.SetCursorPos(x, y)
+                elif shutil.which("xdotool"):
+                    rc, out = core.run_cmd(["xdotool", "getdisplaygeometry"])
+                    if rc != 0:
+                        return False, "读取桌面分辨率失败：" + out.strip()[:160]
+                    dims = out.strip().split()
+                    x = round(nx * (int(dims[0]) - 1) / 10000)
+                    y = round(ny * (int(dims[1]) - 1) / 10000)
+                    core.run_cmd(["xdotool", "mousemove", str(x), str(y)])
+            elif len(parts) > 1 and parts[1] in ("left", "right", "middle"):
+                button = parts[1]
+            if button not in ("left", "right", "middle"):
+                return False, "按键只能 left/right/middle"
+            if core.IS_WIN:
+                import ctypes
+                flags = {"left": (0x02, 0x04), "right": (0x08, 0x10),
+                         "middle": (0x20, 0x40)}[button]
+                ctypes.windll.user32.mouse_event(flags[0] if is_down else flags[1], 0, 0, 0, 0)
+            elif shutil.which("xdotool"):
+                btn_code = {"left": "1", "middle": "2", "right": "3"}[button]
+                cmd = "mousedown" if is_down else "mouseup"
+                rc, out = core.run_cmd(["xdotool", cmd, btn_code])
+                if rc != 0:
+                    return False, ("按下失败：" if is_down else "松开失败：") + out.strip()[:200]
+            else:
+                return False, "这台电脑系统不支持按住/松开鼠标（Linux 需装 xdotool）"
+            return True, "鼠标已%s%s键" % ("按住" if is_down else "松开", button)
         if action == "scroll":
             n = int(parts[1]) if len(parts) > 1 else 3
             if not (-50 <= n <= 50) or n == 0:

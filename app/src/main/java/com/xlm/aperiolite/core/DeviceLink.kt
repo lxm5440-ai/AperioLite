@@ -904,6 +904,32 @@ object DeviceLink {
                        kind: String, text: String): Pair<Boolean, String> {
         return try {
             when (kind) {
+                "ping" -> {
+                    true to "在线：${myName(store)} (${System.currentTimeMillis()})"
+                }
+                "battery" -> {
+                    val pct = batteryPercent(ctx)
+                    if (pct in 0..100) true to "对方电量：${pct}%"
+                    else false to "读取对方电量失败"
+                }
+                "device-info", "status" -> {
+                    true to statusText(ctx, store)
+                }
+                "list-apps" -> {
+                    val pm = ctx.packageManager
+                    val launchIntent = android.content.Intent(
+                        android.content.Intent.ACTION_MAIN, null
+                    ).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                    val labels = pm.queryIntentActivities(launchIntent, 0)
+                        .mapNotNull { ri ->
+                            ri.loadLabel(pm)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                        }
+                        .distinct()
+                        .sorted()
+                        .take(40)
+                    if (labels.isEmpty()) false to "未读到对方可启动应用列表"
+                    else true to "对方常用应用（共 ${labels.size} 个）：" + labels.joinToString("、")
+                }
                 "notify" -> {
                     if (text.isBlank()) false to "通知内容是空的"
                     else if (notify(ctx, "来自「" + fromName + "」", text))
