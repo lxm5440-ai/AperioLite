@@ -697,7 +697,7 @@ from ap2_transport import (
     _lan_legacy_log_at, _lan_derive_key, _lan_canonical, _lan_sign,
     _lan_sign_response, _lan_headers, _lan_nonce_record, _lan_verify,
     _lan_note_fail, LanServer, LanHandler, lan_ips, show_lan_qr, _lock_fh,
-    acquire_single_instance)
+    acquire_single_instance, codespace_public_url)
 
 
 # ---------- execute：统一入口，确认门 + 异常兜底 + 日志 ----------
@@ -1234,17 +1234,6 @@ def _execute_inner(kind, text, confirmed):
 REMOTE_STATUS = {"lan": "未启动", "cloud": "未启动", "pair_code": "",
                  "ips": [], "cloud_url": "", "screen_last_request": 0.0}
 
-def codespace_public_url(port=None):
-    """Codespaces 里拼手机可达的转发地址；不在云电脑返回空。
-    转发域名 https://<codespace>-<port>.app.github.dev，
-    端口须在 .devcontainer 里设 public，手机靠签名+加密鉴权。"""
-    name = os.environ.get("CODESPACE_NAME", "").strip()
-    if not name:
-        return ""
-    domain = os.environ.get(
-        "GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN",
-        "app.github.dev").strip() or "app.github.dev"
-    return "https://%s-%d.%s" % (name, port or LAN_PORT, domain)
 _remote_started = False
 
 def load_remote_config_gui():
