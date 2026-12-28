@@ -220,7 +220,17 @@ object PcRelay {
             (lastError?.message ?: "网络不可达") + "；已自动重试一次")
     }
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
-    fun saveCapabilities(store: Store, caps: JSONArray?, version: String) {
+    fun saveCapabilities(store: Store, caps: JSONArray?, version: String,
+                          protocol: Int? = null) {
+        if (protocol != null) {
+            store.pcRemoteProtocol = protocol
+            if (protocol != PcProtocol.PROTOCOL_VERSION) {
+                // 版本不匹配时清掉旧能力表，不能继续显示过期的电脑快捷入口。
+                store.pcCapabilities = ""
+                if (version.isNotBlank()) store.pcRemoteVersion = version.take(32)
+                return
+            }
+        }
         if (caps == null || caps.length() == 0) return
         // 丢弃电脑端未知 kind，避免旧/异常数据污染手机快捷入口。
         val list = (0 until caps.length()).map { caps.optString(it) }
@@ -234,13 +244,12 @@ object PcRelay {
     fun saveCapabilitiesJson(store: Store, json: String) {
         runCatching {
             val o = JSONObject(json)
-            if (o.has("protocol") &&
-                o.optInt("protocol", -1) != PcProtocol.PROTOCOL_VERSION) {
-                AppLog.log("PcRelay", "电脑协议版本不匹配，未更新能力清单")
-                return@runCatching
-            }
+            val protocol = if (o.has("protocol"))
+                o.optInt("protocol", -1) else null
+            if (protocol != null && protocol != PcProtocol.PROTOCOL_VERSION)
+                AppLog.log("PcRelay", "电脑协议版本不匹配，已清除旧能力清单")
             saveCapabilities(store, o.optJSONArray("capabilities"),
-                o.optString("version"))
+                o.optString("version"), protocol)
         }.onFailure { AppLog.swallowed("PcRelay", it) }
     }
 
@@ -301,7 +310,9 @@ object PcRelay {
                             store.pcRemoteOnlineAt = o.optLong("at")
                             saveCapabilities(store,
                                 o.optJSONArray("capabilities"),
-                                o.optString("version"))
+                                o.optString("version"),
+                                if (o.has("protocol"))
+                                    o.optInt("protocol", -1) else null)
                         }
                     }
                     if (store.pcRoute == "cloud") {
@@ -591,7 +602,7 @@ object PcRelay {
                     if (version.isBlank() || caps.length() == 0 ||
                         (headerVersion != null && headerVersion != version))
                         return null
-                    saveCapabilities(store, caps, version)
+                    saveCapabilities(store, caps, version, remoteProtocol)
                 }
             } catch (e: Exception) {
                 if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
@@ -920,7 +931,9 @@ object PcRelay {
                     hmac(secret, nonce + result + ok))
                     return@use unconfirmed
                 saveCapabilities(store, o.optJSONArray("capabilities"),
-                    o.optString("version"))
+                    o.optString("version"),
+                    if (o.has("protocol"))
+                        o.optInt("protocol", -1) else null)
                 store.pcRoute = "p2p"
                 store.pcRouteLatencyMs = System.currentTimeMillis() - t0
                 ok to result
