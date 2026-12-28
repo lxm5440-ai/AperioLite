@@ -34,7 +34,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
-
 // 常量正则只编译一次；MCP/HTTP 地址和参数边界由独立解析器处理。
 private val cachedRegexAp1PackTools1 by lazy { Regex("(?:/storage/emulated/0|/sdcard)?/[\\w\\-./\\u4e00-\\u9fa5（）()]+|" +
         "(?:Download|Documents|DCIM|Pictures|Movies|Music)/" +
