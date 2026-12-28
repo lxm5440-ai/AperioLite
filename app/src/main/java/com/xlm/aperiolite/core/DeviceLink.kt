@@ -915,6 +915,65 @@ object DeviceLink {
                 "device-info", "status" -> {
                     true to statusText(ctx, store)
                 }
+                "clipboard-get" -> {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as android.content.ClipboardManager
+                    val clip = cm.primaryClip
+                    val txt = if (clip != null && clip.itemCount > 0)
+                        clip.getItemAt(0).coerceToText(ctx)?.toString().orEmpty()
+                    else ""
+                    if (txt.isBlank()) true to "对方剪贴板是空的"
+                    else true to txt.take(2000)
+                }
+                "volume-set" -> {
+                    val pct = text.trim().toIntOrNull()
+                    if (pct == null || pct !in 0..100) {
+                        false to "音量百分比需要 0~100 的整数"
+                    } else {
+                        val am = ctx.getSystemService(Context.AUDIO_SERVICE)
+                            as android.media.AudioManager
+                        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                        val target = Math.round(max * pct / 100.0).toInt().coerceIn(0, max)
+                        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+                        true to "对方媒体音量已设为 ${pct}%"
+                    }
+                }
+                "vibrate" -> {
+                    val ms = text.trim().toLongOrNull()?.coerceIn(80L, 2000L) ?: 350L
+                    val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE)
+                        as? android.os.Vibrator
+                    if (vib == null || !vib.hasVibrator()) {
+                        false to "对方设备不支持震动"
+                    } else {
+                        vib.vibrate(android.os.VibrationEffect.createOneShot(
+                            ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                        true to "已让对方震动 ${ms} 毫秒"
+                    }
+                }
+                "screen-wake" -> {
+                    val pm = ctx.getSystemService(Context.POWER_SERVICE)
+                        as android.os.PowerManager
+                    @Suppress("DEPRECATION")
+                    val wl = pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                            android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "aperiolite:remote_wake"
+                    )
+                    wl.acquire(3000L)
+                    true to "已唤醒对方屏幕"
+                }
+                "open-url" -> {
+                    val u = text.trim()
+                    if (!u.startsWith("http://", ignoreCase = true) &&
+                        !u.startsWith("https://", ignoreCase = true)) {
+                        false to "只支持打开 http:// 或 https:// 网址"
+                    } else {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(intent)
+                        true to "已在对方打开网址"
+                    }
+                }
                 "list-apps" -> {
                     val pm = ctx.packageManager
                     val launchIntent = android.content.Intent(

@@ -67,10 +67,11 @@ object DeviceInterconnectBridge {
 
     val PHONE_DEFAULT_CAPABILITIES: Set<String> = setOf(
         "message", "ping", "battery", "device-info", "status",
-        "notify", "clipboard", "flashlight-on", "flashlight-off",
-        "volume-up", "volume-down", "volume-mute", "volume-unmute",
+        "notify", "clipboard", "clipboard-get", "flashlight-on", "flashlight-off",
+        "volume-up", "volume-down", "volume-mute", "volume-unmute", "volume-set",
         "media-play-pause", "media-next", "media-prev", "media-stop",
-        "ring", "ring-stop", "open-app", "list-apps", "files"
+        "ring", "ring-stop", "vibrate", "screen-wake", "open-url",
+        "open-app", "list-apps", "files"
     )
 
     val PC_DEFAULT_CAPABILITIES: Set<String> = setOf(
@@ -99,6 +100,26 @@ object DeviceInterconnectBridge {
             lastSeenAtMs = record.lastSeenAtMs,
             scopes = record.authorizedScopes,
             capabilities = caps
+        )
+    }
+
+    /** 统一发送 AP -> AP 设备操控命令并返回结构化回执（含耗时）。 */
+    fun sendUnifiedCommand(
+        store: com.xlm.aperiolite.data.Store,
+        peer: com.xlm.aperiolite.data.PeerDevice,
+        kind: String,
+        text: String = ""
+    ): UnifiedCommandReceipt {
+        val t0 = System.currentTimeMillis()
+        val reqId = java.util.UUID.randomUUID().toString()
+        val (ok, msg) = DeviceLink.sendCommand(store, peer, kind, text)
+        return receipt(
+            requestId = reqId,
+            targetDeviceId = peer.id,
+            kind = kind,
+            ok = ok,
+            rawMessage = msg,
+            elapsedMs = System.currentTimeMillis() - t0
         )
     }
 
