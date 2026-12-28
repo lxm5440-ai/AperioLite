@@ -1,5 +1,7 @@
 package com.xlm.aperiolite.core
 
+import com.xlm.aperiolite.data.Store
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -83,7 +85,7 @@ internal class CappedTextSink(private val maxBytes: Int = 48 * 1024) {
         if (input == null) return
         val chunk = ByteArray(8192)
         while (true) {
-            val n = try { input.read(chunk) } catch (_: Exception) { -1 }
+            val n = try { input.read(chunk) } catch (e: Exception) { AppLog.swallowed("CappedTextSink.drain", e); -1 }
             if (n < 0) break
             totalBytes += n
             synchronized(buf) {
@@ -248,17 +250,13 @@ object ChannelPolicy {
         // 不在工具执行半路突然弹 KernelSU 框。授权成功过会记
         // perm_guard_want_root，之后进程死了才在这里静默恢复。
         val wantedBefore = runCatching {
-            ctx.applicationContext
-                .getSharedPreferences("lite", Context.MODE_PRIVATE)
-                .getBoolean("perm_guard_want_root", false)
+            Store.liteBool(ctx, "perm_guard_want_root", false)
         }.getOrDefault(false)
         if (!wantedBefore && rootSu == null) return false
         // 被撤销嫌疑（守护自动验失败过）同样不静默复测，
         // 等用户手动请求授权
         val revoked = runCatching {
-            ctx.applicationContext
-                .getSharedPreferences("lite", Context.MODE_PRIVATE)
-                .getBoolean("perm_guard_root_revoked_suspected", false)
+            Store.liteBool(ctx, "perm_guard_root_revoked_suspected", false)
         }.getOrDefault(false)
         if (revoked) return false
         val now = System.currentTimeMillis()
@@ -345,7 +343,7 @@ object ChannelPolicy {
             if (reader.isAlive) false to null
             else if (proc.exitValue() == 0) true to bytes else false to null
         }
-    } catch (_: Exception) { false to null }
+    } catch (e: Exception) { AppLog.swallowed("Channel.rootProbe", e); false to null }
 
     // AP1 根探测：不看 su 文件在不在，直接 su -c id -u 验 uid=0（KernelSU 授权后才过）
     @Volatile private var rootGranted = false
@@ -367,9 +365,7 @@ object ChannelPolicy {
                           timeoutSec: Long = ShellTimeouts.ROOT_AUTH_SEC): Boolean {
         val savedSu = ctx?.let {
             runCatching {
-                it.applicationContext
-                    .getSharedPreferences("lite", Context.MODE_PRIVATE)
-                    .getString("perm_guard_root_su", null)
+                Store.liteString(it, "perm_guard_root_su", null)
             }.getOrNull()
         }
         val candidates = (listOfNotNull(rootSu, savedSu) + listOf("su") +
@@ -403,18 +399,16 @@ object ChannelPolicy {
                     !reader.isAlive && proc.exitValue() == 0 &&
                         sink.text().trim() == "0"
                 }
-            } catch (_: Exception) { false }
+            } catch (e: Exception) { AppLog.swallowed("Channel.requestRootAccess", e); false }
             if (ok) {
                 rootGranted = true; rootSu = su
                 rootVerifiedAt = System.currentTimeMillis()
                 if (ctx != null) {
                     runCatching {
-                        ctx.applicationContext
-                            .getSharedPreferences("lite", Context.MODE_PRIVATE)
-                            .edit()
-                            .putString("perm_guard_root_su", su)
-                            .putBoolean("perm_guard_want_root", true)
-                            .apply()
+                        Store.editAsync(ctx) { editor ->
+                            editor.putString("perm_guard_root_su", su)
+                                .putBoolean("perm_guard_want_root", true)
+                        }
                     }.onFailure { AppLog.swallowed("Channel", it) }
                 }
                 return true
@@ -590,7 +584,8 @@ object ChannelPolicy {
             // am/pm/settings/input 失败也退 0：输出显示失败就改判
             checkedShellResult(cmd, result)
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        AppLog.swallowed("Channel.rootExecute", e)
         false to "根执行失败：没授权或没有根，去设置→权限请求授权"
     }
 
@@ -606,7 +601,7 @@ object ChannelPolicy {
             Settings.Secure.getString(
                 ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ).orEmpty().split(':').map { it.substringBefore('/').trim() }.toSet()
-        } catch (_: Exception) { emptySet() }
+        } catch (e: Exception) { AppLog.swallowed("Channel.accessibilityStatus", e); emptySet() }
         return when {
             ctx.packageName in enabledPkgs ->
                 ChannelStatus(Channel.ACCESSIBILITY, ChannelState.READY,
@@ -620,7 +615,7 @@ object ChannelPolicy {
     private fun rootStatus(ctx: Context, userConfirmed: Boolean): ChannelStatus {
         val manager = managerPackages.any { installed(ctx, it) }
         val found = rootPaths.any {
-            try { File(it).exists() } catch (_: Exception) { false }
+            try { File(it).exists() } catch (e: Exception) { AppLog.swallowed("Channel.rootStatus", e); false }
         }
         return when {
             isRootGranted() ->
