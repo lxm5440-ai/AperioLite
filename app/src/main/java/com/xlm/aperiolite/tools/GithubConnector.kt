@@ -58,7 +58,7 @@ internal object GithubConnector {
         throw lastError ?: IOException("GitHub GET 请求失败")
     }
 
-    /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。
+    /** 校验并更新 GitHub 账号与访问令牌（令牌仅经 Store 加密保存）。 */
     fun updateCredential(ctx: Context, username: String, token: String): Pair<Boolean, String> {
         val cleanUser = username.trim()
         val cleanToken = token.trim()
