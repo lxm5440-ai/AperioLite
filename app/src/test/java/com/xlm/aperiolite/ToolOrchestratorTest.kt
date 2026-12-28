@@ -460,4 +460,23 @@ class ToolOrchestratorTest {
             assertEquals("invalid_plan", report.outcomes.single().blockedReason)
         }
     }
+
+    @Test fun safeMarkedMutationsNeverEnterParallelReadBatches() {
+        val reads = listOf(
+            ToolOrchestrator.PlanStep("read_a", "read_a", "读取文件列表", "document", Risk.SAFE),
+            ToolOrchestrator.PlanStep("read_b", "read_b", "查询 GitHub 仓库", "github", Risk.SAFE)
+        )
+        val mutation = ToolOrchestrator.PlanStep(
+            "write", "create_issue", "创建 Issue", "github", Risk.SAFE,
+            requiresConfirmation = false
+        )
+        assertTrue(ToolOrchestrator.isParallelSafeReadStep(reads[0]))
+        assertTrue(ToolOrchestrator.isParallelSafeReadStep(reads[1]))
+        assertFalse(ToolOrchestrator.isParallelSafeReadStep(mutation))
+        val batches = ToolOrchestrator.groupParallelBatches(reads + mutation)
+        assertTrue(batches.any { it.size == 2 && it.map { step -> step.id }.toSet() ==
+            setOf("read_a", "read_b") })
+        assertTrue(batches.any { it.size == 1 && it.single().id == "write" })
+    }
+
 }
