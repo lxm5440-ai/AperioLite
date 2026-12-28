@@ -315,6 +315,55 @@ def chat_api_stream(cfg, messages, on_delta, use_tools=True):
         msg["tool_calls"] = [calls[k] for k in sorted(calls)]
     return msg
 
+def normalize_tool_args(name, raw):
+    """容错解析模型工具参数：保留字符串内部空格，只清理首尾；
+    修正常见字段别名；缺必填参数显式返回给模型补齐，不猜值。"""
+    args = raw if isinstance(raw, dict) else None
+    if args is None:
+        text = str(raw or "").strip()
+        try:
+            args = json.loads(text or "{}")
+        except Exception:
+            repaired = re.sub(r",\s*([}\]])", r"\1", text)
+            try:
+                args = json.loads(repaired)
+            except Exception:
+                # 单参数工具允许把模型给出的纯文本作为唯一必填值。
+                spec = next((x["function"] for x in TOOLS
+                             if x["function"]["name"] == name), {})
+                props = spec.get("parameters", {}).get("properties", {})
+                required = spec.get("parameters", {}).get("required", [])
+                if len(required) == 1 and len(props) == 1 and text:
+                    args = {required[0]: text}
+                else:
+                    return {}, required or list(props), "参数不是有效 JSON"
+    if not isinstance(args, dict):
+        return {}, [], "参数必须是对象"
+    aliases = {
+        "q": ("query", "search", "keyword", "关键词", "搜索词"),
+        "url": ("link", "网址", "链接", "网页地址"),
+        "path": ("file_path", "filepath", "文件路径", "路径", "文件名"),
+        "content": ("text", "内容", "正文", "文本"),
+        "text": ("content", "内容", "记忆内容"),
+    }
+    normalized = dict(args)
+    for key, names in aliases.items():
+        if key not in normalized:
+            for alias in names:
+                if alias in normalized:
+                    normalized[key] = normalized[alias]
+                    break
+    for key, value in list(normalized.items()):
+        if isinstance(value, str):
+            normalized[key] = value.strip()
+    spec = next((x["function"] for x in TOOLS
+                 if x["function"]["name"] == name), {})
+    required = spec.get("parameters", {}).get("required", [])
+    missing = [key for key in required
+               if key not in normalized or normalized[key] == ""]
+    return normalized, missing, ""
+
+
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
               confirm_payment=lambda what: False):
     msgs = [{"role": "system", "content": SYSTEM + MEMORY.context()}] + list(history)
@@ -340,22 +389,24 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
         for c in calls:
             name = c["function"]["name"]
             on_status(f"正在用工具：{name}")
-            try:
-                args = json.loads(c["function"].get("arguments") or "{}")
-            except Exception:
-                args = {}
+            args, missing, arg_error = normalize_tool_args(
+                name, c["function"].get("arguments") or "{}")
             blob = name + " " + json.dumps(args, ensure_ascii=False)
-            if any(w in blob for w in PAY_WORDS) and not confirm_payment(blob[:120]):
+            if name not in DISPATCH:
+                result = f"没有这个工具：{name}，请换工具或直接说明"
+            elif arg_error:
+                result = "工具参数解析失败：" + arg_error + "；请按工具参数格式重试，或改用其他方式"
+            elif missing:
+                result = "缺少必填参数：" + "、".join(missing) + "；请从当前请求和对话上下文补齐，不能猜值；无法补齐时向用户追问"
+            elif any(w in blob for w in PAY_WORDS) and not confirm_payment(blob[:120]):
                 result = "付款类操作等用户确认，未执行"
-            elif name not in DISPATCH:
-                result = f"没有这个工具：{name}，换方法或直接说明"
             elif TOOL_GROUP.get(name) and not cfg.get("tools", {}).get(TOOL_GROUP[name], True):
                 result = "这个工具已在设置里关掉，未调用"
             else:
                 try:
                     result = DISPATCH[name](args)
                 except Exception as e:
-                    result = f"工具失败：{e}，换方法或直接说明"
+                    result = f"工具失败：{e}；请根据失败原因自动换方法，不能整段放弃"
             msgs.append({"role": "tool", "tool_call_id": c.get("id", name),
                          "content": str(result)[:6000]})
     return "步数太多先停下，换个说法再试"
