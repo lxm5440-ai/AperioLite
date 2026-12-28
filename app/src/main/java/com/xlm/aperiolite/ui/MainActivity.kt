@@ -10005,7 +10005,7 @@ class MainActivity : ComponentActivity() {
                     peerListState.animateScrollToItem(peerMsgs.lastIndex)
                 }
             }
-            Column(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("‹ 设备空间", color = Accent, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
@@ -10042,27 +10042,37 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(6.dp))
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF111827)).padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .background(Brush.verticalGradient(listOf(Color(0xFF18243A), Color(0xFF0B1220))))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                        .shadow(8.dp, RoundedCornerShape(16.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("电脑桌面", color = Color.White, fontSize = 13.sp,
                             fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        Text(screenHint, color = Color(0xFFCBD5E1), fontSize = 11.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(screenHint, color = Color(0xFFE2E8F0), fontSize = 10.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .padding(horizontal = 9.dp, vertical = 4.dp))
                     }
                     if (screenFrame != null) {
                         Image(bitmap = screenFrame!!.asImageBitmap(),
                             contentDescription = "点击放大查看电脑实时桌面",
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 230.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, Color(0xFF475569), RoundedCornerShape(12.dp))
                                 .clickable { showScreenFullscreen = true },
                             contentScale = ContentScale.Fit)
-                        Text("点击画面可全屏查看", color = Color(0xFFCBD5E1),
-                            fontSize = 10.sp, modifier = Modifier.align(Alignment.End))
+                        Text("点按 / 双击 / 长按右键 · 点击画面进入横屏远控",
+                            color = Color(0xFF94A3B8), fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.End))
                     } else {
-                        Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().height(170.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF111827)),
+                            contentAlignment = Alignment.Center) {
                             Text(screenHint, color = Color(0xFFCBD5E1), fontSize = 12.sp,
                                 textAlign = TextAlign.Center)
                         }
