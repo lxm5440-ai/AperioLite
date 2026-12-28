@@ -11320,6 +11320,11 @@ class MainActivity : ComponentActivity() {
                                 workPages, openWorkId,
                                 onOpenLink = ::onMarkdownLink,
                                 onCopyCode = ::onMarkdownCopyCode,
+                                onDecisionSelect = { option ->
+                                    input = com.xlm.aperiolite.core.AssistantDecision
+                                        .continuation(option)
+                                    send()
+                                },
                                 avatarBitmap = appearanceImage("avatar"),
                                 userAvatarBitmap = appearanceImage("userAvatar"),
                                 onOpen = { openWorkId = it },
@@ -12482,7 +12487,8 @@ class MainActivity : ComponentActivity() {
         avatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         userAvatarBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
         onOpenLink: ((String) -> Unit)? = null,
-        onCopyCode: ((String) -> Unit)? = null
+        onCopyCode: ((String) -> Unit)? = null,
+        onDecisionSelect: ((com.xlm.aperiolite.core.AssistantDecision.Option) -> Unit)? = null
     ) {
         val openPage = workPages.firstOrNull { it.id == openWorkId }
       BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -12526,7 +12532,8 @@ class MainActivity : ComponentActivity() {
                     TimelineMsg(m, avatarBitmap = avatarBitmap,
                         userAvatarBitmap = userAvatarBitmap,
                         onOpenLink = onOpenLink,
-                        onCopyCode = onCopyCode)
+                        onCopyCode = onCopyCode,
+                        onDecisionSelect = onDecisionSelect)
                 }
                 item(key = "workFoot", contentType = "foot") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
