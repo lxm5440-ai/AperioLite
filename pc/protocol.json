@@ -882,6 +882,16 @@
    "capability": "always"
   },
   {
+   "kind": "agent-chat",
+   "text": "自然语言对话（由电脑端 AP 模型处理）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "pc-page",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
    "kind": "shell",
    "text": "命令（危险词需确认）",
    "text_req": "required",
