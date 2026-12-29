@@ -747,20 +747,29 @@ object PcRelay {
         }
     }
 
+    private fun cloudStatusOf(store: Store, id: String): String =
+        (0 until store.loadPcQueue().length()).firstNotNullOfOrNull { i ->
+            store.loadPcQueue().optJSONObject(i)?.takeIf {
+                it.optString("id") == id
+            }?.optString("status")
+        }.orEmpty()
+
     /** 云端结果带成败：只认电脑端明确标的终局状态，异常状态不算成功。 */
     private fun resultOf(store: Store, id: String): Pair<Boolean, String>? {
         val arr = store.loadPcQueue()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("id") == id &&
-                o.optString("result").isNotEmpty()) {
+            if (o.optString("id") == id) {
                 return when (o.optString("status")) {
                     "已执行" -> true to o.optString("result")
                     "执行失败" -> false to o.optString("result")
+                    // 长对话先回处理中：继续等/稍后刷新，不把中间态误判为失败。
+                    "处理中", "待电脑处理" -> null
                     // 状态不对劲（旧数据/被改过）：不冒充成功
-                    else -> false to
-                        "电脑回执状态异常（" + o.optString("status") +
+                    else -> if (o.optString("result").isNotEmpty())
+                        false to "电脑回执状态异常（" + o.optString("status") +
                             "），未确认执行结果：" + o.optString("result")
+                    else null
                 }
             }
         }
@@ -871,6 +880,11 @@ object PcRelay {
         }?.let { return finish(store, kind, it) }
         if (Stop.shouldAbort() || Thread.currentThread().isInterrupted())
             return false to "已停止等待电脑回执；命令可能已送达，执行结果未确认"
+        val queueState = cloudStatusOf(store, id)
+        if (kind == "agent-chat" && queueState == "处理中") {
+            return true to "电脑 AP 仍在处理这条对话；本条已提交且不会自动重发。" +
+                "稍后刷新对话记录查看最终回复，不要重复发送同一句。"
+        }
         val diagnostic = lanDiagnostic.get()?.let {
             "；局域网诊断：" + it
         }.orEmpty()
