@@ -664,7 +664,7 @@ def merge(local, remote):
             continue
         old = by_id.get(i)
         score = lambda o: (2 if o.get("result") else 0) + (
-            1 if o.get("status") in ("已回传", "已执行", "执行失败") else 0)
+            1 if o.get("status") in ("已回传", "已执行", "执行失败", "已停止") else 0)
         if old is None or score(item) > score(old) or (
                 score(item) == score(old)
                 and item.get("at", 0) >= old.get("at", 0)):
@@ -1301,7 +1301,10 @@ def _run_cloud_agent_chat(request_id, prompt):
             if target.get("status") == "已取消":
                 log("agent-chat cancelled before receipt publish: %s" % request_id)
                 return
-            target["status"] = "已执行" if ok else "执行失败"
+            stopped = (not ok and any(
+                marker in result for marker in ("已停止", "停止请求")))
+            target["status"] = "已停止" if stopped else (
+                "已执行" if ok else "执行失败")
             target["result"] = result or "电脑 AP 对话已结束，没有返回文字内容。"
             target["at"] = int(time.time() * 1000)
             try:
