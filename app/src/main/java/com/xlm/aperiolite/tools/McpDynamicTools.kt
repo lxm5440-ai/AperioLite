@@ -5,6 +5,7 @@ import com.xlm.aperiolite.core.Plugin
 import com.xlm.aperiolite.core.PluginManifest
 import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.Stop
+import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,6 +33,9 @@ internal object McpDynamicTools {
         val previousEnabled = PluginRegistry.manifests()
             .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
             .associate { it.id to PluginRegistry.isEnabled(it.id) }
+        // 插件页的手动关闭状态是持久化设置，不能只依赖内存快照；
+        // 应用重启后第一次重建动态 MCP 包也必须尊重该状态。
+        val manuallyDisabled = Store(ctx).pluginDisabled()
         PluginRegistry.manifests()
             .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
             .forEach { PluginRegistry.unregister(it.id) }
@@ -66,9 +70,11 @@ internal object McpDynamicTools {
             declaredMcp += manifest
             val result = PluginRegistry.register(manifest, plugin, hostVersionCode)
             if (result.ok || "已注册" in result.text) {
-                val enabled = previousEnabled[packId]
-                    ?: enabledAfterRefresh(wasPreviouslyRegistered = false,
-                        wasPreviouslyEnabled = false)
+                val enabled = enabledAfterRefresh(
+                    wasPreviouslyRegistered = packId in previousEnabled,
+                    wasPreviouslyEnabled = previousEnabled[packId] == true,
+                    isPersistentlyDisabled = packId in manuallyDisabled
+                )
                 PluginRegistry.setEnabled(packId, enabled)
             }
         }
@@ -79,8 +85,10 @@ internal object McpDynamicTools {
     /** 首次发现的服务器按原默认启用；后续目录刷新严格保留用户开关。 */
     internal fun enabledAfterRefresh(
         wasPreviouslyRegistered: Boolean,
-        wasPreviouslyEnabled: Boolean
-    ): Boolean = !wasPreviouslyRegistered || wasPreviouslyEnabled
+        wasPreviouslyEnabled: Boolean,
+        isPersistentlyDisabled: Boolean = false
+    ): Boolean = !isPersistentlyDisabled &&
+        (!wasPreviouslyRegistered || wasPreviouslyEnabled)
 
     internal fun toolNameFor(serverName: String, remoteName: String): String {
         val prefix = "mcp_" + slug(serverName, 18) + "_"
