@@ -3,7 +3,7 @@
 """AP 电脑端入口+遥控执行核心：75 种 kind 分发、局域网/打洞/云端队列、
 Clash 管理入口。界面在 ap2_gui.py，具体实现在 ap2_handlers.py，
 传输层在 ap2_transport.py，协议真源 protocol.json。"""
-import base64, csv, getpass, hashlib, hmac, ipaddress, json, os, platform
+import atexit, base64, csv, getpass, hashlib, hmac, ipaddress, json, os, platform
 import re, secrets, shutil, signal, socket, subprocess, sys, threading, time
 import urllib.request, urllib.error, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -95,6 +95,38 @@ UDP = None
 # ---------- 日志：本地 ap2_pc.log，512KB 轮转保留 3 份 ----------
 _log_lock = threading.Lock()
 _log_ready = False
+
+
+# Keep remote commands available when the display turns off.
+# ES_SYSTEM_REQUIRED prevents idle system sleep without requesting display-on.
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+_remote_awake_enabled = False
+
+
+def keep_awake_for_remote():
+    """Prevent idle sleep while AP is running; allow the monitor to turn off."""
+    global _remote_awake_enabled
+    if not IS_WIN or _remote_awake_enabled:
+        return False
+    try:
+        import ctypes
+        result = ctypes.windll.kernel32.SetThreadExecutionState(
+            _ES_CONTINUOUS | _ES_SYSTEM_REQUIRED)
+        if not result:
+            raise OSError("SetThreadExecutionState returned 0")
+        _remote_awake_enabled = True
+        def _release():
+            try:
+                ctypes.windll.kernel32.SetThreadExecutionState(_ES_CONTINUOUS)
+            except Exception:
+                pass
+        atexit.register(_release)
+        log("remote keep-awake enabled (display may turn off)")
+        return True
+    except Exception as exc:
+        log("remote keep-awake unavailable: %s" % exc)
+        return False
 
 
 def log(msg):
@@ -1318,6 +1350,7 @@ def start_remote_background():
         REMOTE_STATUS["lan"] = "配置读取失败：" + str(e)
         return REMOTE_STATUS
     log("ap2_pc v%s gui start, node=%s" % (PC_VERSION, platform.node()))
+    keep_awake_for_remote()
     try:
         threading.Thread(target=udp_server, daemon=True).start()
     except Exception as e:
@@ -1376,6 +1409,7 @@ def remote_main():
     CFG = load_config()
     SECRET = CFG["secret"]
     log("ap2_pc v%s start, node=%s" % (PC_VERSION, platform.node()))
+    keep_awake_for_remote()
     if len(str(CFG.get("pair_code") or "")) < PAIR_CODE_MIN:
         print("提醒：没设局域网连接码（至少6位），局域网直连已关闭，"
               "只走云端中转。想开就运行 --rotate-pair-code 生成新码，"

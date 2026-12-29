@@ -649,10 +649,22 @@ class LanHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             try:
+                capture_failures = 0
                 while core.CFG.get("allow_screen_view", True):
                     t0 = time.time()
                     core.REMOTE_STATUS["screen_last_request"] = t0
-                    img = ImageGrab.grab().convert("RGB")
+                    try:
+                        img = ImageGrab.grab().convert("RGB")
+                        capture_failures = 0
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        # Display/driver transitions can fail one capture; retain
+                        # the stream and retry rather than dropping the phone link.
+                        capture_failures += 1
+                        if capture_failures in (1, 5, 20) or capture_failures % 60 == 0:
+                            core.log("screen capture temporarily unavailable (#%d)" %
+                                     capture_failures)
+                        time.sleep(min(2.0, interval * min(capture_failures, 10)))
+                        continue
                     if img.width > max_w:
                         new_h = max(1, int(round(img.height * (max_w / float(img.width)))))
                         img = img.resize((max_w, new_h))
