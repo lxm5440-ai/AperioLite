@@ -538,7 +538,7 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
                         "name": name,
                         "args": json.loads(json.dumps(args, ensure_ascii=False)),
                         "is_mcp": bool(is_mcp),
-                        "description": blob[:240],
+                        "description": name + " — " + blob[:200],
                     })
                     return "AP2_CONFIRM_REQUIRED"
                 result = "高风险或付款类操作需要用户确认，未执行"
