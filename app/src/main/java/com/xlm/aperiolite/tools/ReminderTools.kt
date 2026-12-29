@@ -90,7 +90,10 @@ private fun cnNum(s: String): Int? {
 
 /** 解析自然语言时间；无法识别的明确日期不降级成今天。 */
 fun parseAlarm(t: String): AlarmSpec? {
-    val m = cachedRegexTools7.find(t) ?: return null
+    val m = cachedRegexTools7.find(timeContext) ?: return null
+    // 只读取第一个时间表达式之前的日期/时段语境，后面的事项备注
+    // （例如「准备晚上的会」「买明天的票」）不能反向改写时间。
+    val timeContext = t.substring(0, m.range.last + 1)
     var hour = cnNum(m.groupValues[1]) ?: return null
     val minute = when (m.groupValues[2]) {
         "" -> 0
@@ -102,13 +105,13 @@ fun parseAlarm(t: String): AlarmSpec? {
     if (hour !in 0..23 || minute !in 0..59) return null
 
     var dayOffset = when {
-        "大后天" in t -> 3
-        "后天" in t -> 2
-        "明天" in t || "明早" in t || "明晚" in t -> 1
+        "大后天" in timeContext -> 3
+        "后天" in timeContext -> 2
+        "明天" in timeContext || "明早" in timeContext || "明晚" in timeContext -> 1
         else -> 0
     }
 
-    val weekday = reminderWeekdayRegex.find(t)
+    val weekday = reminderWeekdayRegex.find(timeContext)
     if (weekday != null) {
         val targetDow = when (weekday.groupValues[2]) {
             "日", "天" -> Calendar.SUNDAY
@@ -135,7 +138,7 @@ fun parseAlarm(t: String): AlarmSpec? {
             else if (alreadyPassedToday) 7 else delta
     }
 
-    val date = reminderDateRegex.find(t)
+    val date = reminderDateRegex.find(timeContext)
     if (date != null) {
         val year = date.groupValues[1].toIntOrNull()
         val month = date.groupValues[2].toIntOrNull() ?: return null
@@ -168,18 +171,18 @@ fun parseAlarm(t: String): AlarmSpec? {
             TimeUnit.DAYS.toMillis(1)).toInt()
         if (dayOffset < 0) return null
     } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年)""")
-            .containsMatchIn(t) && weekday == null) {
+            .containsMatchIn(timeContext) && weekday == null) {
         // 日期表达存在但未能按支持格式解析，不能静默当今天。
         return null
     }
 
-    val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in t }
+    val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in timeContext }
     when {
         night && hour in 1..5 -> {
             if (date == null && weekday == null) {
                 when {
-                    "大后天" in t || "后天" in t ||
-                        "明天" in t || "明晚" in t -> dayOffset += 1
+                    "大后天" in timeContext || "后天" in timeContext ||
+                        "明天" in timeContext || "明晚" in timeContext -> dayOffset += 1
                     dayOffset == 0 -> dayOffset = 1
                 }
             }
@@ -189,9 +192,9 @@ fun parseAlarm(t: String): AlarmSpec? {
             if (dayOffset == 0) dayOffset = 1 else dayOffset += 1
         }
         night && hour < 12 -> hour += 12
-        listOf("下午", "傍晚").any { it in t } -> if (hour < 12) hour += 12
-        "中午" in t -> if (hour in 1..10) hour += 12
-        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨").any { it in t } ->
+        listOf("下午", "傍晚").any { it in timeContext } -> if (hour < 12) hour += 12
+        "中午" in timeContext -> if (hour in 1..10) hour += 12
+        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨").any { it in timeContext } ->
             if (hour == 12) hour = 0
     }
     return AlarmSpec(hour, minute, dayOffset)
