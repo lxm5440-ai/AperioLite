@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 import ap2_protocol
+import ap2_screen_capture
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -958,16 +959,12 @@ def _execute_inner(kind, text, confirmed):
     if kind == "processes":
         return _do_processes(text)
     if kind == "screenshot":
-        try:
-            from PIL import ImageGrab
-        except ImportError:
-            return False, "电脑没装 Pillow，截不了屏：pip install Pillow"
         path = unique_path(os.path.join(
             recv_dir(), "电脑截屏-%s.jpg" % time.strftime("%m%d-%H%M%S")))
         try:
-            img = ImageGrab.grab().convert("RGB")
+            img, _capture_backend = ap2_screen_capture.capture_desktop()
         except Exception as e:
-            return False, "截屏失败（无图形桌面或系统不允许）：" + str(e)[:150]
+            return False, "截屏失败（无可用桌面采集后端或系统不允许）：" + str(e)[:180]
         img.thumbnail((1280, 1280))
         img.save(path, quality=70)
         return True, "电脑截屏已存：%s（%s）" % (
