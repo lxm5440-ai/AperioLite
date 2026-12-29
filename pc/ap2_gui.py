@@ -685,22 +685,30 @@ def gui_main():
     root.geometry("1100x720"); root.minsize(760, 520)
     root.configure(bg=P[0]["bg"])
 
-    # 关闭窗口默认隐藏到系统托盘，后台配对/远程控制继续运行。
-    # 只有用户从托盘菜单明确选择“退出”才真正结束进程。
+    # 三种窗口状态：任务栏最小化、系统托盘、桌面边缘迷你悬浮图标。
+    # 所有隐藏状态均保留当前进程与手机遥控后台服务。
     tray = {"icon": None}
+    mini = {"window": None, "drag": None, "moved": False}
+
     def _tray_image():
         from PIL import Image, ImageDraw
         im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         d = ImageDraw.Draw(im)
-        d.rounded_rectangle((3, 3, 61, 61), radius=15,
-                            fill=(91, 91, 214, 255))
-        d.text((14, 17), "AP", fill=(255, 255, 255, 255))
+        d.ellipse((2, 2, 62, 62), fill=(91, 91, 214, 255))
+        d.text((14, 22), "AP", fill=(255, 255, 255, 255))
         return im
 
-    def _tray_show(icon=None, item=None):
-        root.after(0, _restore_window)
+    def _close_mini():
+        win = mini["window"]
+        mini["window"] = None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
 
     def _restore_window():
+        _close_mini()
         root.deiconify()
         root.state("normal")
         root.lift()
@@ -709,8 +717,22 @@ def gui_main():
         except Exception:
             pass
 
+    def _tray_show(icon=None, item=None):
+        root.after(0, _restore_window)
+
+    def _tray_minimize(icon=None, item=None):
+        def _minimize():
+            _close_mini()
+            root.deiconify()
+            root.iconify()
+        root.after(0, _minimize)
+
+    def _tray_mini(icon=None, item=None):
+        root.after(0, show_mini)
+
     def _tray_exit(icon=None, item=None):
         def _quit():
+            _close_mini()
             if tray["icon"] is not None:
                 try:
                     tray["icon"].stop()
@@ -720,22 +742,97 @@ def gui_main():
             root.destroy()
         root.after(0, _quit)
 
+    def _ensure_tray():
+        if tray["icon"] is not None:
+            return True
+        try:
+            import pystray
+            menu = pystray.Menu(
+                pystray.MenuItem("打开 AP电脑端", _tray_show, default=True),
+                pystray.MenuItem("最小化到任务栏", _tray_minimize),
+                pystray.MenuItem("显示迷你悬浮图标", _tray_mini),
+                pystray.MenuItem("隐藏到系统托盘", lambda icon, item: root.after(0, hide_to_tray)),
+                pystray.MenuItem("退出 AP电脑端", _tray_exit))
+            tray["icon"] = pystray.Icon(
+                "AP电脑端", _tray_image(), "AP电脑端", menu)
+            tray["icon"].run_detached()
+            return True
+        except Exception as exc:
+            tray["icon"] = None
+            messagebox.showerror("托盘启动失败",
+                                 f"托盘组件启动失败，窗口保持打开。\\n{exc}")
+            return False
+
     def hide_to_tray():
-        if tray["icon"] is None:
-            try:
-                import pystray
-                menu = pystray.Menu(
-                    pystray.MenuItem("打开 AP电脑端", _tray_show, default=True),
-                    pystray.MenuItem("退出 AP电脑端", _tray_exit))
-                tray["icon"] = pystray.Icon(
-                    "AP电脑端", _tray_image(), "AP电脑端", menu)
-                tray["icon"].run_detached()
-            except Exception as exc:
-                from tkinter import messagebox
-                messagebox.showerror("隐藏到托盘失败",
-                    f"托盘组件启动失败，窗口保持打开。\\n{exc}")
-                return
+        if not _ensure_tray():
+            return
+        _close_mini()
         root.withdraw()
+
+    def show_mini():
+        _close_mini()
+        root.withdraw()
+        win = tk.Toplevel(root)
+        mini["window"] = win
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        try:
+            win.attributes("-alpha", 0.94)
+        except Exception:
+            pass
+        size = 62
+        screen_w, screen_h = win.winfo_screenwidth(), win.winfo_screenheight()
+        x, y = max(0, screen_w - size - 12), max(80, screen_h // 2 - size // 2)
+        win.geometry(f"{size}x{size}+{x}+{y}")
+        cv = tk.Canvas(win, width=size, height=size, bg="#202020",
+                       highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        cv.create_oval(3, 3, size-3, size-3, fill="#5b5bd6",
+                       outline="#ffffff", width=2)
+        cv.create_text(size//2, size//2, text="AP",
+                       fill="white", font=("Segoe UI", 14, "bold"))
+
+        def _press(event):
+            mini["drag"] = (event.x_root, event.y_root,
+                            win.winfo_x(), win.winfo_y())
+            mini["moved"] = False
+
+        def _drag(event):
+            if not mini["drag"]:
+                return
+            sx, sy, ox, oy = mini["drag"]
+            dx, dy = event.x_root - sx, event.y_root - sy
+            if abs(dx) + abs(dy) > 4:
+                mini["moved"] = True
+            nx = min(max(0, ox + dx), screen_w - size)
+            ny = min(max(0, oy + dy), screen_h - size)
+            win.geometry(f"+{nx}+{ny}")
+
+        def _release(event):
+            if not mini["drag"]:
+                return
+            if not mini["moved"]:
+                _restore_window()
+            else:
+                # 松手后吸附到最近的左右屏幕边缘。
+                nx = win.winfo_x()
+                edge_x = 0 if nx + size // 2 < screen_w // 2 else screen_w - size
+                ny = min(max(0, win.winfo_y()), screen_h - size)
+                win.geometry(f"+{edge_x}+{ny}")
+            mini["drag"] = None
+
+        def _context(event):
+            menu = tk.Menu(win, tearoff=0)
+            menu.add_command(label="打开 AP电脑端", command=_restore_window)
+            menu.add_command(label="隐藏到系统托盘", command=hide_to_tray)
+            menu.add_command(label="退出 AP电脑端", command=_tray_exit)
+            menu.tk_popup(event.x_root, event.y_root)
+
+        for widget in (win, cv):
+            widget.bind("<ButtonPress-1>", _press)
+            widget.bind("<B1-Motion>", _drag)
+            widget.bind("<ButtonRelease-1>", _release)
+            widget.bind("<Button-3>", _context)
 
     root.protocol("WM_DELETE_WINDOW", hide_to_tray)
 
