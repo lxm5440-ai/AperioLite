@@ -40,7 +40,7 @@ private val cachedRegexTools11 by lazy { Regex(
         "(半个?小时|一刻钟|[0-9零一二两三四五六七八九十百]+\\s*" +
             "(?:分钟|分|小时|钟头|天))后") }
 private val cachedRegexTools12 by lazy { Regex(
-        "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*[0-9零一二三四五六七八九十]+\\s*分?|\\s*半)?") }
+        "[0-9零一二三四五六七八九十百两]+\\s*(?:点|时)(?:\\s*(?:一刻|三刻|[0-9零一二三四五六七八九十]+\\s*分?|半))?") }
 private val cachedRegexTools13 by lazy { Regex("[0-9]{1,2}[:：][0-9]{2}") }
 private val cachedRegexTools14 by lazy { Regex("[\\s，。、；：:！!？?「」\"']+") }
 
@@ -307,7 +307,7 @@ class ReminderTool : Tool {
             val repeat = args.optString("repeat").trim()
             val note = (if (repeat.isNotEmpty()) repeat else "") +
                 "提醒我" + label
-            return runInternalReminderAt(ctx, note, target)
+            return runInternalReminderAt(ctx, note, target, matterOverride = label)
         }
         // 说「闹钟」不触发：脚本宿主直调也拦，不只靠 match
         if ("闹钟" in s) return ToolResult(false,
@@ -354,7 +354,8 @@ class ReminderTool : Tool {
         runInternalReminderAt(ctx, t, alarmTarget(spec))
 
     private fun runInternalReminderAt(ctx: Context, t: String,
-                                      target: Calendar): ToolResult {
+                                      target: Calendar,
+                                      matterOverride: String? = null): ToolResult {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             ?: return ToolResult(false, "系统提醒服务不可用，提醒没设上")
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms())
@@ -367,7 +368,8 @@ class ReminderTool : Tool {
         // 不能只存时间、恢复时编一句通用文案。事项从原话剥掉时间词，
         // 剥不出来就用「几点提醒」兜底。
         val title = "Aperio 提醒"
-        val matter = reminderMatter(t)
+        val matter = matterOverride?.trim()?.take(40)
+            ?: reminderMatter(t)
         val label = if (matter.isNotEmpty()) matter
             else fmtTime(target) + " 提醒"
         return try {
