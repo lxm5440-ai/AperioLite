@@ -276,8 +276,9 @@ assert not ok and "没听懂" in r and "截屏" in r, r
 ok, r = pc.execute("shell", "echo hello")
 assert ok and "hello" in r, r
 # 显式命令带中文不被自然语言误拦
-ok, r = pc.execute("shell", "执行命令 echo 中文ok")
-assert ok and "中文ok" in r, r
+# Keep this shell round-trip independent of the Windows console code page.
+ok, r = pc.execute("shell", "执行命令 echo AP2_NATURAL_OK")
+assert ok and "AP2_NATURAL_OK" in r, r
 
 # 确认类未确认一律拒绝（关机/删除/结束进程/打字/锁屏）
 for phrase in ("关机", "删除文件a.txt", "结束进程微信", "输入你好", "锁屏"):
