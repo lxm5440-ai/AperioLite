@@ -9,10 +9,11 @@ from __future__ import annotations
 import os
 from typing import Tuple
 
-from PIL import Image, ImageGrab
 
+def capture_desktop():
+    # Keep Pillow optional at module-import time for protocol-only tooling.
+    from PIL import Image, ImageGrab
 
-def capture_desktop() -> Tuple[Image.Image, str]:
     errors = []
     if os.name == "nt":
         try:
