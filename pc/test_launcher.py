@@ -22,4 +22,11 @@ assert 'pythonw.exe' in source_launcher and 'pyw.exe' in source_launcher
 assert 'wscript.exe //B //Nologo' in batch_launcher
 assert '启动电脑端.vbs' in autostart
 assert '启动电脑端.bat' not in autostart
+updater = (Path(__file__).with_name("ap2_updater.py")).read_text(encoding="utf-8")
+assert '":healthcheck"' in updater
+assert '":rollback"' in updater
+assert '":abort"' in updater
+assert 'if %health% GEQ 20 goto rollback' in updater
+assert 'if %tries% GEQ 120 goto abort' in updater
+assert 'tasklist /FI "IMAGENAME eq {image_name}"' in updater
 print("test_launcher ok")
