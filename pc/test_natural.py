@@ -1,4 +1,4 @@
-# 电脑对话自然语言全量表：76 种 kind 逐个中文说法+同义词变体，
+# 电脑对话自然语言映射表：agent-chat 单独走模型代理，其余协议 kind 逐个中文说法+同义词变体，
 # 复合句拆分、认不出明说、确认类未确认拒绝。跑法：python test_natural.py
 import json
 import os
