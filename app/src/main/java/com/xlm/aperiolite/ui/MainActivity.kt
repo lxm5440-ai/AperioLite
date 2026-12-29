@@ -10210,6 +10210,32 @@ class MainActivity : ComponentActivity() {
                     }
                 out.sortedBy { it.at }.takeLast(200)
             }
+            LaunchedEffect(peerActiveRequestId, peerChat) {
+                val activeId = peerActiveRequestId
+                if (peerChat == "pc" && activeId.isNotBlank()) {
+                    while (peerActiveRequestId == activeId) {
+                        kotlinx.coroutines.delay(3_000L)
+                        val finalStatus = kotlinx.coroutines.withContext(
+                            kotlinx.coroutines.Dispatchers.IO) {
+                            PcRelay.sync(store)
+                            val queue = store.loadPcQueue()
+                            (0 until queue.length()).firstNotNullOfOrNull { index ->
+                                queue.optJSONObject(index)?.takeIf {
+                                    it.optString("id") == activeId
+                                }?.optString("status")
+                            }.orEmpty()
+                        }
+                        nodeInboxTick++
+                        if (finalStatus == "已执行" || finalStatus == "执行失败") {
+                            if (peerActiveRequestId == activeId)
+                                peerActiveRequestId = ""
+                            if (finalStatus == "执行失败")
+                                peerError = "电脑这条对话任务已结束，但执行失败；查看上方回执。"
+                            break
+                        }
+                    }
+                }
+            }
             val peerListState = rememberLazyListState()
             LaunchedEffect(peerMsgs.size,
                 peerMsgs.lastOrNull()?.reply?.length) {
