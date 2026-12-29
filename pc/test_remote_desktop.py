@@ -215,6 +215,15 @@ try:
         queued_id = "pc-chat-cancel-before-start"
         stopped, _ = ap2_gui.cancel_device_chat(queued_id)
         assert stopped
+        finished_id = "pc-chat-already-finished"
+        with ap2_gui._DEVICE_CHAT_CANCEL_LOCK:
+            ap2_gui._DEVICE_CHAT_FINISHED[finished_id] = __import__("time").time()
+        try:
+            stopped, finished_msg = ap2_gui.cancel_device_chat(finished_id)
+            assert stopped is False and "已经结束" in finished_msg, finished_msg
+        finally:
+            with ap2_gui._DEVICE_CHAT_CANCEL_LOCK:
+                ap2_gui._DEVICE_CHAT_FINISHED.pop(finished_id, None)
         with mock.patch.object(ap2_gui, "load_cfg",
                                return_value={"api_key": "test"}):
             skipped = ap2_gui.execute_device_chat(
