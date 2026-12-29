@@ -39,6 +39,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.awaitPointerEvent
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.combinedClickable
@@ -10364,21 +10367,47 @@ class MainActivity : ComponentActivity() {
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
                                 }
                                 .pointerInput(desktopBitmap) {
-                                    detectTransformGestures { centroid, pan, zoomChange, _ ->
-                                        val nextZoom = (desktopZoom * zoomChange).coerceIn(1f, 5f)
-                                        val factor = nextZoom / desktopZoom
-                                        val cx = size.width / 2f
-                                        val cy = size.height / 2f
-                                        val fx = centroid.x - cx
-                                        val fy = centroid.y - cy
-                                        val nextX = (desktopPanX + fx) * factor - fx + pan.x
-                                        val nextY = (desktopPanY + fy) * factor - fy + pan.y
-                                        val bounded = PcDesktopGestureLogic.clampPan(
-                                            nextX, nextY, nextZoom, size.width, size.height,
-                                            desktopBitmap.width, desktopBitmap.height)
-                                        desktopZoom = nextZoom
-                                        desktopPanX = bounded.first
-                                        desktopPanY = bounded.second
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var multiTouch = false
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.size >= 2) {
+                                                multiTouch = true
+                                                val currentCx = pressed.map { it.position.x }.average().toFloat()
+                                                val currentCy = pressed.map { it.position.y }.average().toFloat()
+                                                val previousCx = pressed.map { it.previousPosition.x }.average().toFloat()
+                                                val previousCy = pressed.map { it.previousPosition.y }.average().toFloat()
+                                                val currentRadius = pressed.map {
+                                                    kotlin.math.hypot(
+                                                        (it.position.x - currentCx).toDouble(),
+                                                        (it.position.y - currentCy).toDouble())
+                                                }.average().toFloat()
+                                                val previousRadius = pressed.map {
+                                                    kotlin.math.hypot(
+                                                        (it.previousPosition.x - previousCx).toDouble(),
+                                                        (it.previousPosition.y - previousCy).toDouble())
+                                                }.average().toFloat()
+                                                val zoomChange = if (previousRadius > 0.5f)
+                                                    currentRadius / previousRadius else 1f
+                                                val nextZoom = (desktopZoom * zoomChange).coerceIn(1f, 5f)
+                                                val factor = nextZoom / desktopZoom
+                                                val fx = previousCx - size.width / 2f
+                                                val fy = previousCy - size.height / 2f
+                                                val nextX = (desktopPanX + fx) * factor - fx +
+                                                    (currentCx - previousCx)
+                                                val nextY = (desktopPanY + fy) * factor - fy +
+                                                    (currentCy - previousCy)
+                                                val bounded = PcDesktopGestureLogic.clampPan(
+                                                    nextX, nextY, nextZoom, size.width, size.height,
+                                                    desktopBitmap.width, desktopBitmap.height)
+                                                desktopZoom = nextZoom
+                                                desktopPanX = bounded.first
+                                                desktopPanY = bounded.second
+                                            }
+                                            if (multiTouch) event.changes.forEach { it.consume() }
+                                        } while (event.changes.any { it.pressed })
                                     }
                                 }
                                 .pointerInput(desktopBitmap, screenClickButton) {
@@ -10424,22 +10453,11 @@ class MainActivity : ComponentActivity() {
                                     var endX = 0f
                                     var endY = 0f
                                     var validStart = false
-                                    fun normalizedPoint(x: Float, y: Float): Pair<Int, Int>? {
-                                        val scale = minOf(
-                                            size.width.toFloat() / desktopBitmap.width,
-                                            size.height.toFloat() / desktopBitmap.height)
-                                        val drawW = desktopBitmap.width * scale
-                                        val drawH = desktopBitmap.height * scale
-                                        val left = (size.width - drawW) / 2f
-                                        val top = (size.height - drawH) / 2f
-                                        if (x !in left..(left + drawW) ||
-                                            y !in top..(top + drawH)) return null
-                                        return Pair(
-                                            (((x - left) / drawW) * 10000).roundToInt()
-                                                .coerceIn(0, 10000),
-                                            (((y - top) / drawH) * 10000).roundToInt()
-                                                .coerceIn(0, 10000))
-                                    }
+                                    fun normalizedPoint(x: Float, y: Float): Pair<Int, Int>? =
+                                        PcDesktopGestureLogic.mapPoint(
+                                            x, y, size.width, size.height,
+                                            desktopBitmap.width, desktopBitmap.height,
+                                            desktopZoom, desktopPanX, desktopPanY)
                                     detectDragGestures(
                                         onDragStart = { point ->
                                             startX = point.x
