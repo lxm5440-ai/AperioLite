@@ -38,6 +38,12 @@ object DeviceDialogController {
             .edit().putBoolean(KEY_ALLOW_PREFIX + peerId, allowed).apply()
     }
 
+    /** These commands expose or manipulate the live screen and require the separate opt-in. */
+    fun requiresScreenControlPermission(kind: String): Boolean =
+        kind.trim().lowercase() in setOf(
+            "screen-capture", "ui-click", "ui-swipe", "ui-input", "ui-key"
+        )
+
     fun consumePendingReplyFile(requestId: String): File? {
         if (requestId.isBlank()) return null
         return pendingReplyFiles.remove(requestId)
