@@ -150,10 +150,10 @@ fun parseAlarm(t: String): AlarmSpec? {
         dayOffset = ((target.timeInMillis - base.timeInMillis) /
             TimeUnit.DAYS.toMillis(1)).toInt()
         if (dayOffset < 0) return null
-    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月\d{1,2}日|\d{4}年)""").containsMatchIn(t) &&
-        weekday == null) {
+    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年)""")
+            .containsMatchIn(t) && weekday == null) {
         // 日期表达存在但未能按支持格式解析，不能静默当今天。
-        if (Regex("""\d{1,2}月|\d{4}年""").containsMatchIn(t)) return null
+        return null
     }
 
     val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in t }
@@ -417,6 +417,8 @@ internal fun reminderMatter(t: String): String {
         "晚上", "凌晨", "提醒我", "叫我", "喊我", "叫醒我", "提醒",
         "记得", "别忘了", "不要忘了").forEach { s = s.replace(it, " ") }
     s = s.replace(cachedRegexTools10, " ")
+    s = s.replace(reminderWeekdayRegex, " ")
+    s = s.replace(reminderDateRegex, " ")
     s = s.replace(cachedRegexTools11, " ")
     s = s.replace(cachedRegexTools12,
         " ")
