@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import ap2_protocol
+import ap2_screen_capture
 
 core = ap2_protocol.CoreProxy()
 
@@ -583,8 +584,7 @@ class LanHandler(BaseHTTPRequestHandler):
             # 独立于命令队列的桌面预览：按需采集，不落盘；响应由 _send 做 HMAC 签名。
             try:
                 from io import BytesIO
-                from PIL import ImageGrab
-                image = ImageGrab.grab().convert("RGB")
+                image, _capture_backend = ap2_screen_capture.capture_desktop()
                 image.thumbnail((1600, 1200))
                 buf = BytesIO()
                 image.save(buf, format="JPEG", quality=68, optimize=True)
@@ -607,8 +607,8 @@ class LanHandler(BaseHTTPRequestHandler):
                 self._send(403, "电脑端已关闭屏幕共享")
                 return
             try:
-                from PIL import ImageGrab
-                w, h = ImageGrab.grab().size
+                image, _capture_backend = ap2_screen_capture.capture_desktop()
+                w, h = image.size
             except ImportError:
                 self._send(503, "电脑端缺少 Pillow，无法读取桌面分辨率")
                 return
@@ -638,7 +638,8 @@ class LanHandler(BaseHTTPRequestHandler):
             interval = 1.0 / float(fps)
             try:
                 from io import BytesIO
-                from PIL import ImageGrab
+                # Capture backend tries MSS first (independent of Pillow's
+                # ImageGrab path), then falls back to Pillow for compatibility.
             except ImportError:
                 self._send(503, "电脑端缺少 Pillow，无法推送桌面视频流")
                 return
@@ -654,15 +655,18 @@ class LanHandler(BaseHTTPRequestHandler):
                     t0 = time.time()
                     core.REMOTE_STATUS["screen_last_request"] = t0
                     try:
-                        img = ImageGrab.grab().convert("RGB")
+                        img, _capture_backend = ap2_screen_capture.capture_desktop()
                         capture_failures = 0
-                    except (BrokenPipeError, ConnectionResetError, OSError):
-                        # Display/driver transitions can fail one capture; retain
-                        # the stream and retry rather than dropping the phone link.
+                    except (BrokenPipeError, ConnectionResetError):
+                        raise
+                    except Exception as capture_error:
+                        # Keep the authenticated stream alive during display power
+                        # transitions or temporary capture backend failures. Never
+                        # send a cached/stale frame as if it were live.
                         capture_failures += 1
                         if capture_failures in (1, 5, 20) or capture_failures % 60 == 0:
-                            core.log("screen capture temporarily unavailable (#%d)" %
-                                     capture_failures)
+                            core.log("screen capture temporarily unavailable (#%d): %s" %
+                                     (capture_failures, str(capture_error)[:180]))
                         time.sleep(min(2.0, interval * min(capture_failures, 10)))
                         continue
                     if img.width > max_w:
