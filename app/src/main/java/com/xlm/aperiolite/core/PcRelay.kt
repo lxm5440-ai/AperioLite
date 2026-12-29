@@ -678,9 +678,9 @@ object PcRelay {
     }
 
     private fun enqueue(store: Store, kind: String, text: String,
-                        confirmed: Boolean): String {
-        // UUID 防撞 + put-if-absent，与 MuseRelay 队列同规则
-        val id = java.util.UUID.randomUUID().toString()
+                        confirmed: Boolean, requestId: String): String {
+        // 调用方生成的 requestId 同时用于 PC 端任务取消与云端幂等。
+        val id = requestId
         MuseRelay.locked {
             val arr = store.loadPcQueue()
             var exists = false
@@ -792,6 +792,7 @@ object PcRelay {
      */
     fun sendCommand(store: Store, kind: String, text: String,
                     confirmed: Boolean,
+                    requestId: String = java.util.UUID.randomUUID().toString(),
                     onProgress: () -> Unit = {}): Pair<Boolean, String> {
         val commandThread = Thread.currentThread()
         val wasInterrupted = commandThread.isInterrupted
@@ -799,7 +800,7 @@ object PcRelay {
         // stop 时既取消活动 Call（LAN 内部），也打断当前等待线程。
         val unregisterStop = Stop.addListener { commandThread.interrupt() }
         return try {
-            sendCommandInternal(store, kind, text, confirmed, onProgress)
+            sendCommandInternal(store, kind, text, confirmed, requestId, onProgress)
         } finally {
             unregisterStop()
             if (wasInterrupted) commandThread.interrupt()
@@ -808,7 +809,7 @@ object PcRelay {
     }
 
     private fun sendCommandInternal(store: Store, kind: String, text: String,
-                                    confirmed: Boolean,
+                                    confirmed: Boolean, requestId: String,
                                     onProgress: () -> Unit): Pair<Boolean, String> {
         if (Stop.shouldAbort())
             return false to "已停止，电脑命令未继续发送"
@@ -817,7 +818,7 @@ object PcRelay {
         // 用户选了「云端远程」就尊重选择，不偷偷先打局域网
         if (store.pcLinkMode != "remote" &&
             store.pcAddress.isNotBlank()) {
-            val lan = lanCommand(store, kind, text, confirmed)
+            val lan = lanCommand(store, kind, text, confirmed, requestId)
             if (lan != null) {
                 record(store, kind, text, lan.second, lan.first, confirmed)
                 onProgress()
@@ -836,7 +837,10 @@ object PcRelay {
         // 以前静默截断发过去，电脑收到半截命令/坏文件还报执行；
         // 现在超长只走局域网/打洞（打洞包上限约 6 万字），
         // 两条都不通就明说未发送，不截断凑合。
-        val p2p = if (text.length <= PcProtocol.P2P_TEXT_MAX)
+        // 手机对话使用可取消的 requestId 通道；旧 UDP 包不携带任务号，
+        // 因此 agent-chat/确认/停止不走 P2P，避免停止时找不到远端任务。
+        val p2p = if (kind !in setOf("agent-chat", "agent-chat-confirm",
+                "agent-chat-cancel") && text.length <= PcProtocol.P2P_TEXT_MAX)
             tryP2p(store) else null
         if (p2p != null) {
             val r = udpCommand(store, p2p, kind, text, confirmed)
@@ -854,7 +858,7 @@ object PcRelay {
         }
         // 3 云端中转兜底
         store.pcRoute = "cloud"
-        val id = enqueue(store, kind, text, confirmed)
+        val id = enqueue(store, kind, text, confirmed, requestId)
         onProgress()
         val (ok, msg) = sync(store)
         onProgress()
@@ -894,7 +898,8 @@ object PcRelay {
     }
 
     private fun lanCommand(store: Store, kind: String, text: String,
-                           confirmed: Boolean): Pair<Boolean, String>? {
+                           confirmed: Boolean,
+                           requestId: String): Pair<Boolean, String>? {
         // 局域网 http 主机:端口 / 云电脑 https 转发域名都认
         val base = normalizePcBase(store.pcAddress) ?: return null
         // 没设连接码不走局域网：否则同网任何设备冒充电脑都能
@@ -1053,7 +1058,6 @@ object PcRelay {
         val capabilityError = refreshCapabilitiesIfNeeded()
         if (capabilityError != null) return false to capabilityError
         val latency = System.currentTimeMillis() - t0
-        val requestId = java.util.UUID.randomUUID().toString()
         val bodyBytes = JSONObject().put("kind", kind).put("text", text)
             .put("confirmed", confirmed)
             // 请求号去重：电脑端同号重试回放结果不重复执行
