@@ -10018,6 +10018,9 @@ class MainActivity : ComponentActivity() {
             }
             var screenKeyboardText by remember(kind) { mutableStateOf("") }
             var showScreenToolbar by remember(kind) { mutableStateOf(false) }
+            var desktopZoom by remember(kind) { mutableFloatStateOf(1f) }
+            var desktopPanX by remember(kind) { mutableFloatStateOf(0f) }
+            var desktopPanY by remember(kind) { mutableFloatStateOf(0f) }
             var screenKeyCombo by remember(kind) { mutableStateOf("") }
             var screenClickButton by remember(kind) { mutableStateOf("left") }
             var screenGestureMode by remember(kind) { mutableStateOf("scroll") }
