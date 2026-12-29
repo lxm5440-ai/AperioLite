@@ -10163,7 +10163,7 @@ class MainActivity : ComponentActivity() {
                             .padding(vertical = 6.dp, horizontal = 4.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("电脑控制",
+                        Text("电脑对话与控制",
                             color = Ink, fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -10359,7 +10359,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     OutlinedTextField(peerInput, { peerInput = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("给电脑发指令，例如：查看桌面、电脑状态、打开浏览器", color = SubInk) },
+                        placeholder = { Text("像聊天一样告诉电脑 AP 你要做什么，例如：帮我看看电脑状态、整理桌面文件、打开浏览器", color = SubInk) },
                         shape = RoundedCornerShape(24.dp),
                         singleLine = false, maxLines = 3,
                         keyboardOptions = KeyboardOptions(
