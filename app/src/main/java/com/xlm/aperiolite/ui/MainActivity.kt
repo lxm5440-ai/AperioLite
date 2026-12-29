@@ -1050,7 +1050,7 @@ class MainActivity : ComponentActivity() {
             if (!peerBusy && peerActiveRequestId.isBlank()) return
             val requestId = peerActiveRequestId
             peerGen++; peerBusy = false
-            peerActiveRequestId = ""
+            // 保留原 requestId，继续轮询直到电脑返回「已停止」或其他终态。
             peerError = "正在请求电脑停止这条对话任务…"
             if (requestId.isNotBlank()) AppExecutors.launch {
                 val (ok, msg) = PcRelay.sendCommand(
