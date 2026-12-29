@@ -8798,6 +8798,34 @@ class MainActivity : ComponentActivity() {
                                 })
                             }
                         }
+                        var hostScreenAllowed by remember(host.id) {
+                            mutableStateOf(
+                                DeviceDialogController.isScreenControlAllowed(
+                                    this@MainActivity, host.id
+                                )
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("看屏/操控", color = SubInk, fontSize = 13.sp)
+                                Text(
+                                    "独立于普通控制权限；默认关闭，需本机 Shizuku 授权",
+                                    color = SubInk, fontSize = 10.sp
+                                )
+                            }
+                            CompactSwitch(
+                                checked = hostScreenAllowed,
+                                onCheckedChange = { enabled ->
+                                    hostScreenAllowed = enabled
+                                    DeviceDialogController.setScreenControlAllowed(
+                                        this@MainActivity, host.id, enabled
+                                    )
+                                    peerLinkStatus = if (enabled)
+                                        "已允许「${host.name}」看屏/操控（还需 Shizuku 授权）"
+                                    else "已关闭「${host.name}」看屏/操控"
+                                }
+                            )
+                        }
                     }
                 }
                 if (hosts.size > hostVisibleCount) {
