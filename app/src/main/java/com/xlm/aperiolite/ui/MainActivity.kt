@@ -10013,6 +10013,7 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(false)
             }
             var screenKeyboardText by remember(kind) { mutableStateOf("") }
+            var showScreenToolbar by remember(kind) { mutableStateOf(false) }
             var screenKeyCombo by remember(kind) { mutableStateOf("") }
             var screenClickButton by remember(kind) { mutableStateOf("left") }
             var screenGestureMode by remember(kind) { mutableStateOf("scroll") }
@@ -10441,14 +10442,26 @@ class MainActivity : ComponentActivity() {
                                         onDragCancel = { validStart = false })
                                 },
                             contentScale = ContentScale.Fit)
+                        if (showScreenToolbar) {
                         Column(
                             modifier = Modifier.align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .background(Color(0xDD151515))
+                                .background(Color(0x99151515), RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                                 .imePadding()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text("远控工具", color = Color.White, fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text("收起⌄", color = Color.White, fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x55383838))
+                                        .clickable { showScreenToolbar = false }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp))
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())) {
@@ -10555,6 +10568,16 @@ class MainActivity : ComponentActivity() {
                                     }
                                 ) { Text("发送") }
                             }
+                        }
+                        } else {
+                            Text("⌨ 工具", color = Color.White, fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0x99151515))
+                                    .clickable { showScreenToolbar = true }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp))
                         }
                         Column(Modifier.align(Alignment.TopEnd).padding(14.dp),
                             horizontalAlignment = Alignment.End) {
