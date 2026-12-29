@@ -11746,6 +11746,18 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(8.dp))
                     // 附件入口统一收进输入栏的「＋」菜单，避免单独占一整行。
                     if (pendingImageData.isNotEmpty()) {
+                        // 直接解码待发照片生成缩略图，不能只显示文件名，
+                        // 避免选错图片后误发；解码失败时仍保留文件名提示。
+                        val pendingPhotoThumb = remember(pendingImageData) {
+                            runCatching {
+                                val raw = android.util.Base64.decode(
+                                    pendingImageData.substringAfter(
+                                        "base64,", pendingImageData),
+                                    android.util.Base64.DEFAULT)
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                    raw, 0, raw.size)
+                            }.getOrNull()
+                        }
                         Row(
                             Modifier.fillMaxWidth().settingsSurface(
                                 shape = SettingsVisuals.controlShape,
@@ -11753,7 +11765,17 @@ class MainActivity : ComponentActivity() {
                             ).padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("已附照片：" + pendingImageName, color = Ink,
+                            if (pendingPhotoThumb != null) {
+                                Image(
+                                    bitmap = pendingPhotoThumb.asImageBitmap(),
+                                    contentDescription = "待发送照片预览",
+                                    modifier = Modifier.size(68.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text("待发送照片：" + pendingImageName, color = Ink,
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
