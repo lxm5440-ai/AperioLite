@@ -11,7 +11,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\AP电脑端
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=no
-OutputDir=..\\dist
+OutputDir=..\dist
 OutputBaseFilename=AP电脑端-Setup
 Compression=lzma2
 SolidCompression=yes
@@ -29,7 +29,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "autostart"; Description: "登录 Windows 后自动启动 AP 电脑端"; GroupDescription: "附加选项："; Flags: unchecked
 
 [Files]
-Source: "dist\AP2-PC.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\AP2-PC.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\AP电脑端"; Filename: "{app}\{#MyAppExeName}"
