@@ -682,8 +682,62 @@ def gui_main():
 
     root = tk.Tk()
     root.title(f"AP 电脑端 v{VERSION}")
-    root.geometry("1180x760"); root.minsize(980, 640)
+    root.geometry("1100x720"); root.minsize(760, 520)
     root.configure(bg=P[0]["bg"])
+
+    # 关闭窗口默认隐藏到系统托盘，后台配对/远程控制继续运行。
+    # 只有用户从托盘菜单明确选择“退出”才真正结束进程。
+    tray = {"icon": None}
+    def _tray_image():
+        from PIL import Image, ImageDraw
+        im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle((3, 3, 61, 61), radius=15,
+                            fill=(91, 91, 214, 255))
+        d.text((14, 17), "AP", fill=(255, 255, 255, 255))
+        return im
+
+    def _tray_show(icon=None, item=None):
+        root.after(0, _restore_window)
+
+    def _restore_window():
+        root.deiconify()
+        root.state("normal")
+        root.lift()
+        try:
+            root.focus_force()
+        except Exception:
+            pass
+
+    def _tray_exit(icon=None, item=None):
+        def _quit():
+            if tray["icon"] is not None:
+                try:
+                    tray["icon"].stop()
+                except Exception:
+                    pass
+                tray["icon"] = None
+            root.destroy()
+        root.after(0, _quit)
+
+    def hide_to_tray():
+        if tray["icon"] is None:
+            try:
+                import pystray
+                menu = pystray.Menu(
+                    pystray.MenuItem("打开 AP电脑端", _tray_show, default=True),
+                    pystray.MenuItem("退出 AP电脑端", _tray_exit))
+                tray["icon"] = pystray.Icon(
+                    "AP电脑端", _tray_image(), "AP电脑端", menu)
+                tray["icon"].run_detached()
+            except Exception as exc:
+                from tkinter import messagebox
+                messagebox.showerror("隐藏到托盘失败",
+                    f"托盘组件启动失败，窗口保持打开。\\n{exc}")
+                return
+        root.withdraw()
+
+    root.protocol("WM_DELETE_WINDOW", hide_to_tray)
 
     def F(size, bold=False):
         return (FONT, size, "bold") if bold else (FONT, size)
