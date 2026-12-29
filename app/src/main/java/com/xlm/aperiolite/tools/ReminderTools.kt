@@ -46,7 +46,7 @@ private val cachedRegexTools14 by lazy { Regex("[\\s，。、；：:！!？?「�
 
 data class AlarmSpec(val hour: Int, val minute: Int, val dayOffset: Int)
 
-private const val STRUCTURED_REMINDER_PREFIX = "\u0001AP2_REMINDER_JSON:"
+private const val STRUCTURED_REMINDER_PREFIX = "__AP2_REMINDER_JSON__:"
 
 private fun structuredReminderArgs(text: String): JSONObject? {
     if (!text.startsWith(STRUCTURED_REMINDER_PREFIX)) return null
