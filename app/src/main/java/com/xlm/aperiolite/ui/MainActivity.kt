@@ -8269,6 +8269,7 @@ class MainActivity : ComponentActivity() {
             }
             val unreadRefreshVersion = deviceChatUnreadVersion
             var hostVisibleCount by rememberSaveable { mutableIntStateOf(12) }
+            var activeHostDeviceChatId by remember { mutableStateOf<String?>(null) }
             var discoveredVisibleCount by rememberSaveable { mutableIntStateOf(8) }
             var peerFileVisibleCount by rememberSaveable { mutableIntStateOf(20) }
             var nodeLanAddresses by remember(nodeServerOn) {
@@ -8544,6 +8545,14 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { activeDeviceChatPeer = null }
                     )
                 }
+                activeHostDeviceChatId?.let { hostId ->
+                    hosts.firstOrNull { it.id == hostId }?.let { host ->
+                        HostDeviceChatDialog(
+                            host = host,
+                            onDismiss = { activeHostDeviceChatId = null }
+                        )
+                    }
+                }
                 peers.take(peerVisibleCount).forEach { peer ->
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
@@ -8727,6 +8736,13 @@ class MainActivity : ComponentActivity() {
                         fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 hosts.take(hostVisibleCount).forEach { host ->
+                    var hostScreenAllowed by remember(host.id) {
+                        mutableStateOf(
+                            DeviceDialogController.isScreenControlAllowed(
+                                this@MainActivity, host.id
+                            )
+                        )
+                    }
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White.copy(alpha = 0.75f))
@@ -8739,6 +8755,11 @@ class MainActivity : ComponentActivity() {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
+                            Text("对话", color = Accent, fontSize = 13.sp,
+                                modifier = Modifier.clickable {
+                                    DeviceChatStore.markRead(this@MainActivity, host.id)
+                                    activeHostDeviceChatId = host.id
+                                }.padding(6.dp))
                             Text("撤销", color = Coral, fontSize = 13.sp,
                                 maxLines = 1, softWrap = false,
                                 modifier = Modifier.clickable {
@@ -8774,6 +8795,22 @@ class MainActivity : ComponentActivity() {
                                     nodeInboxTick++
                                 })
                             }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("看屏/操控", color = SubInk, fontSize = 13.sp,
+                                modifier = Modifier.weight(1f))
+                            CompactSwitch(
+                                checked = hostScreenAllowed,
+                                onCheckedChange = { enabled ->
+                                    hostScreenAllowed = enabled
+                                    DeviceDialogController.setScreenControlAllowed(
+                                        this@MainActivity, host.id, enabled
+                                    )
+                                    peerLinkStatus = if (enabled)
+                                        "已允许「${host.name}」查看/操控本机屏幕（仍需 Shizuku 授权）"
+                                    else "已关闭「${host.name}」看屏/操控权限"
+                                }
+                            )
                         }
                     }
                 }
@@ -11754,16 +11791,19 @@ class MainActivity : ComponentActivity() {
                                     pendingImageData.substringAfter(
                                         "base64,", pendingImageData),
                                     android.util.Base64.DEFAULT)
-                                val factory = android.graphics.BitmapFactory
                                 val bounds = android.graphics.BitmapFactory.Options()
                                     .apply { inJustDecodeBounds = true }
-                                factory.decodeByteArray(raw, 0, raw.size, bounds)
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                    raw, 0, raw.size, bounds
+                                )
                                 var sample = 1
                                 while (bounds.outWidth / sample > 360 ||
                                     bounds.outHeight / sample > 360) sample *= 2
-                                factory.decodeByteArray(raw, 0, raw.size,
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                    raw, 0, raw.size,
                                     android.graphics.BitmapFactory.Options()
-                                        .apply { inSampleSize = sample })
+                                        .apply { inSampleSize = sample }
+                                )
                             }.getOrNull()
                         }
                         Row(
