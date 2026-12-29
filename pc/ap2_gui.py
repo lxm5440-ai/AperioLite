@@ -1418,10 +1418,32 @@ def gui_main():
             else:
                 ok_st, status_text = mgr.status()
                 c = card(pad)
-                for i, line in enumerate(status_text.split("\n")):
+                status_lines = status_text.split("\\n")
+                for i, line in enumerate(status_lines):
+                    if line.startswith("系统代理："):
+                        continue
                     if i:
                         divider(c)
                     row(c, line, "")
+                divider(c)
+                proxy_cfg = mgr.load_cfg()
+                proxy_managed = bool(proxy_cfg.get("system_proxy_by_us"))
+                proxy_on = proxy_managed
+                if getattr(mgr, "proxy_store", None) is not None:
+                    try:
+                        proxy_on = bool(int(mgr.proxy_store.read().get("ProxyEnable") or 0))
+                    except Exception:
+                        pass
+                proxy_state = "已开启" if proxy_on else "未开启"
+                proxy_note = ("AP 正在管理" if proxy_managed else
+                              ("系统中已有代理设置" if proxy_on else "不会修改原有代理设置"))
+                def toggle_system_proxy():
+                    clash_act("proxy-off" if proxy_managed and proxy_on else "proxy-on")
+                row(c, "系统代理", proxy_state + " · " + proxy_note,
+                    right=lambda f: RButton(
+                        f, "关闭代理" if proxy_managed and proxy_on else "开启代理",
+                        toggle_system_proxy, bg=P[0]["soft"],
+                        fg=P[0]["primary"], width=104, height=34).pack(side="right"))
                 sub_var = tk.StringVar(value="")
                 c2 = card(pad)
                 f = tk.Frame(c2, bg=P[0]["card"]); f.pack(fill="x", padx=18, pady=10)
@@ -1453,14 +1475,18 @@ def gui_main():
                                                refresh_settings()))
                     threading.Thread(target=run, daemon=True).start()
                 btns = tk.Frame(pad, bg=P[0]["bg"]); btns.pack(fill="x", pady=10)
-                for label, act in (("保存订阅并更新", "setup"), ("本地导入", "import"),
-                                   ("启动", "start"), ("停止", "stop"),
-                                   ("更新订阅", "update"), ("测连通", "test"),
-                                   ("开系统代理", "proxy-on"),
-                                   ("关系统代理", "proxy-off")):
-                    RButton(btns, label, lambda a=act: clash_act(a),
-                            bg=P[0]["soft"], fg=P[0]["primary"],
-                            width=132, height=38).pack(side="left", padx=4, pady=4)
+                clash_actions = (("保存订阅并更新", "setup"), ("本地导入", "import"),
+                                 ("启动", "start"), ("停止", "stop"),
+                                 ("更新订阅", "update"), ("测连通", "test"))
+                for index, (label, act) in enumerate(clash_actions):
+                    action_button = RButton(
+                        btns, label, lambda a=act: clash_act(a),
+                        bg=P[0]["soft"], fg=P[0]["primary"],
+                        width=150, height=38)
+                    action_button.grid(row=index // 2, column=index % 2,
+                                       padx=4, pady=4, sticky="ew")
+                btns.grid_columnconfigure(0, weight=1)
+                btns.grid_columnconfigure(1, weight=1)
                 tk.Label(pad, text="订阅链接只存本机，不走手机远程通道",
                          font=F(9), fg=P[0]["sub"], bg=P[0]["bg"],
                          anchor="w").pack(fill="x", padx=4)
