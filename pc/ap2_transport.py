@@ -933,7 +933,13 @@ class LanHandler(BaseHTTPRequestHandler):
                     return
                 else:
                     try:
-                        ok, result = core.execute(kind, text, confirmed)
+                        if kind == "agent-chat":
+                            # Route natural language through the PC AP model/tool agent.
+                            # Lazy import avoids the ap2_gui <-> ap2_transport startup cycle.
+                            from ap2_gui import execute_device_chat
+                            ok, result = execute_device_chat(text)
+                        else:
+                            ok, result = core.execute(kind, text, confirmed)
                     except Exception:
                         _lan_dedup_abandon(request_id, digest)
                         raise
