@@ -42,6 +42,8 @@ assert "-localhost yes" in entry
 assert "AP2_VNC_PASSWORD" in entry and "secrets.choice" in entry
 assert "printf 'vscode" not in entry and "密码 vscode" not in entry
 assert "password.txt" in entry
+readme = (DEV / "README.md").read_text(encoding="utf-8")
+assert "password.txt" in readme and "密码 vscode" not in readme
 
 gitignore = (ROOT / "pc" / ".gitignore").read_text(encoding="utf-8")
 for name in ("ap2_pc_config.json", "ap_pc_config.json"):
