@@ -84,7 +84,7 @@ class ToolExecutionOptimizationTest {
             tools, "open_app", """{"text":"打开微信"}""", "打开微信")?.second)
         val structuredReminder = toolFromModelCall(
             tools, "set_reminder",
-            """{"hour":7,"minute":30,"repeat":"每天","label":"准备晚上的会"}""",
+            """{"hour":7,"minute":30,"day_offset":0,"repeat":"每天","label":"准备晚上的会"}""",
             "每天七点半提醒我准备晚上的会")?.second.orEmpty()
         assertTrue(structuredReminder.startsWith("\\u0001AP2_REMINDER_JSON:"))
         val reminderArgs = JSONObject(
