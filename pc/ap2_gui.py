@@ -7,6 +7,10 @@ import base64, hashlib, html, json, os, platform, re, secrets, shutil, socket
 import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 import ap2_pc as pc_core
+import ap2_decision
+import ap2_desktop_tools
+import ap2_discovery
+import ap2_mcp
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
                     execute, start_remote_background)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +22,7 @@ BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__
 CFG_PATH = BASE / "ap_pc_config.json"
 MEM = BASE / "ap_pc_memory.json"
 CHATS = BASE / "ap_pc_chats.json"
+MCP_CFG = BASE / "ap_pc_mcp.json"
 
 PRESETS = {
     "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", ["聊天", "工具"]),
@@ -283,19 +288,60 @@ DISPATCH = {
     "file_search": lambda a: _pc_tool("file-search", a.get("q", "")),
     "memory_put": lambda a: MEMORY.put(a.get("text", "")),
 }
+MCP_REGISTRY = ap2_mcp.McpRegistry(MCP_CFG)
+JUST_USED_TOOLS = []
+
+def _pc_capabilities_summary():
+    mcp_tools = MCP_REGISTRY.openai_tools()
+    by_grp = {}
+    for t in TOOLS:
+        n = t["function"]["name"]
+        g = TOOL_GROUP.get(n) or "core"
+        by_grp.setdefault(g, []).append(n)
+    lines = [f"PC 端当前共 {len(TOOLS) + len(mcp_tools)} 个工具："]
+    for g, names in by_grp.items():
+        lines.append(f"- {g}：{len(names)} 个（" + "、".join(names[:8]) + (" 等" if len(names) > 8 else "") + "）")
+    if mcp_tools:
+        lines.append(f"- mcp：{len(mcp_tools)} 个动态工具（" + "、".join(t["function"]["name"] for t in mcp_tools[:6]) + "）")
+    else:
+        lines.append("- mcp：暂无已启用动态工具（支持 STDIO 与 HTTP）")
+    return "\n".join(lines)
+
+# 补充桌面原生开发/运维能力与 75 种 pc_core 复用工具（不重复注册）
+_existing_names = {t["function"]["name"] for t in TOOLS}
+for _t in ap2_desktop_tools.EXTRA_TOOLS:
+    if _t["function"]["name"] not in _existing_names:
+        TOOLS.append(_t)
+        _existing_names.add(_t["function"]["name"])
+TOOL_GROUP.update(ap2_desktop_tools.EXTRA_TOOL_GROUP)
+DISPATCH.update(ap2_desktop_tools.build_extra_dispatch(
+    _pc_tool, MEMORY.list, _pc_capabilities_summary
+))
+
 PAY_WORDS = ("付款", "支付", "下单", "转账", "checkout", "pay_now")
 
-def enabled_tools(cfg):
-    groups = cfg.get("tools", {})
-    return [t for t in TOOLS
-            if TOOL_GROUP.get(t["function"]["name"]) is None
-            or groups.get(TOOL_GROUP[t["function"]["name"]], True)]
+def all_catalog_tools(cfg):
+    return ap2_discovery.build_catalog(
+        TOOLS,
+        MCP_REGISTRY.openai_tools(),
+        tool_groups=TOOL_GROUP,
+        group_switches=cfg.get("tools", {}),
+    )
 
-def _chat_request(cfg, messages, use_tools, stream):
+def enabled_tools(cfg, user_text="", pick_limit=None):
+    catalog = all_catalog_tools(cfg)
+    if not user_text:
+        return catalog
+    return ap2_discovery.pick(
+        user_text, catalog, keep_names=JUST_USED_TOOLS,
+        pick_limit=pick_limit or ap2_discovery.DEFAULT_PICK_LIMIT,
+    )
+
+def _chat_request(cfg, messages, use_tools, stream, tools_override=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     body = {"model": cfg["model"], "messages": messages, "stream": stream}
     if use_tools:
-        tools = enabled_tools(cfg)
+        tools = tools_override if tools_override is not None else enabled_tools(cfg)
         if tools:
             body["tools"] = tools
     return urllib.request.Request(
@@ -303,14 +349,14 @@ def _chat_request(cfg, messages, use_tools, stream):
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + cfg.get("api_key", "")})
 
-def chat_api(cfg, messages, use_tools=True):
-    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, False), timeout=120) as r:
+def chat_api(cfg, messages, use_tools=True, tools_override=None):
+    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, False, tools_override), timeout=120) as r:
         return json.loads(r.read().decode())["choices"][0]["message"]
 
-def chat_api_stream(cfg, messages, on_delta, use_tools=True):
+def chat_api_stream(cfg, messages, on_delta, use_tools=True, tools_override=None):
     """SSE 流式：逐字回调 on_delta，工具调用分片拼回完整消息。"""
     content, calls = "", {}
-    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, True), timeout=180) as r:
+    with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, True, tools_override), timeout=180) as r:
         for raw in r:
             line = raw.decode("utf-8", "ignore").strip()
             if not line.startswith("data:"):
@@ -354,7 +400,7 @@ def normalize_tool_args(name, raw):
                 args = json.loads(repaired)
             except Exception:
                 # 单参数工具允许把模型给出的纯文本作为唯一必填值。
-                spec = next((x["function"] for x in TOOLS
+                spec = next((x["function"] for x in (TOOLS + MCP_REGISTRY.openai_tools())
                              if x["function"]["name"] == name), {})
                 props = spec.get("parameters", {}).get("properties", {})
                 required = spec.get("parameters", {}).get("required", [])
@@ -383,7 +429,7 @@ def normalize_tool_args(name, raw):
         # 必须逐字保留，包括首尾空格与换行，不能统一 strip。
         if key in ("path", "url", "q") and isinstance(value, str):
             normalized[key] = value.strip()
-    spec = next((x["function"] for x in TOOLS
+    spec = next((x["function"] for x in (TOOLS + MCP_REGISTRY.openai_tools())
                  if x["function"]["name"] == name), {})
     required = spec.get("parameters", {}).get("required", [])
     missing = [key for key in required
@@ -392,26 +438,39 @@ def normalize_tool_args(name, raw):
 
 
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
-              confirm_payment=lambda what: False):
-    msgs = [{"role": "system", "content": SYSTEM + MEMORY.context()}] + list(history)
+              confirm_payment=lambda what: False,
+              on_decision=lambda dec: None):
+    last_user = next((m.get("content", "") for m in reversed(history)
+                      if m.get("role") == "user"), "")
+    catalog = all_catalog_tools(cfg)
+    active_tools = ap2_discovery.pick(last_user, catalog, keep_names=JUST_USED_TOOLS)
+    widened_once = False
+    msgs = [{"role": "system",
+             "content": SYSTEM + "\n" + ap2_decision.decision_prompt_hint() + MEMORY.context()}] + list(history)
     streamed = [False]
     def delta(text):
         streamed[0] = True
-        on_delta(text)
+        on_delta(ap2_decision.strip_decision_markers_for_stream(text))
     for _ in range(20):
         try:
-            m = chat_api_stream(cfg, msgs, delta)
+            m = chat_api_stream(cfg, msgs, delta, tools_override=active_tools)
         except Exception:
             if streamed[0]:
                 raise
             try:  # 接口不支持流式或工具：降级整段/纯聊天
-                m = chat_api(cfg, msgs)
+                m = chat_api(cfg, msgs, tools_override=active_tools)
             except Exception:
                 m = chat_api(cfg, msgs, use_tools=False)
-                return m.get("content") or ""
+                clean, dec = ap2_decision.extract_decision(m.get("content") or "")
+                if dec is not None:
+                    on_decision(dec)
+                return clean
         calls = m.get("tool_calls") or []
         if not calls:
-            return m.get("content") or ""
+            clean, dec = ap2_decision.extract_decision(m.get("content") or "")
+            if dec is not None:
+                on_decision(dec)
+            return clean
         msgs.append(m)
         for c in calls:
             name = c["function"]["name"]
@@ -419,19 +478,31 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
             args, missing, arg_error = normalize_tool_args(
                 name, c["function"].get("arguments") or "{}")
             blob = name + " " + json.dumps(args, ensure_ascii=False)
-            if name not in DISPATCH:
-                result = f"没有这个工具：{name}，请换工具或直接说明"
+            is_mcp = MCP_REGISTRY.has_tool(name)
+            risk = ap2_discovery.risk_of(name)
+            if name not in DISPATCH and not is_mcp:
+                if not widened_once:
+                    widened_once = True
+                    shown = {t["function"]["name"] for t in active_tools}
+                    extra = ap2_discovery.widen_once(last_user, catalog, shown, extra_count=24)
+                    if extra:
+                        active_tools = active_tools + extra
+                result = f"没有这个工具：{name}，已从完整目录放宽候选，请换合适工具或直接说明"
             elif arg_error:
                 result = "工具参数解析失败：" + arg_error + "；请按工具参数格式重试，或改用其他方式"
             elif missing:
                 result = "缺少必填参数：" + "、".join(missing) + "；请从当前请求和对话上下文补齐，不能猜值；无法补齐时向用户追问"
-            elif any(w in blob for w in PAY_WORDS) and not confirm_payment(blob[:120]):
-                result = "付款类操作等用户确认，未执行"
+            elif (any(w in blob for w in PAY_WORDS) or risk == ap2_discovery.RISK_CONFIRM) and not confirm_payment(blob[:160]):
+                result = "高风险或付款类操作需要用户确认，未执行"
             elif TOOL_GROUP.get(name) and not cfg.get("tools", {}).get(TOOL_GROUP[name], True):
                 result = "这个工具已在设置里关掉，未调用"
             else:
                 try:
-                    result = DISPATCH[name](args)
+                    result = MCP_REGISTRY.call_tool(name, args) if is_mcp else DISPATCH[name](args)
+                    if name in JUST_USED_TOOLS:
+                        JUST_USED_TOOLS.remove(name)
+                    JUST_USED_TOOLS.insert(0, name)
+                    del JUST_USED_TOOLS[6:]
                 except Exception as e:
                     result = f"工具失败：{e}；请根据失败原因自动换方法，不能整段放弃"
             msgs.append({"role": "tool", "tool_call_id": c.get("id", name),
