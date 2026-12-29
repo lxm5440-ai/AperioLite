@@ -10,6 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
+# When launched as "python ap2_pc.py" or as the PyInstaller entry script,
+# ap2_gui imports ap2_pc by module name. Alias this live entry module first
+# so GUI, transport and CoreProxy share one CFG/REMOTE_STATUS/queue state.
+if __name__ == "__main__":
+    sys.modules.setdefault("ap2_pc", sys.modules[__name__])
+
 import ap2_protocol
 import ap2_screen_capture
 
