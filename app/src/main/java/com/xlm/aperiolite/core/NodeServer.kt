@@ -1604,6 +1604,24 @@ object NodeServer {
                         if (o == null || kind.isEmpty()) {
                             replyError(out, 400,
                                 "命令正文不对：要 JSON 且 kind 非空，未执行")
+                        } else if (
+                            DeviceDialogController.requiresScreenControlPermission(kind) &&
+                            !DeviceDialogController.isScreenControlAllowed(
+                                ctx, hostDevice?.id ?: "legacy")
+                        ) {
+                            val deniedId = validRequestId(o.optString("requestId"))
+                            runCatching {
+                                com.xlm.aperiolite.data.DeviceChatStore
+                                    .appendIncomingCommand(
+                                        ctx, hostDevice?.id ?: "legacy", deniedId,
+                                        kind + if (o.optString("text").isBlank()) "" else " · " + o.optString("text"),
+                                        "执行失败：本机未允许此设备看屏/操控（默认关闭）"
+                                    )
+                            }.onFailure {
+                                AppLog.swallowed("NodeServer.screenPermissionReceipt", it)
+                            }
+                            replyError(out, 403,
+                                "本机未允许此设备看屏/操控（默认关闭），请在被控端设备对话页开启")
                         } else {
                             // requestId 去重回放：同号重试不重复执行
                             val requestId = validRequestId(
