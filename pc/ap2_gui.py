@@ -1617,6 +1617,8 @@ def gui_main():
     con_body.pack(fill="both", expand=True)
     con_cv, con_inner = scroll_area(con_body, P[0]["bg"])
     screen_status_ref = [None]
+    device_chat_ref = [None]
+    device_chat_last = [""]
 
     def refresh_connect():
         for w in con_inner.winfo_children():
@@ -1728,7 +1730,8 @@ def gui_main():
         screen_status_ref[0] = screen_status
 
         control_card = card(pad)
-        tk.Label(control_card, text="手机远程权限", font=F(14, True),
+        phone_name = str(pc_core.CFG.get("phone_name") or "尚未配对手机")
+        tk.Label(control_card, text="手机远程权限 · " + phone_name, font=F(14, True),
                  fg=P[0]["ink"], bg=P[0]["card"]).pack(anchor="w", padx=18, pady=(14, 8))
         row(control_card, "允许手机发送电脑指令",
             "关闭后手机仍可查看连接状态，但不能执行电脑操作",
@@ -1744,6 +1747,23 @@ def gui_main():
         tk.Label(pad, text="屏幕画面仅通过已配对的签名通道传输，不保存截图文件。",
                  font=F(9), fg=P[0]["sub"], bg=P[0]["bg"]).pack(
                      anchor="w", padx=4, pady=(8, 8))
+
+        device_chat_card = card(pad)
+        tk.Label(device_chat_card, text="设备对话与执行回执", font=F(14, True),
+                 fg=P[0]["ink"], bg=P[0]["card"]).pack(
+                     anchor="w", padx=18, pady=(14, 4))
+        tk.Label(device_chat_card,
+                 text="这里记录已配对手机发来的指令、电脑是否执行成功，以及拒绝原因。不会记录配对密钥。",
+                 font=F(9), fg=P[0]["sub"], bg=P[0]["card"],
+                 wraplength=680, justify="left").pack(
+                     anchor="w", padx=18, pady=(0, 8))
+        chat_text = tk.Text(device_chat_card, height=9, wrap="word",
+                            font=F(9), relief="flat",
+                            bg=P[0]["soft"], fg=P[0]["ink"],
+                            padx=10, pady=8, state="disabled")
+        chat_text.pack(fill="x", padx=14, pady=(0, 14))
+        device_chat_ref[0] = chat_text
+        device_chat_last[0] = ""
         pc2pc = card(pad)
         tk.Label(pc2pc, text="两台电脑实时远程（同局域网直连 · 免费 · 无需服务器）",
                  font=F(12, True), fg=P[0]["ink"], bg=P[0]["card"]).pack(
@@ -1774,6 +1794,35 @@ def gui_main():
         pc_core._save_config(pc_core.CFG)
         refresh_connect()
 
+    def update_device_chat():
+        widget = device_chat_ref[0]
+        if widget is not None and widget.winfo_exists():
+            try:
+                rows = ap2_transport.device_chat_history(80)
+                rendered = []
+                for item in rows:
+                    stamp = str(item.get("at") or "")
+                    device = str(item.get("device") or "已配对手机")
+                    command = str(item.get("command") or "设备请求")
+                    ok = bool(item.get("ok"))
+                    result = str(item.get("result") or "")
+                    rendered.append(
+                        f"[{stamp}] {device} · {command}\\n"
+                        f"{'执行成功' if ok else '执行失败/已拒绝'}：{result}"
+                    )
+                value = "\\n\\n".join(rendered) if rendered else (
+                    "暂无设备消息。手机发来指令或看屏/操控请求后，会在这里显示执行回执。"
+                )
+                if value != device_chat_last[0]:
+                    widget.configure(state="normal")
+                    widget.delete("1.0", "end")
+                    widget.insert("1.0", value)
+                    widget.configure(state="disabled")
+                    device_chat_last[0] = value
+            except Exception as exc:
+                pc_core.log("device chat refresh failed: %s" % exc)
+        root.after(1500, update_device_chat)
+
     def update_screen_status():
         label = screen_status_ref[0]
         if label is not None and label.winfo_exists():
@@ -1789,6 +1838,7 @@ def gui_main():
 
     refresh_model_btn(); refresh_list(); render_chat(); show_view("chat")
     root.after(1500, update_screen_status)
+    root.after(1200, update_device_chat)
     # 验收/截图钩子：AP_PC_VIEW=settings|connect|chat，AP_PC_SHOT=路径.png
     view = os.environ.get("AP_PC_VIEW")
     if view in views:
