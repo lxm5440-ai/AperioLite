@@ -52,7 +52,7 @@ jobs:
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
         # 缺任意一项都会导致 exe 离线运行时无法加载协议或对应能力。
-        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import bsdiff4 --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
+        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import ap2_updater --hidden-import bsdiff4 --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -79,8 +79,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path pc/previous | Out-Null
+          gh release view pc-latest --repo ${{ github.repository }} 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create pc-latest --repo ${{ github.repository }} --title 'AP电脑端最新更新通道' --notes '由 PC Build 自动维护。' --prerelease
+            if ($LASTEXITCODE -ne 0) { throw '无法初始化 PC 更新通道' }
+          }
           gh release download pc-latest --repo ${{ github.repository }} --pattern AP2-PC.exe --dir pc/previous 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包' }
           gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分' }
           $version = '2.3'
           $patchArgs = @()
           if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
