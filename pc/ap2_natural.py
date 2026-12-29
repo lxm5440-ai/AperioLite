@@ -6,7 +6,7 @@
 """
 # ---------- 电脑对话自然语言 ----------
 # 手机电脑对话默认 kind=shell 原文发来，中文说法不能丢给 shell（真机 /bin/sh not found）。
-# 75 种 kind 逐个有中文说法（见 pc/test_natural.py 全量表）；规则按
+# 76 种 kind 逐个有中文说法（见 pc/test_natural.py 全量表）；规则按
 # 「具体先于通用」排序防误判：取消关机>关机、回收站>删除、搜文件>网页搜、
 # 服务启停>打开应用、关闭窗口(快捷键)>结束进程、WiFi>网络、文件夹大小>磁盘。
 # 确认类（关机/删除/结束进程/打字/键鼠等）只映射 kind，确认闸门在 execute()，
@@ -149,7 +149,7 @@ def _clean_target(s):
 
 
 def _parse_natural_one(t):
-    """一句中文说法 -> (kind, 参数)；认不出 None。75 kind 全覆盖，顺序即优先级。"""
+    """一句中文说法 -> (kind, 参数)；认不出 None。76 kind 全覆盖，顺序即优先级。"""
     t = (t or "").strip().strip("。！？!?")
     if not t:
         return None
