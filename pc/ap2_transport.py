@@ -937,7 +937,8 @@ class LanHandler(BaseHTTPRequestHandler):
                             # Route natural language through the PC AP model/tool agent.
                             # Lazy import avoids the ap2_gui <-> ap2_transport startup cycle.
                             from ap2_gui import execute_device_chat
-                            ok, result = execute_device_chat(text)
+                            ok, result = execute_device_chat(
+                                text, request_id=request_id)
                         else:
                             ok, result = core.execute(kind, text, confirmed)
                     except Exception:
