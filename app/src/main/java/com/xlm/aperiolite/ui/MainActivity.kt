@@ -10197,7 +10197,7 @@ class MainActivity : ComponentActivity() {
                         val t = arr.optJSONObject(i) ?: continue
                         if (t.optString("type") != "pc") continue
                         val k = t.optString("kind")
-                        if (k !in listOf("agent-chat", "agent-chat-confirm", "shell", "status", "list")) continue
+                        if (k !in listOf("agent-chat", "shell", "status", "list")) continue
                         val mine = t.optString("text").ifBlank {
                             if (k == "status") "电脑状态" else "列文件"
                         }
