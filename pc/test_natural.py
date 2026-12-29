@@ -239,9 +239,9 @@ for f in fails:
     print("FAIL", f)
 assert not fails, "%d/%d 映射不对" % (len(fails), len(CASES))
 
-# 75 kind 全覆盖断言：少一个就挂，防以后加 kind 漏自然语言
+# 76 kind 全覆盖断言：少一个就挂，防以后加 kind 漏自然语言
 all_kinds = set(ap2_protocol.KIND_NAMES)
-assert len(all_kinds) == 75
+assert len(all_kinds) == 76
 missing = all_kinds - covered
 assert not missing, "没中文说法的 kind: %s" % sorted(missing)
 print("natural table ok: %d 说法覆盖 %d/%d kind"
