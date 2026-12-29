@@ -28,7 +28,9 @@ import java.util.concurrent.TimeUnit
 // 从 Tools.kt 拆出（2026-12-24 攒批）：提醒/闹钟解析、提醒工具、
 // 到点与开机恢复广播，包名与签名不变。
 // 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
-private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
+private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|一刻|三刻|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
+private val reminderDateRegex by lazy { Regex("""(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日""") }
+private val reminderWeekdayRegex by lazy { Regex("""下(?:周|星期|礼拜)([一二三四五六日天])""") }
 private val cachedRegexTools8 by lazy { Regex(
         "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
             "(分钟|分|小时|钟头|天)后") }
@@ -60,34 +62,89 @@ private fun cnNum(s: String): Int? {
     return if (s.length == 1) digits[s[0]] else null
 }
 
-/** 解析「明天晚上7点半」「后天早上七点三十分」这类说法。 */
+/** 解析自然语言时间；无法识别的明确日期不降级成今天。 */
 fun parseAlarm(t: String): AlarmSpec? {
-    val m = cachedRegexTools7
-        .find(t) ?: return null
+    val m = cachedRegexTools7.find(t) ?: return null
     var hour = cnNum(m.groupValues[1]) ?: return null
-    val minute = when (val g = m.groupValues[2]) {
+    val minute = when (m.groupValues[2]) {
         "" -> 0
         "半" -> 30
-        else -> cnNum(g) ?: return null
+        "一刻" -> 15
+        "三刻" -> 45
+        else -> cnNum(m.groupValues[2]) ?: return null
     }
     if (hour !in 0..23 || minute !in 0..59) return null
-    var nightMidnight = false
-    when {
-        listOf("晚上", "今晚", "明晚", "夜里").any { it in t } ->
-            if (hour == 12) { hour = 0; nightMidnight = true }
-            else if (hour < 12) hour += 12
-        listOf("下午", "傍晚").any { it in t } -> if (hour < 12) hour += 12
-        "中午" in t -> if (hour in 1..10) hour += 12
-        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨").any { it in t } -> if (hour == 12) hour = 0
-    }
+
     var dayOffset = when {
+        "大后天" in t -> 3
         "后天" in t -> 2
         "明天" in t || "明早" in t || "明晚" in t -> 1
         else -> 0
     }
-    // 「明天晚上12点」是明天夜里结束的零点，即后天 0 点，不是明天 0 点。
-    // 没说日期的「今晚12点」由 alarmTarget 的已过顺延处理，不在这里加。
-    if (nightMidnight && dayOffset > 0) dayOffset += 1
+
+    val weekday = reminderWeekdayRegex.find(t)
+    if (weekday != null) {
+        val targetDow = when (weekday.groupValues[1]) {
+            "日", "天" -> Calendar.SUNDAY
+            "一" -> Calendar.MONDAY
+            "二" -> Calendar.TUESDAY
+            "三" -> Calendar.WEDNESDAY
+            "四" -> Calendar.THURSDAY
+            "五" -> Calendar.FRIDAY
+            else -> Calendar.SATURDAY
+        }
+        val today = Calendar.getInstance()
+        val delta = (targetDow - today.get(Calendar.DAY_OF_WEEK) + 7) % 7
+        dayOffset = delta + 7 // 「下周」永远是下一周，不把今天误当下周
+    }
+
+    val date = reminderDateRegex.find(t)
+    if (date != null) {
+        val year = date.groupValues[1].toIntOrNull()
+        val month = date.groupValues[2].toIntOrNull() ?: return null
+        val day = date.groupValues[3].toIntOrNull() ?: return null
+        val today = Calendar.getInstance()
+        val target = (today.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            if (year != null) set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month - 1); set(Calendar.DAY_OF_MONTH, day)
+        }
+        if (runCatching { target.timeInMillis }.isFailure ||
+            target.get(Calendar.MONTH) != month - 1 ||
+            target.get(Calendar.DAY_OF_MONTH) != day) return null
+        if (year == null && target.timeInMillis < today.apply {
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis) target.add(Calendar.YEAR, 1)
+        val base = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        dayOffset = ((target.timeInMillis - base.timeInMillis) /
+            TimeUnit.DAYS.toMillis(1)).toInt()
+        if (dayOffset < 0) return null
+    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月\d{1,2}日|\d{4}年)""").containsMatchIn(t) &&
+        weekday == null) {
+        // 日期表达存在但未能按支持格式解析，不能静默当今天。
+        if (Regex("""\d{1,2}月|\d{4}年""").containsMatchIn(t)) return null
+    }
+
+    val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in t }
+    when {
+        night && hour in 1..5 -> {
+            if (dayOffset == 0) dayOffset = 1
+        }
+        night && hour == 12 -> {
+            hour = 0
+            if (dayOffset == 0) dayOffset = 1 else dayOffset += 1
+        }
+        night && hour < 12 -> hour += 12
+        listOf("下午", "傍晚").any { it in t } -> if (hour < 12) hour += 12
+        "中午" in t -> if (hour in 1..10) hour += 12
+        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨").any { it in t } ->
+            if (hour == 12) hour = 0
+    }
     return AlarmSpec(hour, minute, dayOffset)
 }
 
@@ -311,7 +368,7 @@ class ReminderTool : Tool {
 internal fun reminderMatter(t: String): String {
     var s = t.trim()
     listOf("每天", "每日", "天天", "工作日", "周末", "今天", "明天",
-        "后天", "今晚", "明早", "早上", "上午", "中午", "下午",
+        "后天", "大后天", "今晚", "明早", "早上", "上午", "中午", "下午",
         "晚上", "凌晨", "提醒我", "叫我", "喊我", "叫醒我", "提醒",
         "记得", "别忘了", "不要忘了").forEach { s = s.replace(it, " ") }
     s = s.replace(cachedRegexTools10, " ")
