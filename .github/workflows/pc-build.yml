@@ -58,6 +58,7 @@ jobs:
           python test_screen_capture.py
           python test_hidden_mode.py
           python test_power_management.py
+          python test_cloud_config.py
       - name: Package exe
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
