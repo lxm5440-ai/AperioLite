@@ -30,7 +30,7 @@ import java.util.concurrent.TimeUnit
 // 常量正则只编译一次：提醒时间、季度分钟与日期匹配共用缓存表达式。
 private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|一刻|三刻|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
 private val reminderDateRegex by lazy { Regex("""(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日""") }
-private val reminderWeekdayRegex by lazy { Regex("""下(?:周|星期|礼拜)([一二三四五六日天])""") }
+private val reminderWeekdayRegex by lazy { Regex("""(?:(下)(?:周|星期|礼拜)|(?:周|星期|礼拜))([一二三四五六日天])""") }
 private val cachedRegexTools8 by lazy { Regex(
         "([0-9]{1,4}|[零一二两三四五六七八九十百]{1,4})\\s*" +
             "(分钟|分|小时|钟头|天)后") }
@@ -110,7 +110,7 @@ fun parseAlarm(t: String): AlarmSpec? {
 
     val weekday = reminderWeekdayRegex.find(t)
     if (weekday != null) {
-        val targetDow = when (weekday.groupValues[1]) {
+        val targetDow = when (weekday.groupValues[2]) {
             "日", "天" -> Calendar.SUNDAY
             "一" -> Calendar.MONDAY
             "二" -> Calendar.TUESDAY
@@ -121,7 +121,13 @@ fun parseAlarm(t: String): AlarmSpec? {
         }
         val today = Calendar.getInstance()
         val delta = (targetDow - today.get(Calendar.DAY_OF_WEEK) + 7) % 7
-        dayOffset = delta + 7 // 「下周」永远是下一周，不把今天误当下周
+        val nextWeek = weekday.groupValues[1] == "下"
+        val alreadyPassedToday = delta == 0 &&
+            (hour < today.get(Calendar.HOUR_OF_DAY) ||
+                (hour == today.get(Calendar.HOUR_OF_DAY) &&
+                    minute <= today.get(Calendar.MINUTE)))
+        dayOffset = if (nextWeek) delta + 7
+            else if (alreadyPassedToday) 7 else delta
     }
 
     val date = reminderDateRegex.find(t)
@@ -159,7 +165,13 @@ fun parseAlarm(t: String): AlarmSpec? {
     val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in t }
     when {
         night && hour in 1..5 -> {
-            if (dayOffset == 0) dayOffset = 1
+            if (date == null && weekday == null) {
+                when {
+                    "大后天" in t || "后天" in t ||
+                        "明天" in t || "明晚" in t -> dayOffset += 1
+                    dayOffset == 0 -> dayOffset = 1
+                }
+            }
         }
         night && hour == 12 -> {
             hour = 0
