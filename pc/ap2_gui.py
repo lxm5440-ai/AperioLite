@@ -568,8 +568,7 @@ def lan_ip():
         return "127.0.0.1"
 
 class PhoneLink:
-    """真接口：手机 AP 对接后 POST /pair 输码拿令牌，再 /sync /execute。
-    手机端还没接时，这里只是等连接，不假报已连通。"""
+    """兼容配对/遥控接口；全量覆盖记忆的旧 /sync 写入口已停用。"""
     def __init__(self, cfg, get_chats, on_change=lambda: None):
         self.cfg, self.get_chats, self.on_change = cfg, get_chats, on_change
         self.code, self.code_expires, self.server = "", 0, None
@@ -610,15 +609,6 @@ class PhoneLink:
                 if self.path == "/status":
                     self._send({"ok": True, "app": "AP电脑端", "version": VERSION,
                                 "paired": bool(link.cfg.get("phone_token"))})
-                elif self.path == "/sync":
-                    if not self._authed():
-                        return self._send({"ok": False, "error": "未配对"}, 401)
-                    data = {"ok": True}
-                    if link.cfg["sync"].get("chats"):
-                        data["chats"] = link.get_chats()
-                    if link.cfg["sync"].get("memory"):
-                        data["memory"] = MEMORY.items
-                    self._send(data)
                 else:
                     self._send({"ok": False}, 404)
             def do_POST(self):
@@ -643,13 +633,6 @@ class PhoneLink:
                     return self._send({"ok": True, "token": token, "version": VERSION})
                 if not self._authed():
                     return self._send({"ok": False, "error": "未配对"}, 401)
-                if self.path == "/sync":
-                    if link.cfg["sync"].get("memory") and isinstance(body.get("memory"), list):
-                        MEMORY.items = [str(x) for x in body["memory"]][:500]
-                        save_json(MEM, MEMORY.items)
-                    link.cfg["phone_last_sync"] = time.strftime("%Y-%m-%d %H:%M")
-                    save_cfg(link.cfg); link.on_change()
-                    return self._send({"ok": True})
                 if self.path == "/execute":
                     if not link.cfg.get("remote_execute"):
                         return self._send({"ok": False, "error": "手机遥控已关"}, 403)
