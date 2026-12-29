@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -255,10 +258,17 @@ fun DeviceChatDialog(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val uniqueUris = uris.distinct()
+        val availableSlots = (10 - pendingAttachments.size).coerceAtLeast(0)
+        val selectedUris = uniqueUris.take(availableSlots)
+        if (selectedUris.isEmpty()) {
+            statusTip = "待发送区最多暂存 10 个附件；先发送或移除已有附件"
+            return@rememberLauncherForActivityResult
+        }
         AppExecutors.launch {
             val copiedItems = mutableListOf<PendingDeviceAttachment>()
             var rejected = 0
-            uris.take(10).forEach { uri ->
+            selectedUris.forEach { uri ->
                 val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
                 if (copied == null) rejected++ else {
                     val (name, path, size) = copied
@@ -266,14 +276,16 @@ fun DeviceChatDialog(
                 }
             }
             mainHandler.post {
+                val beforeCount = pendingAttachments.size
                 if (copiedItems.isNotEmpty()) {
                     pendingAttachments = (pendingAttachments + copiedItems).distinctBy { it.path }.take(10)
                 }
-                val omitted = (uris.size - minOf(uris.size, 10)) + rejected
+                val added = pendingAttachments.size - beforeCount
+                val omitted = (uniqueUris.size - selectedUris.size) + rejected
                 statusTip = when {
-                    copiedItems.isEmpty() -> "没有可加入的附件（单个文件上限 50MB）"
-                    omitted > 0 -> "已加入 ${copiedItems.size} 个附件；另有 $omitted 个未加入"
-                    else -> "已加入 ${copiedItems.size} 个附件；确认后点发送"
+                    added == 0 -> "没有新附件加入（可能重复或文件无法读取）"
+                    omitted > 0 -> "已加入 $added 个附件；另有 $omitted 个未加入"
+                    else -> "已加入 $added 个附件；确认后点发送"
                 }
             }
         }
@@ -560,6 +572,8 @@ fun DeviceChatDialog(
                     Column(
                         modifier = Modifier.fillMaxWidth()
                             .background(Color(0xFFEFF4FB))
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
