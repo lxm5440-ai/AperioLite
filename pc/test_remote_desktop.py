@@ -176,6 +176,45 @@ try:
         assert published["status"] == "已执行", published
         assert len(published["result"]) <= ap2_pc.RESULT_MAX, len(published["result"])
         assert "结果太长已截断" in published["result"], published["result"][-120:]
+
+        # Stop is scoped to the original request ID and can be registered
+        # before the worker starts; no other chat task is affected.
+        active_id = "pc-chat-cancel-active"
+        active_event = threading.Event()
+        with ap2_gui._DEVICE_CHAT_CANCEL_LOCK:
+            ap2_gui._DEVICE_CHAT_ACTIVE[active_id] = active_event
+        stopped, stop_msg = ap2_gui.cancel_device_chat(active_id)
+        assert stopped and active_event.is_set(), stop_msg
+        with ap2_gui._DEVICE_CHAT_CANCEL_LOCK:
+            ap2_gui._DEVICE_CHAT_ACTIVE.pop(active_id, None)
+        queued_id = "pc-chat-cancel-before-start"
+        stopped, _ = ap2_gui.cancel_device_chat(queued_id)
+        assert stopped
+        with mock.patch.object(ap2_gui, "load_cfg",
+                               return_value={"api_key": "test"}):
+            skipped = ap2_gui.execute_device_chat(
+                "这条不应执行", request_id=queued_id)
+        assert skipped[0] is False and "停止请求" in skipped[1], skipped
+
+        # Approval tokens are one-time and execute only their stored tool call.
+        token = "pc-one-time-confirm-test"
+        called = []
+        ap2_gui.DISPATCH["__test_one_time_confirm__"] = (
+            lambda args: called.append(dict(args)) or "已执行测试操作")
+        ap2_gui._DEVICE_CHAT_PENDING[token] = {
+            "name": "__test_one_time_confirm__", "args": {"target": "only-this"},
+            "is_mcp": False, "expires_at": __import__("time").time() + 60,
+        }
+        try:
+            with mock.patch.object(ap2_gui, "load_json", return_value=[]), \\
+                 mock.patch.object(ap2_gui, "save_json"):
+                approved = ap2_gui.confirm_device_chat(token)
+                replayed = ap2_gui.confirm_device_chat(token)
+            assert approved[0] is True, approved
+            assert replayed[0] is False, replayed
+            assert called == [{"target": "only-this"}], called
+        finally:
+            ap2_gui.DISPATCH.pop("__test_one_time_confirm__", None)
     ap2_pc.DATA_DIR = old_data_dir
 
     # Permission gate: allow_phone_control=False -> 403
