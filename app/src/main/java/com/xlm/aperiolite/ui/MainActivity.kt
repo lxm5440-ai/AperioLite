@@ -12816,7 +12816,11 @@ class MainActivity : ComponentActivity() {
                         key(bubbleSelTick) {
                         SelectionContainer {
                             MarkdownText(
-                                (decision?.body ?: parts?.body ?: shownText).ifEmpty { "…" },
+                                (if (live)
+                                    com.xlm.aperiolite.core.AssistantDecision
+                                        .visibleStreamingBody(shownText)
+                                else decision?.body ?: parts?.body ?: shownText)
+                                    .ifEmpty { "…" },
                                 fontScale = fontScale,
                                 streaming = live,
                                 colors = MarkdownColors(
