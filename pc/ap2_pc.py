@@ -1270,6 +1270,47 @@ def load_remote_config_gui():
     REMOTE_STATUS["cloud_url"] = codespace_public_url()
     return cfg
 
+_cloud_agent_tasks = {}
+_cloud_agent_tasks_lock = threading.Lock()
+
+
+def _run_cloud_agent_chat(request_id, prompt):
+    """Run phone AP chat outside the queue poller, then publish one final receipt."""
+    try:
+        from ap2_gui import execute_device_chat
+        ok, result = execute_device_chat(prompt)
+        result = str(result or "")
+        if len(result) > RESULT_MAX:
+            result = result[:RESULT_MAX - 100] + (
+                "\\n…（结果太长已截断，共 %d 字）" % len(result))
+        for attempt in range(4):
+            queue, sha = fetch_queue()
+            target = next((item for item in queue
+                           if item.get("id") == request_id), None)
+            if target is None:
+                log("agent-chat receipt missing from queue: %s" % request_id)
+                return
+            if target.get("status") == "已取消":
+                log("agent-chat cancelled before receipt publish: %s" % request_id)
+                return
+            target["status"] = "已执行" if ok else "执行失败"
+            target["result"] = result or "电脑 AP 对话已结束，没有返回文字内容。"
+            target["at"] = int(time.time() * 1000)
+            try:
+                push_queue(queue, sha)
+                return
+            except Exception:
+                if attempt == 3:
+                    raise
+                time.sleep(0.3 * (attempt + 1))
+    except Exception as exc:
+        log("agent-chat background task %s failed: %s" %
+            (request_id, str(exc)[:300]))
+    finally:
+        with _cloud_agent_tasks_lock:
+            _cloud_agent_tasks.pop(request_id, None)
+
+
 def _cloud_loop():
     done, results_cache = set(), {}
     fail_streak, last_hb_push, busy_until = 0, 0.0, 0.0
@@ -1287,6 +1328,7 @@ def _cloud_loop():
                       "confirm_required": sorted(CONFIRM_REQUIRED)}
                 queue = merge(queue, [hb])
             changed, acted = hb_due, False
+            launch_agent_tasks = []
             for item in queue:
                 if item.get("type") != "pc":
                     continue
@@ -1323,24 +1365,27 @@ def _cloud_loop():
                         item["status"] = "已执行"
                         item["result"] = "已回公网地址" if mine else "打洞失败走云端"
                     elif kind == "agent-chat":
-                        # Same AP model/tool agent as LAN direct; natural language
-                        # must never fall through to the fixed-command executor.
-                        from ap2_gui import execute_device_chat
-                        ok, result = execute_device_chat(text)
-                        item["status"] = "已执行" if ok else "执行失败"
-                    elif kind == "agent-chat":
-                        # Use the same natural-language AP agent as LAN device chat.
-                        # This path is used when direct LAN/P2P is unavailable.
-                        from ap2_gui import execute_device_chat
-                        ok, result = execute_device_chat(text)
-                        item["status"] = "已执行" if ok else "执行失败"
+                        # Mark immediately, then run outside the queue poller.
+                        # Heartbeats and unrelated commands keep flowing while
+                        # the model performs multiple tool rounds.
+                        item["status"] = "处理中"
+                        item["result"] = "电脑 AP 正在处理对话，请稍候"
+                        item["at"] = int(time.time() * 1000)
+                        with _cloud_agent_tasks_lock:
+                            if iid not in _cloud_agent_tasks:
+                                _cloud_agent_tasks[iid] = True
+                                launch_agent_tasks.append((iid, text))
+                        done.add(iid)
+                        changed, acted = True, True
+                        continue
                     else:
                         ok, result = execute(kind, text, bool(item.get("confirmed")))
                         item["status"] = "已执行" if ok else "执行失败"
-                        if len(result) > RESULT_MAX:
-                            result = result[:RESULT_MAX - 100] + (
-                                "\n…（结果太长已截断，共 %d 字）" % len(result))
-                        item["result"] = result
+                        result = str(result or "")
+                        item["result"] = (
+                            result[:RESULT_MAX - 100] +
+                            "\\n…（结果太长已截断，共 %d 字）" % len(result)
+                            if len(result) > RESULT_MAX else result)
                 except Exception as e:
                     item["status"] = "执行失败"
                     item["result"] = "电脑端执行出错：" + str(e)
@@ -1354,6 +1399,15 @@ def _cloud_loop():
                 push_queue(queue, sha)
                 if hb_due:
                     last_hb_push = time.time()
+            for request_id, prompt in launch_agent_tasks:
+                worker = threading.Thread(
+                    target=_run_cloud_agent_chat,
+                    args=(request_id, prompt), daemon=True,
+                    name="ap2-cloud-chat-" + str(request_id)[:8])
+                with _cloud_agent_tasks_lock:
+                    if request_id in _cloud_agent_tasks:
+                        _cloud_agent_tasks[request_id] = worker
+                        worker.start()
             live_ids = {i.get("id") for i in queue}
             done.intersection_update(live_ids | set(results_cache))
             fail_streak = 0
