@@ -1397,7 +1397,7 @@ def remote_main():
     except Exception as e:
         print("局域网服务没开起来（不影响云端远程）：", e)
         log("lan bind failed: %s" % e)
-    print("AP2 电脑端 v%s 运行中，出门在外也能远程操控。关窗口即停止。"
+    print("AP2 电脑端 v%s 运行中，出门在外也能远程操控。关闭窗口隐藏到系统托盘；从托盘菜单退出才会停止。"
           % PC_VERSION)
     print("手机配对：AP 设备空间→连接电脑→扫码，或复制配对信息粘贴到本窗口；"
           "同 WiFi 走局域网最快，不同网自动走云端中转。")
