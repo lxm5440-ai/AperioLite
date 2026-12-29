@@ -1527,111 +1527,13 @@ def remote_main():
           % PC_VERSION)
     print("手机配对：AP 设备空间→连接电脑→扫码，或复制配对信息粘贴到本窗口；"
           "同 WiFi 走局域网最快，不同网自动走云端中转。")
-    done = set()
-    results_cache = {}  # id -> (status, result)：上传失败重试时不重复执行
-    fail_streak = 0
-    last_hb_push = 0.0
-    busy_until = 0.0  # 刚执行过命令后 60 秒快轮询，连发指令不等
-    while True:
-        try:
-            queue, sha = fetch_queue()
-            hb_due = time.time() - last_hb_push >= 60
-            if hb_due:  # 心跳只在到期时构建，免每轮白算 capabilities
-                hb = {"id": "pc-heartbeat", "type": "heartbeat",
-                      "result": platform.node(), "status": "已回传",
-                      "at": int(time.time() * 1000),
-                      "version": PC_VERSION,
-                      "platform": platform.platform(),
-                      "capabilities": capabilities(),
-                      "protocol": ap2_protocol.PROTOCOL_VERSION,
-                      "confirm_required": sorted(CONFIRM_REQUIRED)}
-                queue = merge(queue, [hb])
-            changed = hb_due
-            acted = False  # 本轮真处理了命令（区别于纯心跳）
-            for item in queue:
-                if item.get("type") != "pc":
-                    continue
-                iid = item.get("id")
-                if iid in results_cache and item.get("status") == "待电脑处理":
-                    item["status"], item["result"] = results_cache[iid]
-                    changed = True  # 不标 changed 要等下次心跳才回传（≤60秒）
-                    continue
-                if iid in done or item.get("status") != "待电脑处理":
-                    done.add(iid)
-                    continue
-                # 过期命令不执行：手机等不到回执已报未确认，
-                # 电脑几小时后开机不能把旧命令（删文件/关机）悄悄跑了
-                expires = item.get("expiresAt") or 0
-                if expires and int(time.time() * 1000) > expires:
-                    item["status"] = "执行失败"
-                    item["result"] = "命令已过期，未执行"
-                    done.add(iid)
-                    results_cache[iid] = (item["status"], item["result"])
-                    changed = True  # 同上：过期结果及时回传，别等心跳
-                    continue
-                kind, text = item.get("kind", ""), item.get("text", "")
-                try:
-                    if kind == "p2p-offer":
-                        try:
-                            mine = stun_endpoint()
-                        except Exception:
-                            mine = ""
-                        if mine:
-                            queue = merge(queue, [{
-                                "id": "p2p-answer", "type": "p2p",
-                                "text": mine,
-                                "at": int(time.time() * 1000)}])
-                            host, port = text.rsplit(":", 1)
-                            for _ in range(5):  # 同时打洞
-                                UDP.sendto(b"AP2PUNCH", (host, int(port)))
-                                time.sleep(0.3)
-                        item["status"] = "已执行"
-                        item["result"] = ("已回公网地址" if mine
-                                          else "打洞失败走云端")
-                    else:
-                        ok, result = execute(
-                            kind, text, bool(item.get("confirmed")))
-                        item["status"] = "已执行" if ok else "执行失败"
-                        if len(result) > RESULT_MAX:
-                            result = result[:RESULT_MAX - 100] + (
-                                "\n…（结果太长已截断，共 %d 字）"
-                                % len(result))
-                        item["result"] = result
-                        print("执行", kind, "->", item["status"])  # 原文不打印，防密码令牌上屏
-                except Exception as e:  # 单任务异常不拖死主循环
-                    item["status"] = "执行失败"
-                    item["result"] = "电脑端执行出错：" + str(e)
-                    log("task %s failed: %s" % (kind, e))
-                done.add(iid)
-                results_cache[iid] = (item["status"], item["result"])
-                if len(results_cache) > 100:
-                    results_cache.pop(next(iter(results_cache)))
-                changed = True
-                acted = True
-            if changed:
-                push_queue(queue, sha)
-                if hb_due:
-                    last_hb_push = time.time()
-            # done 集合只留队列里还存在的 id，防常驻几个月无限涨
-            live_ids = {i.get("id") for i in queue}
-            done.intersection_update(live_ids | set(results_cache))
-            fail_streak = 0
-            if acted:
-                busy_until = time.time() + 60
-            # 自适应轮询：闲时 2 秒（ETag 304 不计限额），刚干过活
-            # 60 秒内 1 秒，连发指令平均等待从原固定 5 秒的 2.5 秒
-            # 降到 0.5~1 秒；失败退避不变（下方 5→60 秒）。
-            time.sleep(1 if time.time() < busy_until else 2)
-        except KeyboardInterrupt:
-            print("已停止")
-            return 0
-        except Exception as e:
-            fail_streak += 1
-            wait = min(60, 5 * (2 ** min(fail_streak - 1, 4)))
-            print("同步失败（第 %d 次），%d 秒后重试：%s"
-                  % (fail_streak, wait, e))
-            log("sync failed #%d, retry in %ds: %s" % (fail_streak, wait, e))
-            time.sleep(wait)
+    # GUI 与 --remote 共用同一队列执行器：长对话异步处理，
+    # 心跳/其他指令不被阻塞，确认/停止/截断语义保持一致。
+    try:
+        _cloud_loop()
+    except KeyboardInterrupt:
+        print("已停止")
+        return 0
 
 
 
