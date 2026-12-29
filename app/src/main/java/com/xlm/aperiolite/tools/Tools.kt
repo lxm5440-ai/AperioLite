@@ -1239,7 +1239,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                         "提醒时间（如10分钟后/明天7点）")))
             } else {
             val hour = a.optInt("hour", -1); val minute = a.optInt("minute", 0)
-            val offset = a.optInt("day_offset", 0)
+            val offset = a.optInt("day_offset", -1)
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
             if (hour !in 0..23 || minute !in 0..59 ||
                 offset !in 0..366) return argFail(listOf(
