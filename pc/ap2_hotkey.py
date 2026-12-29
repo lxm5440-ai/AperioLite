@@ -43,6 +43,27 @@ class GlobalHotkey:
     def _message_loop(self):
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        # Explicit Win32 signatures avoid ctypes' default integer conversion
+        # for pointers and message parameters on 64-bit Windows.
+        user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+            ctypes.wintypes.UINT, ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+        user32.PeekMessageW.restype = ctypes.wintypes.BOOL
+        user32.RegisterHotKey.argtypes = [
+            ctypes.wintypes.HWND, ctypes.c_int,
+            ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+        user32.RegisterHotKey.restype = ctypes.wintypes.BOOL
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+            ctypes.wintypes.UINT, ctypes.wintypes.UINT]
+        user32.GetMessageW.restype = ctypes.c_int
+        user32.UnregisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        user32.UnregisterHotKey.restype = ctypes.wintypes.BOOL
+        user32.PostThreadMessageW.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
+        user32.PostThreadMessageW.restype = ctypes.wintypes.BOOL
+        kernel32.GetCurrentThreadId.restype = ctypes.wintypes.DWORD
         self.thread_id = kernel32.GetCurrentThreadId()
         # Force creation of this thread's message queue before signalling ready.
         msg = ctypes.wintypes.MSG()
