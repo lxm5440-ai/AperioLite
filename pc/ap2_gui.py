@@ -15,6 +15,7 @@ import ap2_mcp
 import ap2_updater
 import ap2_hotkey
 import ap2_remote_desktop
+import ap2_transport
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
                     execute, start_remote_background)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
