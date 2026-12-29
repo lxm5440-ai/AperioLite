@@ -1020,6 +1020,8 @@ class MainActivity : ComponentActivity() {
         var peerBusy by mutableStateOf(false)
         var peerGen = 0
         var peerError by mutableStateOf("")
+        var peerConfirmId by mutableStateOf("")
+        var peerConfirmWhat by mutableStateOf("")
         fun openPeerChat(kind: String) {
             if (kind != "pc") return
             if (callActive) { notice = "通话中，先挂断再打开对话页"; return }
@@ -1048,6 +1050,26 @@ class MainActivity : ComponentActivity() {
             peerGen++; peerBusy = false
             peerError = "已停止等待（对方可能仍在处理，结果回来会显示在记录里）"
         }
+        fun resolvePeerConfirmation(allow: Boolean) {
+            val token = peerConfirmId
+            peerConfirmId = ""; peerConfirmWhat = ""
+            if (!allow || token.isBlank()) {
+                peerError = "已取消，本次操作没有在电脑上执行"
+                return
+            }
+            peerBusy = true
+            peerError = "已确认，正在让电脑执行这一次操作…"
+            AppExecutors.launch {
+                val (ok, msg) = PcRelay.sendCommand(
+                    store, "agent-chat-confirm", token, true
+                ) { runOnUiThread { nodeInboxTick++ } }
+                runOnUiThread {
+                    peerBusy = false
+                    nodeInboxTick++
+                    peerError = if (ok) msg else "确认执行失败：" + msg
+                }
+            }
+        }
         fun sendPeerChat() {
             if (peerChat != "pc") return
             val text = peerInput.trim()
@@ -1065,7 +1087,20 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (gen != peerGen) return@runOnUiThread
                     peerBusy = false; nodeInboxTick++
-                    if (!ok) {
+                    if (ok && msg.startsWith("AP2_CONFIRM_REQUIRED:")) {
+                        val payload = runCatching {
+                            JSONObject(msg.substringAfter("AP2_CONFIRM_REQUIRED:"))
+                        }.getOrNull()
+                        val token = payload?.optString("id").orEmpty()
+                        if (token.isNotBlank()) {
+                            peerConfirmId = token
+                            peerConfirmWhat = payload?.optString("what")
+                                .orEmpty().ifBlank { "一项高风险操作" }
+                            peerError = "电脑已暂停在确认点；尚未执行。"
+                        } else {
+                            peerError = "电脑返回的确认信息无效，操作没有执行。"
+                        }
+                    } else if (!ok) {
                         // 发送动作已提交后不自动回填输入框；失败原因单独显示，
                         // 避免电脑执行失败时旧指令重新出现在输入框里。
                         peerError = msg
@@ -10138,7 +10173,7 @@ class MainActivity : ComponentActivity() {
                         val t = arr.optJSONObject(i) ?: continue
                         if (t.optString("type") != "pc") continue
                         val k = t.optString("kind")
-                        if (k !in listOf("agent-chat", "shell", "status", "list")) continue
+                        if (k !in listOf("agent-chat", "agent-chat-confirm", "shell", "status", "list")) continue
                         val mine = t.optString("text").ifBlank {
                             if (k == "status") "电脑状态" else "列文件"
                         }
@@ -10193,6 +10228,29 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.clickable {
                             showPcDisconnectConfirm = true
                         }.padding(8.dp))
+                }
+                if (peerConfirmId.isNotBlank()) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { resolvePeerConfirmation(false) },
+                        title = { Text("确认电脑执行一次操作？") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("电脑已暂停，尚未执行。确认后只放行下面这一次操作：")
+                                Text(peerConfirmWhat, fontWeight = FontWeight.SemiBold)
+                                Text("本次确认有时效且只能使用一次；取消不会执行。")
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { resolvePeerConfirmation(true) }) {
+                                Text("确认执行", color = Accent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { resolvePeerConfirmation(false) }) {
+                                Text("取消", color = Coral)
+                            }
+                        }
+                    )
                 }
                 if (showPcDisconnectConfirm) {
                     androidx.compose.material3.AlertDialog(
