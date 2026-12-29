@@ -68,4 +68,9 @@ pillow_fallback = capture_source.index("from PIL import ImageGrab")
 assert mss_attempt < pillow_fallback
 assert "from PIL import Image" in capture_source[:pillow_fallback]
 
+# Stream faults must be logged instead of silently disappearing.
+transport_source = (Path(__file__).resolve().parent / "ap2_transport.py").read_text(encoding="utf-8")
+assert 'screen stream stopped unexpectedly:' in transport_source
+assert 'screen stream socket error:' in transport_source
+
 print("test_screen_capture ok")
