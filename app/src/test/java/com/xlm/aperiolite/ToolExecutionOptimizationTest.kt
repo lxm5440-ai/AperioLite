@@ -86,9 +86,9 @@ class ToolExecutionOptimizationTest {
             tools, "set_reminder",
             """{"hour":7,"minute":30,"day_offset":0,"repeat":"每天","label":"准备晚上的会"}""",
             "每天七点半提醒我准备晚上的会")?.second.orEmpty()
-        assertTrue(structuredReminder.startsWith("\\u0001AP2_REMINDER_JSON:"))
+        assertTrue(structuredReminder.startsWith("\__AP2_REMINDER_JSON__:"))
         val reminderArgs = JSONObject(
-            structuredReminder.removePrefix("\\u0001AP2_REMINDER_JSON:"))
+            structuredReminder.removePrefix("\__AP2_REMINDER_JSON__:"))
         assertEquals(7, reminderArgs.getInt("hour"))
         assertEquals(30, reminderArgs.getInt("minute"))
         assertEquals("每天", reminderArgs.getString("repeat"))
@@ -99,7 +99,7 @@ class ToolExecutionOptimizationTest {
             """{"hour":9,"minute":0,"day_offset":0,"label":"买明天的票"}""",
             "今天9点提醒我买明天的票")?.second.orEmpty()
         val ticketArgs = JSONObject(
-            ticketReminder.removePrefix("\\u0001AP2_REMINDER_JSON:"))
+            ticketReminder.removePrefix("\__AP2_REMINDER_JSON__:"))
         assertEquals(0, ticketArgs.getInt("day_offset"))
         assertEquals("买明天的票", ticketArgs.getString("label"))
         // screen 的 action+target 不丢点击目标
