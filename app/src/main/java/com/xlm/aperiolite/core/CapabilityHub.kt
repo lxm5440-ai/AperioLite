@@ -105,6 +105,26 @@ interface CapabilityProvider {
 object CapabilityHub {
     internal val syncedPluginProviderIds = LinkedHashSet<String>()
     private val providers = LinkedHashMap<String, CapabilityProvider>()
+    @Volatile private var pluginCatalogDirty: Boolean = false
+
+    /** 通知能力中心插件或 MCP 目录已变更，下一次读取前自动重建插件镜像。 */
+    internal fun markPluginCatalogDirty() {
+        pluginCatalogDirty = true
+    }
+
+    internal fun markPluginCatalogClean() {
+        pluginCatalogDirty = false
+    }
+
+    private fun ensurePluginCatalogFresh() {
+        if (!pluginCatalogDirty) return
+        // 在无 PluginRegistry 锁的前提下重建，避免锁序倒置；重复变更只合并同步一次。
+        synchronized(this) {
+            if (!pluginCatalogDirty) return
+            pluginCatalogDirty = false
+            syncFromPluginRegistry()
+        }
+    }
 
     @Synchronized
     fun register(provider: CapabilityProvider): Boolean {
@@ -124,10 +144,12 @@ object CapabilityHub {
     fun clearForTests() {
         providers.clear()
         syncedPluginProviderIds.clear()
+        pluginCatalogDirty = false
     }
 
     /** 返回完整目录状态，包含需要授权/配置的能力，供设置页和诊断使用。 */
     fun inspect(context: Context): List<CapabilityCandidate> {
+        ensurePluginCatalogFresh()
         val snapshot = synchronized(this) { providers.values.toList() }
         return snapshot.mapNotNull { provider ->
             val descriptor = runCatching { provider.descriptor }.getOrNull()
@@ -235,6 +257,7 @@ object CapabilityHub {
 
     /** 将用户当前意图映射到能力域，并返回候选工具及其优先级提示。 */
     fun routeTools(tools: List<Tool>, userText: String): CapabilityToolRouting {
+        ensurePluginCatalogFresh()
         val domains = requestedDomains(userText)
         if (domains.isEmpty()) return CapabilityToolRouting(tools, emptySet())
         val snapshot = synchronized(this) { providers.values.toList() }
@@ -265,7 +288,9 @@ object CapabilityHub {
     private fun requestedDomains(text: String): Set<CapabilityDomain> {
         val s = text.lowercase()
         val out = LinkedHashSet<CapabilityDomain>()
-        fun has(vararg words: String) = words.any { it in s }
+        fun has(vararg words: String) = words.any { w ->
+            ModelShortlist.hasPositiveOccurrence(s, w)
+        }
         if (has("搜索", "搜一下", "搜一搜", "联网", "网页", "新闻", "天气",
                 "气温", "股价", "股票", "汇率", "公网ip", "域名解析",
                 "附近", "周边", "酒店", "餐厅", "火车票", "车次",
@@ -491,5 +516,7 @@ fun CapabilityHub.syncFromPluginRegistry() {
                 if (register(provider)) syncedPluginProviderIds += provider.descriptor.id
             }
         }
+        // 已完成镜像同步后复位脏标记，避免下一次读取重复全量重建。
+        markPluginCatalogClean()
     }
 }

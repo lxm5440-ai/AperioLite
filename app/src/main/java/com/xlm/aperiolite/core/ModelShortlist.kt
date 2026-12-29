@@ -58,6 +58,30 @@ object ModelShortlist {
         return out.values.toList()
     }
 
+    private data class ResolvedCatalog(
+        val eligible: List<Tool>,
+        val preferredNames: Set<String>
+    )
+
+    /** 统一四层目录的第一层：合并已启用、合格休眠、能力中心免费提供方，
+     *  并统一过滤 BLOCK / 不可用 / LOCAL_ONLY / 重名。pick 与 widenOnce 共用，
+     *  避免放宽阶段只看到首轮剩余集合或两处过滤漂移。 */
+    private fun resolveFullCatalog(
+        activeTools: List<Tool>,
+        userText: String
+    ): ResolvedCatalog {
+        val candidateCatalog = includeDormantCandidates(
+            activeTools, PluginRegistry.dormantTools())
+        val capabilityRouting = CapabilityHub.routeTools(
+            candidateCatalog, userText)
+        val eligible = capabilityRouting.tools.map { it.safe() }.filter {
+            it.risk != Risk.BLOCK && it.available() &&
+                it.nameEn !in LOCAL_ONLY_TOOLS &&
+                it.nameEn.isNotBlank()
+        }.distinctBy { it.nameEn }
+        return ResolvedCatalog(eligible, capabilityRouting.preferredNames)
+    }
+
     /** 只走本地直达、不给模型看的工具。 */
     val LOCAL_ONLY_TOOLS = setOf("capability_list")
 
@@ -221,6 +245,50 @@ object ModelShortlist {
      *  短名单抢话。说法本身以「别」开头（如别忘了做）
      *  不是被否定，照常给分；同一说法一处被否、一处
      *  正向（不要打开微信，打开支付宝）按正向算。 */
+    private val CLAUSE_BOUNDARY = charArrayOf(
+        '，', ',', '、', '；', ';', '。', '！', '!', '？', '?'
+    )
+    private val CONTRAST_MARKERS = listOf(
+        "但是", "但", "不过", "而是", "改为", "换成", "改成"
+    )
+    private val NEGATION_MARKERS = listOf(
+        "不要", "不用", "不是", "不许", "别", "无需", "禁止", "不包括", "除了"
+    )
+
+    /** 在同一子句内判断 [needle] 是否被否定（修复「不要蓝牙耳机配对」
+     *  中「配对」超出旧 4 字窗口导致误判为正向命中的通用问题）。 */
+    private fun isNegatedInClause(userText: String, idx: Int,
+                                  needle: String): Boolean {
+        if (needle.startsWith("别")) return false
+        var clauseStart = 0
+        for (i in idx - 1 downTo 0) {
+            if (userText[i] in CLAUSE_BOUNDARY) {
+                clauseStart = i + 1
+                break
+            }
+        }
+        var prefix = userText.substring(clauseStart, idx)
+        for (marker in CONTRAST_MARKERS) {
+            val pos = prefix.lastIndexOf(marker)
+            if (pos >= 0) {
+                prefix = prefix.substring(pos + marker.length)
+            }
+        }
+        return NEGATION_MARKERS.any { it in prefix }
+    }
+
+    /** 供能力域映射等复用：句子中是否存在至少一处未被否定的命中。 */
+    internal fun hasPositiveOccurrence(userText: String,
+                                       needle: String): Boolean {
+        if (needle.length < 2) return false
+        var idx = userText.indexOf(needle)
+        while (idx >= 0) {
+            if (!isNegatedInClause(userText, idx, needle)) return true
+            idx = userText.indexOf(needle, idx + 1)
+        }
+        return false
+    }
+
     private fun occurrenceScore(userText: String, needle: String,
                                 weight: Int): Int {
         if (needle.length < 2) return 0
@@ -228,12 +296,7 @@ object ModelShortlist {
         if (idx < 0) return 0
         var sawNegated = false
         while (idx >= 0) {
-            val before = userText.substring(
-                maxOf(0, idx - 4), idx)
-            val negated = !needle.startsWith("别") &&
-                listOf("不要", "不用", "不是", "不许", "别",
-                    "无需", "禁止").any { it in before }
-            if (!negated) return weight
+            if (!isNegatedInClause(userText, idx, needle)) return weight
             sawNegated = true
             idx = userText.indexOf(needle, idx + 1)
         }
@@ -360,17 +423,9 @@ object ModelShortlist {
              pickLimit: Int = DEFAULT_PICK_LIMIT): Shortlist {
         // 能力中心按当前请求域提升真实可用的免费工具；
         // 未知成本提供方不被能力中心自动提升，原工具路由与权限闸门不变。
-        val candidateCatalog = includeDormantCandidates(
-            tools, PluginRegistry.dormantTools())
-        val capabilityRouting = CapabilityHub.routeTools(
-            candidateCatalog, userText)
-        val routedTools = capabilityRouting.tools
-        val capabilityPreferred = capabilityRouting.preferredNames
-        val usable = routedTools.filter {
-            it.risk != Risk.BLOCK && it.available() &&
-                it.nameEn !in LOCAL_ONLY_TOOLS &&
-                it.nameEn.isNotBlank()
-        }.distinctBy { it.nameEn }
+        val catalog = resolveFullCatalog(tools, userText)
+        val capabilityPreferred = catalog.preferredNames
+        val usable = catalog.eligible
         val byName = usable.associateBy { it.nameEn }
         // 调用方传入的实测上限是硬上限，1/2 也必须尊重；
         // 只有未指定预算时才采用默认 32。
@@ -389,8 +444,10 @@ object ModelShortlist {
         val skeletonSet = skeleton.map { it.nameEn }.toSet()
         val userPieces = ToolCandidateSelector.grams(userText)
         val scored = usable.map { tool ->
-            tool to (matchScore(userText, userPieces, tool) +
-                if (tool.nameEn in capabilityPreferred) 8 else 0)
+            val rawScore = matchScore(userText, userPieces, tool)
+            val totalScore = rawScore +
+                if (rawScore >= 0 && tool.nameEn in capabilityPreferred) 8 else 0
+            tool to totalScore
         }.sortedByDescending { it.second }
         val best = scored.firstOrNull()?.second ?: 0
         // 多意图保名额：「查高铁，顺便记账，再清缓存」按整句
@@ -466,8 +523,10 @@ object ModelShortlist {
         val fillTarget = if (best < 6) minOf(24, pickedCap)
             else minOf(12, pickedCap)
         if (pickedCount < fillTarget) {
+            val negatedNames = scored.filter { it.second < 0 }
+                .map { it.first.nameEn }.toSet()
             offer(diverseFill(usable,
-                selected.map { it.nameEn }.toSet()),
+                selected.map { it.nameEn }.toSet() + negatedNames),
                 stopAtPicked = fillTarget)
         }
         return Shortlist(selected.toList(), pickedCount, best)
@@ -500,51 +559,41 @@ object ModelShortlist {
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
                   extraCount: Int = 32): List<Tool> {
-        val candidateCatalog = includeDormantCandidates(
-            tools, PluginRegistry.dormantTools())
-        val capabilityRouting = CapabilityHub.routeTools(candidateCatalog, userText)
-        val routedTools = capabilityRouting.tools
-        val capabilityPreferred = capabilityRouting.preferredNames
-        val usable = routedTools.map { it.safe() }.filter {
-            it.risk != Risk.BLOCK && it.available() &&
-                it.nameEn !in LOCAL_ONLY_TOOLS &&
-                it.nameEn.isNotBlank() &&
-                it.nameEn !in alreadyShown
-        }.distinctBy { it.nameEn }
+        if (extraCount <= 0) return emptyList()
+        val catalog = resolveFullCatalog(tools, userText)
+        val capabilityPreferred = catalog.preferredNames
+        val usable = catalog.eligible.filter { it.nameEn !in alreadyShown }
         val userPieces = ToolCandidateSelector.grams(userText)
-        val scored = usable.map { tool ->
-            tool to (matchScore(userText, userPieces, tool) +
-                if (tool.nameEn in capabilityPreferred) 8 else 0)
-        }.sortedByDescending { it.second }
+        val scoredPairs = usable.map { tool ->
+            val rawScore = matchScore(userText, userPieces, tool)
+            val totalScore = rawScore +
+                if (rawScore >= 0 && tool.nameEn in capabilityPreferred) 8 else 0
+            Triple(tool, rawScore, totalScore)
+        }.sortedByDescending { it.third }
         val ordered = LinkedHashSet<Tool>()
         // 放宽时实时保底排最前：上一轮没给搜索/状态，
         // 这轮先补它，不让多样补位占满名额
         val byName = usable.associateBy { it.nameEn }
         ordered += RealtimeFacts.shortlistFloorNames(userText)
             .mapNotNull { byName[it] }
-        // 口语直达命中单独保留，不依赖通用词面分数或能力域
-        // 排序。尤其「蓝牙耳机配对」这类短句，模型明确要
-        // 的工具不能被 provider 合并/分类补位挤出拓宽批次。
-        // occurrenceScore 同时处理否定语义，明确说「不要」
-        // 的工具不会被强行塞回候选。
-        val directSpokenHits = candidateCatalog.map { it.safe() }
-            .filter { tool ->
-                tool.risk != Risk.BLOCK && tool.available() &&
-                    tool.nameEn !in LOCAL_ONLY_TOOLS &&
-                    tool.nameEn.isNotBlank() &&
-                    tool.nameEn !in alreadyShown &&
-                    spokenNames(tool).any { phrase ->
-                        occurrenceScore(userText, phrase, 12) > 0
-                    }
-            }.distinctBy { it.nameEn }
+        // 口语直达命中优先保留并按得分排序；必须满足整工具
+        // rawScore > 0，避免被同子句否定的工具借另一词面误回填。
+        val directSpokenHits = scoredPairs
+            .filter { (tool, rawScore, _) ->
+                rawScore > 0 && spokenNames(tool).any { phrase ->
+                    occurrenceScore(userText, phrase, 12) > 0
+                }
+            }.map { it.first }
         ordered += directSpokenHits
-        ordered += scored.filter { it.second > 0 }.map { it.first }
+        ordered += scoredPairs.filter { it.third > 0 }.map { it.first }
         // 放宽批全给：含删文件/终端等首轮随机补位藏起的
         // 工具，模型明说不够用时再藏就是限制发挥
+        val negatedNames = scoredPairs.filter { it.second < 0 }
+            .map { it.first.nameEn }.toSet()
         ordered += diverseFill(usable,
-            ordered.map { it.nameEn }.toSet(),
+            ordered.map { it.nameEn }.toSet() + negatedNames,
             includeExcluded = true)
-        return ordered.take(extraCount.coerceIn(1, MAX_PICKED))
+        return ordered.take(extraCount.coerceAtMost(MAX_PICKED))
     }
 
     /**

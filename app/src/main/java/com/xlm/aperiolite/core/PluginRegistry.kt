@@ -71,9 +71,10 @@ object PluginRegistry {
     private val onDemandEligible = mutableSetOf<String>()
     private var declaredHostVersionCode: Int = 0
 
-    /** 所有目录变更统一使能力扫描缓存失效，并通知界面刷新。 */
+    /** 所有目录变更统一使能力扫描缓存和能力中心插件镜像失效，并通知界面刷新。 */
     private fun invalidateCapabilityCatalog() {
         CapabilityScanner.invalidate()
+        CapabilityHub.markPluginCatalogDirty()
         PluginRefreshSignal.tick++
     }
 

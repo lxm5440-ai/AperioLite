@@ -13340,29 +13340,31 @@ class MainActivity : ComponentActivity() {
             // 默认32/heavy48/widen64 与短名单同口径，
             // 实测真上限 effectiveMaxTools 内已尊重
             val limit = caps.effectiveMaxTools(heavy = heavy)
-            val base = toolsJsonCache ?: run {
-                val sel = com.xlm.aperiolite.core.ModelShortlist
-                    .pick(pickText, tools,
-                        com.xlm.aperiolite.core.JustUsedTools
-                            .keepNames(), limit)
-                toolsJson(sel.tools).also { toolsJsonCache = it }
-            }
+            val keepNow = com.xlm.aperiolite.core.JustUsedTools.keepNames()
+            val baseSel = com.xlm.aperiolite.core.ModelShortlist
+                .pick(pickText, tools, keepNow, limit)
+            val base = toolsJsonCache ?: toolsJson(baseSel.tools)
+                .also { toolsJsonCache = it }
             if (!expandToolsOnce) return base
             return toolsJsonExpandedCache ?: run {
                 val widenLimit = caps.effectiveMaxTools(
                     heavy = heavy, widen = true)
-                val sel = com.xlm.aperiolite.core.ModelShortlist
-                    .pick(pickText, tools,
-                        com.xlm.aperiolite.core.JustUsedTools
-                            .keepNames(), widenLimit)
-                // widen 总量不超上限（实测小上限不突破）：
-                // 补位只补到 widenLimit 为止
-                val extra = com.xlm.aperiolite.core.ModelShortlist
-                    .widenOnce(lastUserText, tools,
-                        sel.tools.map { it.nameEn }.toSet(),
-                        extraCount = (widenLimit -
-                            sel.tools.size).coerceAtLeast(0))
-                toolsJson(sel.tools + extra)
+                // 从完整能力目录补齐首轮未命中的工具，总量严格不超 widenLimit。
+                val extraBudget = (widenLimit - baseSel.tools.size)
+                    .coerceAtLeast(0)
+                val merged = if (extraBudget > 0) {
+                    val extra = com.xlm.aperiolite.core.ModelShortlist
+                        .widenOnce(lastUserText, tools,
+                            baseSel.tools.map { it.nameEn }.toSet(),
+                            extraCount = extraBudget)
+                    baseSel.tools + extra
+                } else if (lastUserText != pickText) {
+                    com.xlm.aperiolite.core.ModelShortlist
+                        .pick(lastUserText, tools, keepNow, widenLimit).tools
+                } else {
+                    baseSel.tools
+                }
+                toolsJson(merged)
                     .also { toolsJsonExpandedCache = it }
             }
         }
