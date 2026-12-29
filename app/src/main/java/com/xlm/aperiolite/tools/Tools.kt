@@ -1271,7 +1271,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                 }.orEmpty()
             // 模型已经给出结构化时间，直接传数字；事项只作备注，
             // 绝不再拼回自然语言交给 parseAlarm 二次猜测。
-            "\u0001AP2_REMINDER_JSON:" + JSONObject()
+            "__AP2_REMINDER_JSON__:" + JSONObject()
                 .put("hour", hour).put("minute", minute)
                 .put("day_offset", offset).put("repeat", repeatWord)
                 .put("label", label).toString()
