@@ -622,6 +622,7 @@ class LanHandler(BaseHTTPRequestHandler):
                 "allow_screen_view": bool(core.CFG.get("allow_screen_view", True)),
                 "allow_phone_control": bool(core.CFG.get("allow_phone_control", True)),
                 "host": platform.node(),
+                "capture_backend": _capture_backend,
             }, ensure_ascii=False).encode("utf-8")
             self._send(200, meta, content_type="application/json; charset=utf-8")
         elif path == "/screen/stream":
