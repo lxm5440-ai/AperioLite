@@ -7,6 +7,7 @@ import com.xlm.aperiolite.core.PluginRegistry
 import com.xlm.aperiolite.core.syncFromPluginRegistry
 import com.xlm.aperiolite.data.HostGuard
 import com.xlm.aperiolite.data.SecretStore
+import com.xlm.aperiolite.data.Store
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -292,7 +293,23 @@ object McpManager {
         }
         val nextList = existing.map { if (it.name == oldName) updated else it }
         if (!McpClient.save(ctx, nextList)) return McpOpResult(false, "MCP 配置保存失败")
-        if (oldName != cleanName) removeMetaEntry(ctx, oldName)
+        if (oldName != cleanName) {
+            // MCP 包 ID 由服务器名称派生。改名时迁移用户明确关闭的状态，
+            // 否则新 ID 会被当作首次发现而默认启用，覆盖用户选择。
+            val prefs = Store(ctx)
+            val oldPackId = McpDynamicTools.packIdFor(oldName)
+            val newPackId = McpDynamicTools.packIdFor(cleanName)
+            if (McpDynamicTools.carryManualDisableOnRename(
+                    oldPackId, newPackId, prefs.pluginDisabled())) {
+                prefs.setPluginDisabled(newPackId, true)
+            }
+            if (oldPackId in prefs.pluginForceEnabled()) {
+                prefs.setPluginForceEnabled(newPackId, true)
+            }
+            prefs.setPluginDisabled(oldPackId, false)
+            prefs.setPluginForceEnabled(oldPackId, false)
+            removeMetaEntry(ctx, oldName)
+        }
         if (latencyMs != null && toolCount != null) {
             saveMetaEntry(ctx, cleanName, toolCount, latencyMs, "", discoveredTools)
             syncDynamicCatalog(ctx)
@@ -447,6 +464,7 @@ object McpManager {
             .onFailure { AppLog.swallowed("McpManager", it) }
     }
 
+    @Synchronized
     private fun saveMetaEntry(
         ctx: Context,
         name: String,
@@ -488,6 +506,7 @@ object McpManager {
         saveMetaMap(ctx, map)
     }
 
+    @Synchronized
     private fun removeMetaEntry(ctx: Context, name: String) {
         val map = loadMeta(ctx)
         if (map.remove(name) != null) saveMetaMap(ctx, map)
