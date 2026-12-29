@@ -271,7 +271,7 @@ class ReminderTool : Tool {
             "3 大后天，支持下周星期与明确月日（最多 366 天）；" +
             "只设一次，带重复规律也只设这一次并明说，不能设置闹钟"
     override val paramsSchema =
-        """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]},"label":{"type":"string","description":"提醒事项，如吃药"}},"required":["hour","minute"]}"""
+        """{"type":"object","properties":{"hour":{"type":"integer","description":"24小时制0到23"},"minute":{"type":"integer","description":"0到59"},"day_offset":{"type":"integer","description":"必填：0今天、1明天、2后天、3大后天；下周/具体日期换算为距今天数，最多366"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]},"label":{"type":"string","description":"提醒事项，仅备注，不参与时间解析"}},"required":["hour","minute","day_offset"]}"""
 
     override fun match(t: String): Boolean {
         val s = t.trim()
