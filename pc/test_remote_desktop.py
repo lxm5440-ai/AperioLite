@@ -95,6 +95,43 @@ try:
         assert res["ok"] is True and res["kind"] == "mouse", res
         assert captured_cmds == [("mouse", "click 500 250", False)], captured_cmds
 
+    # A command must be recorded once with its real execution receipt.
+    import os
+    import tempfile
+    old_data_dir = ap2_pc.DATA_DIR
+    with tempfile.TemporaryDirectory() as temp_data:
+        ap2_pc.DATA_DIR = temp_data
+        command_id = "pc-chat-test-0001"
+        command_body = json.dumps({
+            "kind": "app-open", "text": "notepad",
+            "confirmed": False, "requestId": command_id
+        }).encode("utf-8")
+        command_path = "/command"
+        command_headers = ap2_transport._lan_headers(
+            "TESTPAIR12345678", "POST", command_path, body=command_body)
+        command_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{command_path}",
+            data=command_body, headers=command_headers, method="POST")
+        with mock.patch.object(ap2_pc, "execute", return_value=(True, "记事本已打开")):
+            with urllib.request.urlopen(command_req, timeout=10) as response:
+                command_result = json.loads(response.read().decode("utf-8"))
+            assert command_result["ok"] is True, command_result
+        rows = ap2_transport.device_chat_history()
+        assert len(rows) == 1 and rows[0]["requestId"] == command_id, rows
+        assert rows[0]["ok"] is True and rows[0]["result"] == "记事本已打开", rows
+        # Retry with the same request ID reuses the cached receipt, no duplicate chat row.
+        replay_headers = ap2_transport._lan_headers(
+            "TESTPAIR12345678", "POST", command_path, body=command_body)
+        replay_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{command_path}",
+            data=command_body, headers=replay_headers, method="POST")
+        with mock.patch.object(ap2_pc, "execute", side_effect=AssertionError("must not execute twice")):
+            with urllib.request.urlopen(replay_req, timeout=10) as response:
+                replay_result = json.loads(response.read().decode("utf-8"))
+        assert replay_result["ok"] is True, replay_result
+        assert len(ap2_transport.device_chat_history()) == 1
+    ap2_pc.DATA_DIR = old_data_dir
+
     # Permission gate: allow_phone_control=False -> 403
     ap2_pc.CFG["allow_phone_control"] = False
     try:
