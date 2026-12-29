@@ -154,8 +154,8 @@ def main():
           "协议多 %s" % (sorted(pccmd - chat), sorted(chat - pccmd)))
     main_kt = (APP / "ui/MainActivity.kt").read_text(encoding="utf-8")
     check(bool(re.search(
-        r'PcRelay\.sendCommand\(\s*store,\s*"shell"\s*,', main_kt)),
-        "shell 应有电脑页入口（协议 phone=pc-page）")
+        r'PcRelay\.sendCommand\(\s*store,\s*"agent-chat"\s*,', main_kt)),
+        "agent-chat 应有电脑页自然语言对话入口（协议 phone=pc-page）")
     check("PC_CONFIRM_KINDS = setOf" not in tools_src
           and "PC_READ_KINDS = setOf" not in tools_src
           and "PC_CONTENT_KINDS = setOf" not in tools_src,
