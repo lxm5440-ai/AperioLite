@@ -892,6 +892,26 @@
    "capability": "always"
   },
   {
+   "kind": "agent-chat-confirm",
+   "text": "手机一次性确认令牌（仅执行原操作）",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "pc-page",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
+   "kind": "agent-chat-cancel",
+   "text": "要停止的原手机对话 requestId",
+   "text_req": "required",
+   "confirm": "never",
+   "phone": "pc-page",
+   "read": false,
+   "content": true,
+   "capability": "always"
+  },
+  {
    "kind": "shell",
    "text": "命令（危险词需确认）",
    "text_req": "required",
