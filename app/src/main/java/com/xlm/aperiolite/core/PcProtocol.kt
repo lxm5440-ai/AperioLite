@@ -35,7 +35,7 @@ object PcProtocol {
         "voice-wake-status", "memory-get", "memory-list", "plugin-list",
         "model-config-export", "voice-call-status", "clash")
 
-    // 内容型 kind：内容原样带入（10 种）
+    // 内容型 kind：内容原样带入（11 种）
     val CONTENT_KINDS: Set<String> = setOf(
         "clipboard-set", "file-put", "notify", "type-text", "agent-chat",
         "ui-set-text", "browser-search", "voice-command", "memory-put",
@@ -52,9 +52,9 @@ object PcProtocol {
         "uptime", "shutdown", "restart", "shutdown-cancel", "lock",
         "sleep", "file-search", "file-hash", "dir-size", "recent-files",
         "zip", "unzip", "mkdir", "rename", "copy-file", "trash-file",
-        "services", "service-control", "delete-file", "wake", "agent-chat", "shell",
-        "ui-tree", "ui-click", "ui-set-text", "ui-read", "browser-open",
-        "browser-search", "browser-fetch", "voice-command",
+        "services", "service-control", "delete-file", "wake", "agent-chat",
+        "shell", "ui-tree", "ui-click", "ui-set-text", "ui-read",
+        "browser-open", "browser-search", "browser-fetch", "voice-command",
         "voice-wake-status", "screenshot-translate", "memory-put",
         "memory-get", "memory-list", "plugin-list", "plugin-run",
         "model-config-export", "model-config-import", "voice-call-start",
