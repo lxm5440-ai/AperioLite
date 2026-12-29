@@ -11,7 +11,7 @@ from typing import Tuple
 
 
 def capture_desktop():
-    # MSS must remain independently usable even when Pillow is unavailable.
+    # MSS uses its own Win32 capture path; Pillow ImageGrab is only the fallback.
     errors = []
     if os.name == "nt":
         try:
