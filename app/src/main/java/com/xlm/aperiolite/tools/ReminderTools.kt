@@ -145,14 +145,20 @@ fun parseAlarm(t: String): AlarmSpec? {
         if (runCatching { target.timeInMillis }.isFailure ||
             target.get(Calendar.MONTH) != month - 1 ||
             target.get(Calendar.DAY_OF_MONTH) != day) return null
-        if (year == null && target.timeInMillis < today.apply {
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            }.timeInMillis) target.add(Calendar.YEAR, 1)
         val base = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
+        if (year == null) {
+            target.set(Calendar.HOUR_OF_DAY, hour)
+            target.set(Calendar.MINUTE, minute)
+            if (target.timeInMillis <= System.currentTimeMillis())
+                target.add(Calendar.YEAR, 1)
+        }
+        target.set(Calendar.HOUR_OF_DAY, 0)
+        target.set(Calendar.MINUTE, 0)
+        target.set(Calendar.SECOND, 0)
+        target.set(Calendar.MILLISECOND, 0)
         dayOffset = ((target.timeInMillis - base.timeInMillis) /
             TimeUnit.DAYS.toMillis(1)).toInt()
         if (dayOffset < 0) return null
