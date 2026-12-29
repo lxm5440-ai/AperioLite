@@ -935,7 +935,8 @@ class LanHandler(BaseHTTPRequestHandler):
                         _lan_dedup_abandon(request_id, digest)
                         raise
                     _lan_dedup_complete(request_id, digest, ok, result)
-                _record_device_chat(kind + " · " + text, request_id, ok, result)
+                if claim != "replay":
+                    _record_device_chat(kind + " · " + text, request_id, ok, result)
                 # 结构化回执 {ok,result}：手机以 ok 字段为准，
                 # 不拿 HTTP 状态码猜成功（状态码保留兼容旧版）
                 self._send(200 if ok else 500, json.dumps(
