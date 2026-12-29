@@ -495,6 +495,8 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
                 cfg, msgs, delta, tools_override=active_tools,
                 cancel_event=cancel_event)
         except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                return "电脑端任务已停止；未发起备用模型请求。"
             if streamed[0]:
                 raise
             try:  # 接口不支持流式或工具：降级整段/纯聊天
