@@ -94,6 +94,14 @@ class ToolExecutionOptimizationTest {
         assertEquals("每天", reminderArgs.getString("repeat"))
         // 标签里的「晚上」只作为备注，不能再被 parseAlarm 改成 19:30。
         assertEquals("准备晚上的会", reminderArgs.getString("label"))
+        val ticketReminder = toolFromModelCall(
+            tools, "set_reminder",
+            """{"hour":9,"minute":0,"day_offset":0,"label":"买明天的票"}""",
+            "今天9点提醒我买明天的票")?.second.orEmpty()
+        val ticketArgs = JSONObject(
+            ticketReminder.removePrefix("\\u0001AP2_REMINDER_JSON:"))
+        assertEquals(0, ticketArgs.getInt("day_offset"))
+        assertEquals("买明天的票", ticketArgs.getString("label"))
         // screen 的 action+target 不丢点击目标
         assertEquals("点击确定", toolFromModelCall(
             tools, "screen", """{"action":"click","target":"确定"}""",
