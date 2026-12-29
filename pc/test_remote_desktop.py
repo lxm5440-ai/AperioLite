@@ -206,10 +206,10 @@ try:
             "is_mcp": False, "expires_at": __import__("time").time() + 60,
         }
         try:
-            with mock.patch.object(ap2_gui, "load_json", return_value=[]), \\
-                 mock.patch.object(ap2_gui, "save_json"):
-                approved = ap2_gui.confirm_device_chat(token)
-                replayed = ap2_gui.confirm_device_chat(token)
+            with mock.patch.object(ap2_gui, "load_json", return_value=[]):
+                with mock.patch.object(ap2_gui, "save_json"):
+                    approved = ap2_gui.confirm_device_chat(token)
+                    replayed = ap2_gui.confirm_device_chat(token)
             assert approved[0] is True, approved
             assert replayed[0] is False, replayed
             assert called == [{"target": "only-this"}], called
