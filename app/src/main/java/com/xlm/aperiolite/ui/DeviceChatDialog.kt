@@ -270,10 +270,11 @@ fun DeviceChatDialog(
             statusTip = "待发送区最多暂存 10 个附件；先发送或移除已有附件"
             return@rememberLauncherForActivityResult
         }
+        val initialQueuedBytes = pendingAttachments.sumOf { it.size }
         AppExecutors.launch {
             val copiedItems = mutableListOf<PendingDeviceAttachment>()
             var rejected = 0
-            var queuedBytes = pendingAttachments.sumOf { it.size }
+            var queuedBytes = initialQueuedBytes
             selectedUris.forEach { uri ->
                 val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
                 if (copied == null) rejected++ else {
