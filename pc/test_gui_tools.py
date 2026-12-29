@@ -37,3 +37,35 @@ assert ap2_gui.TOOL_GROUP["process_list"] == "system"
 assert ap2_gui.TOOL_GROUP["file_search"] == "file"
 
 print("test_gui_tools ok")
+
+
+# 手机 PC 对话必须走电脑端模型代理，并独立持久化上下文；测试不触发真实模型请求。
+import json
+import tempfile
+from pathlib import Path
+
+_old_load_cfg = ap2_gui.load_cfg
+_old_run_agent = ap2_gui.run_agent
+_old_device_chats = ap2_gui.DEVICE_CHATS
+try:
+    with tempfile.TemporaryDirectory() as _tmp:
+        ap2_gui.DEVICE_CHATS = Path(_tmp) / "device-chats.json"
+        ap2_gui.load_cfg = lambda: {"api_key": "test-key"}
+        _calls = []
+        def _fake_agent(cfg, history, **kwargs):
+            _calls.append(list(history))
+            return "这是电脑端 AP 模型回复"
+        ap2_gui.run_agent = _fake_agent
+        _ok, _reply = ap2_gui.execute_device_chat("帮我看看电脑状态")
+        assert _ok and _reply == "这是电脑端 AP 模型回复", (_ok, _reply)
+        _saved = json.loads(ap2_gui.DEVICE_CHATS.read_text(encoding="utf-8"))
+        assert _saved[-2]["role"] == "user"
+        assert _saved[-2]["content"] == "帮我看看电脑状态"
+        assert _saved[-1]["role"] == "assistant"
+        assert _saved[-1]["content"] == _reply
+        assert _calls and _calls[0][-1]["content"] == "帮我看看电脑状态"
+finally:
+    ap2_gui.load_cfg = _old_load_cfg
+    ap2_gui.run_agent = _old_run_agent
+    ap2_gui.DEVICE_CHATS = _old_device_chats
+
