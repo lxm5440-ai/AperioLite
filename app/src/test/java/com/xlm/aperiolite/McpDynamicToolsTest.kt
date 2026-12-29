@@ -207,4 +207,29 @@ class McpDynamicToolsTest {
         assertEquals("query", safe.optJSONArray("required")!!.optString(0))
     }
 
+    @Test fun catalogRefreshPreservesManualDisableAndPersistedChoice() {
+        assertTrue(McpDynamicTools.enabledAfterRefresh(
+            wasPreviouslyRegistered = false,
+            wasPreviouslyEnabled = false
+        ))
+        assertFalse(McpDynamicTools.enabledAfterRefresh(
+            wasPreviouslyRegistered = true,
+            wasPreviouslyEnabled = false
+        ))
+        assertTrue(McpDynamicTools.enabledAfterRefresh(
+            wasPreviouslyRegistered = true,
+            wasPreviouslyEnabled = true
+        ))
+        assertFalse(McpDynamicTools.enabledAfterRefresh(
+            wasPreviouslyRegistered = false,
+            wasPreviouslyEnabled = false,
+            isPersistentlyDisabled = true
+        ))
+        assertFalse(McpDynamicTools.enabledAfterRefresh(
+            wasPreviouslyRegistered = true,
+            wasPreviouslyEnabled = true,
+            isPersistentlyDisabled = true
+        ))
+    }
+
 }
