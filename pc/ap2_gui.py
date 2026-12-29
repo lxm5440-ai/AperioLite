@@ -776,6 +776,7 @@ def gui_main():
             import pystray
             menu = pystray.Menu(
                 pystray.MenuItem("打开 AP电脑端", _tray_show, default=True),
+                pystray.MenuItem("检查更新", lambda icon, item: root.after(0, check_pc_update)),
                 pystray.MenuItem("最小化到任务栏", _tray_minimize),
                 pystray.MenuItem("显示迷你悬浮图标", _tray_mini),
                 pystray.MenuItem("隐藏到系统托盘", lambda icon, item: root.after(0, hide_to_tray)),
