@@ -35,13 +35,14 @@ object PcProtocol {
         "voice-wake-status", "memory-get", "memory-list", "plugin-list",
         "model-config-export", "voice-call-status", "clash")
 
-    // 内容型 kind：内容原样带入（11 种）
+    // 内容型 kind：内容原样带入（13 种）
     val CONTENT_KINDS: Set<String> = setOf(
         "clipboard-set", "file-put", "notify", "type-text", "agent-chat",
-        "ui-set-text", "browser-search", "voice-command", "memory-put",
+        "agent-chat-confirm", "agent-chat-cancel", "ui-set-text",
+        "browser-search", "voice-command", "memory-put",
         "model-config-import", "voice-speak")
 
-    // 全部 kind（76 种）
+    // 全部 kind（78 种）
     val ALL_KINDS: Set<String> = setOf(
         "ping", "batch", "status", "capabilities", "help", "list",
         "file-get", "open", "reveal", "clipboard-get", "clipboard-set",
@@ -53,8 +54,9 @@ object PcProtocol {
         "sleep", "file-search", "file-hash", "dir-size", "recent-files",
         "zip", "unzip", "mkdir", "rename", "copy-file", "trash-file",
         "services", "service-control", "delete-file", "wake", "agent-chat",
-        "shell", "ui-tree", "ui-click", "ui-set-text", "ui-read",
-        "browser-open", "browser-search", "browser-fetch", "voice-command",
+        "agent-chat-confirm", "agent-chat-cancel", "shell", "ui-tree",
+        "ui-click", "ui-set-text", "ui-read", "browser-open",
+        "browser-search", "browser-fetch", "voice-command",
         "voice-wake-status", "screenshot-translate", "memory-put",
         "memory-get", "memory-list", "plugin-list", "plugin-run",
         "model-config-export", "model-config-import", "voice-call-start",
@@ -115,6 +117,8 @@ object PcProtocol {
         "delete-file" to "文件路径",
         "wake" to "MAC地址（可加|广播地址）",
         "agent-chat" to "自然语言对话（由电脑端 AP 模型处理）",
+        "agent-chat-confirm" to "手机一次性确认令牌（仅执行原操作）",
+        "agent-chat-cancel" to "要停止的原手机对话 requestId",
         "shell" to "命令（危险词需确认）",
         "ui-tree" to "[窗口标题关键词]",
         "ui-click" to "元素名字或编号",
@@ -137,5 +141,5 @@ object PcProtocol {
         "voice-call-stop" to "空",
         "voice-call-status" to "空",
         "voice-speak" to "要朗读的文本",
-        "clash" to "status/start/stop/update/test/proxy-on/proxy-off/update-core/help")
+        "clash" to "status/start/stop/update/test/proxy-on/proxy-off/update-core/help" )
 }
