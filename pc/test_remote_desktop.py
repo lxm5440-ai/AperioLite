@@ -279,10 +279,10 @@ try:
                                 len(ap2_gui._DEVICE_CHAT_CONFIRM_PREFIX):])
                             assert payload.get("what") == "测试高风险操作"
                             assert flow_called == [], flow_called
-                            approved = ap2_gui.confirm_device_chat(
-                                payload["id"])
-                            replayed = ap2_gui.confirm_device_chat(
-                                payload["id"])
+                            approved = ap2_pc.execute(
+                                "agent-chat-confirm", payload["id"], True)
+                            replayed = ap2_pc.execute(
+                                "agent-chat-confirm", payload["id"], True)
             assert approved[0] is True, approved
             assert replayed[0] is False, replayed
             assert flow_called == [{"target": "exact-one"}], flow_called
