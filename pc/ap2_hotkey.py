@@ -5,6 +5,7 @@ is required. The hotkey remains registered while AP is hidden and is released
 when the application exits.
 """
 import ctypes
+import ctypes.wintypes
 import os
 import threading
 
