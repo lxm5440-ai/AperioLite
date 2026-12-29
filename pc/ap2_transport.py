@@ -171,6 +171,48 @@ _lan_upload_reserved = [0]
 LAN_RECV_QUOTA = ap2_protocol.LIMITS["lan_recv_quota"]
 
 
+def device_chat_history(limit=100):
+    """Return recent phone-to-PC requests and their actual execution receipts."""
+    path = os.path.join(str(core.DATA_DIR), "ap2_device_chat.json")
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            rows = json.load(stream)
+        if not isinstance(rows, list):
+            return []
+        return rows[-max(1, min(int(limit), 300)):]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _record_device_chat(command, request_id, ok, result, device=None):
+    """Persist a bounded, secret-free device conversation entry."""
+    path = os.path.join(str(core.DATA_DIR), "ap2_device_chat.json")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, "r", encoding="utf-8") as stream:
+                rows = json.load(stream)
+            if not isinstance(rows, list):
+                rows = []
+        except (OSError, ValueError):
+            rows = []
+        rows.append({
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "device": str(device or core.CFG.get("phone_name") or "已配对手机")[:40],
+            "requestId": str(request_id or "")[:80],
+            "command": str(command or "")[:240],
+            "ok": bool(ok),
+            "result": str(result or "")[:1000],
+        })
+        rows = rows[-300:]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as stream:
+            json.dump(rows, stream, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except Exception as exc:
+        core.log("device chat receipt write failed: %s" % exc)
+
+
 def _lan_dedup_claim(request_id, digest):
     """原子占位，返回 (状态, 缓存条目)：claimed/replay/
     in_progress/conflict。同号不同内容冲突拒绝。"""
@@ -805,6 +847,8 @@ class LanHandler(BaseHTTPRequestHandler):
                 return
             if path == "/input":
                 if not core.CFG.get("allow_phone_control", True):
+                    _record_device_chat("输入操控请求", "", False,
+                                        "电脑端已关闭手机远程控制")
                     self._send(403, "电脑端已关闭远程控制")
                     return
                 try:
@@ -828,6 +872,10 @@ class LanHandler(BaseHTTPRequestHandler):
                     self._send(400, "输入事件无效：" + str(exc)[:160])
                     return
                 ok, result = core.execute(kind, text, False)
+                _record_device_chat(
+                    kind + " · " + text,
+                    str(event.get("requestId") or ""),
+                    ok, result)
                 payload = json.dumps({"ok": ok, "kind": kind, "result": str(result)[:400]},
                                      ensure_ascii=False).encode("utf-8")
                 self._send(200 if ok else 400, payload,
@@ -835,6 +883,15 @@ class LanHandler(BaseHTTPRequestHandler):
                 return
             if path == "/command":
                 if not core.CFG.get("allow_phone_control", True):
+                    try:
+                        denied = json.loads(raw or b"{}")
+                    except Exception:
+                        denied = {}
+                    _record_device_chat(
+                        str(denied.get("kind", "设备指令")) + " · " +
+                        str(denied.get("text", "")),
+                        str(denied.get("requestId") or ""),
+                        False, "电脑端已关闭手机远程控制")
                     self._send(403, "电脑端已关闭手机远程控制")
                     return
                 try:
@@ -878,6 +935,7 @@ class LanHandler(BaseHTTPRequestHandler):
                         _lan_dedup_abandon(request_id, digest)
                         raise
                     _lan_dedup_complete(request_id, digest, ok, result)
+                _record_device_chat(kind + " · " + text, request_id, ok, result)
                 # 结构化回执 {ok,result}：手机以 ok 字段为准，
                 # 不拿 HTTP 状态码猜成功（状态码保留兼容旧版）
                 self._send(200 if ok else 500, json.dumps(
