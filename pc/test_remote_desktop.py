@@ -247,6 +247,50 @@ try:
                     cancel_event=stream_event)
         assert streamed["content"] == "first", streamed
 
+        # The actual phone-chat entry must turn a denied auto-approval
+        # into a one-time phone prompt, not silently execute or permanently deny.
+        flow_name = "__test_device_chat_confirmation_flow__"
+        flow_called = []
+        ap2_gui.DISPATCH[flow_name] = (
+            lambda args: flow_called.append(dict(args)) or "手机确认后执行成功")
+        flow_request_id = "pc-device-chat-confirm-flow"
+        def fake_confirming_agent(_cfg, _history, **callbacks):
+            assert callbacks["confirm_payment"]("测试高风险操作") is False
+            callbacks["on_confirmation"]({
+                "name": flow_name, "args": {"target": "exact-one"},
+                "is_mcp": False, "description": "测试高风险操作",
+            })
+            return "AP2_CONFIRM_REQUIRED"
+        try:
+            with mock.patch.object(ap2_gui, "load_cfg",
+                                   return_value={"api_key": "test"}):
+                with mock.patch.object(ap2_gui, "run_agent",
+                                       side_effect=fake_confirming_agent):
+                    with mock.patch.object(ap2_gui, "load_json",
+                                           return_value=[]):
+                        with mock.patch.object(ap2_gui, "save_json"):
+                            waiting = ap2_gui.execute_device_chat(
+                                "执行测试高风险操作",
+                                request_id=flow_request_id)
+                            assert waiting[0] is True, waiting
+                            assert waiting[1].startswith(
+                                ap2_gui._DEVICE_CHAT_CONFIRM_PREFIX), waiting
+                            payload = json.loads(waiting[1][
+                                len(ap2_gui._DEVICE_CHAT_CONFIRM_PREFIX):])
+                            assert payload.get("what") == "测试高风险操作"
+                            assert flow_called == [], flow_called
+                            approved = ap2_gui.confirm_device_chat(
+                                payload["id"])
+                            replayed = ap2_gui.confirm_device_chat(
+                                payload["id"])
+            assert approved[0] is True, approved
+            assert replayed[0] is False, replayed
+            assert flow_called == [{"target": "exact-one"}], flow_called
+        finally:
+            ap2_gui.DISPATCH.pop(flow_name, None)
+            with ap2_gui._DEVICE_CHAT_CANCEL_LOCK:
+                ap2_gui._DEVICE_CHAT_FINISHED.pop(flow_request_id, None)
+
         # Approval tokens are one-time and execute only their stored tool call.
         token = "pc-one-time-confirm-test"
         called = []
