@@ -1259,47 +1259,62 @@ object PcRelay {
                 "为防重复执行，没有换路线重发"
         return try {
             DatagramSocket().use { sock ->
-                sock.soTimeout = 30_000
-                val t0 = System.currentTimeMillis()
-                val data = payload.toByteArray()
-                sock.send(DatagramPacket(data, data.size,
-                    InetAddress.getByName(host), port))
-                val buf = ByteArray(65535)
-                val resp = DatagramPacket(buf, buf.size)
-                sock.receive(resp)
-                val o = JSONObject(String(buf, 0, resp.length))
-                val result = o.optString("result")
-                // 回执必须带明确 ok：缺了就不是真电脑端回执
-                if (!o.has("ok")) return@use unconfirmed
-                val ok = o.optBoolean("ok", false)
-                val version = o.optString("version")
-                val caps = o.optJSONArray("capabilities")
-                val protocol = if (o.has("protocol"))
-                    o.optInt("protocol", -1) else null
-                val capsText = caps?.let { a ->
-                    (0 until a.length()).map { a.optString(it) }
-                        .joinToString(",")
-                }.orEmpty()
-                val auth2Payload = nonce + "|" +
-                    result.toByteArray(Charsets.UTF_8).size + ":" +
-                    result + "|" + ok.toString() + "|" + version + "|" +
-                    (protocol?.toString() ?: "") + "|" + capsText
-                val auth2 = o.optString("auth2")
-                val authValid = if (auth2.isNotBlank()) {
-                    auth2 == hmac(secret, auth2Payload)
-                } else {
-                    // 兼容尚未升级的电脑端：旧签名不认证能力字段，
-                    // 因此不采信旧包附带的 capabilities/protocol。
-                    o.optString("auth") == hmac(secret, nonce + result + ok)
+                // Stop closes the actual UDP socket; interrupting the waiting
+                // worker alone does not reliably unblock DatagramSocket.receive.
+                val unregisterStop = Stop.addListener {
+                    if (!sock.isClosed) sock.close()
                 }
-                if (!authValid) return@use unconfirmed
-                if (auth2.isNotBlank()) {
-                    saveCapabilities(store, caps, version, protocol)
+                try {
+                    if (Stop.shouldAbort())
+                        return@use false to "已停止，电脑命令未发送"
+                    sock.soTimeout = 30_000
+                    val t0 = System.currentTimeMillis()
+                    val data = payload.toByteArray()
+                    sock.send(DatagramPacket(data, data.size,
+                        InetAddress.getByName(host), port))
+                    val buf = ByteArray(65535)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    val o = JSONObject(String(buf, 0, resp.length))
+                    val result = o.optString("result")
+                    // 回执必须带明确 ok：缺了就不是真电脑端回执
+                    if (!o.has("ok")) return@use unconfirmed
+                    val ok = o.optBoolean("ok", false)
+                    val version = o.optString("version")
+                    val caps = o.optJSONArray("capabilities")
+                    val protocol = if (o.has("protocol"))
+                        o.optInt("protocol", -1) else null
+                    val capsText = caps?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                            .joinToString(",")
+                    }.orEmpty()
+                    val auth2Payload = nonce + "|" +
+                        result.toByteArray(Charsets.UTF_8).size + ":" +
+                        result + "|" + ok.toString() + "|" + version + "|" +
+                        (protocol?.toString() ?: "") + "|" + capsText
+                    val auth2 = o.optString("auth2")
+                    val authValid = if (auth2.isNotBlank()) {
+                        auth2 == hmac(secret, auth2Payload)
+                    } else {
+                        // 兼容尚未升级的电脑端：旧签名不认证能力字段，
+                        // 因此不采信旧包附带的 capabilities/protocol。
+                        o.optString("auth") == hmac(secret, nonce + result + ok)
+                    }
+                    if (!authValid) return@use unconfirmed
+                    if (auth2.isNotBlank()) {
+                        saveCapabilities(store, caps, version, protocol)
+                    }
+                    store.pcRoute = "p2p"
+                    store.pcRouteLatencyMs = System.currentTimeMillis() - t0
+                    ok to result
+                } finally {
+                    unregisterStop()
                 }
-                store.pcRoute = "p2p"
-                store.pcRouteLatencyMs = System.currentTimeMillis() - t0
-                ok to result
             }
-        } catch (_: Exception) { unconfirmed }
+        } catch (_: Exception) {
+            if (Stop.shouldAbort())
+                false to "已停止等待电脑回执；命令可能已送达，执行结果未确认"
+            else unconfirmed
+        }
     }
 }
