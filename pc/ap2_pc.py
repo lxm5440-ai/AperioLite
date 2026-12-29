@@ -1322,6 +1322,12 @@ def _cloud_loop():
                                 time.sleep(0.3)
                         item["status"] = "已执行"
                         item["result"] = "已回公网地址" if mine else "打洞失败走云端"
+                    elif kind == "agent-chat":
+                        # Same AP model/tool agent as LAN direct; natural language
+                        # must never fall through to the fixed-command executor.
+                        from ap2_gui import execute_device_chat
+                        ok, result = execute_device_chat(text)
+                        item["status"] = "已执行" if ok else "执行失败"
                     else:
                         ok, result = execute(kind, text, bool(item.get("confirmed")))
                         item["status"] = "已执行" if ok else "执行失败"
