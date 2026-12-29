@@ -1458,18 +1458,17 @@ object NodeServer {
                                 AppLog.swallowed("NodeServer.appendIncomingFile", it)
                             }
                         }
-                        // 导出失败是部分完成：ok=false 明说，
-                        // 不通知下载目录假装都在那
-                        if (exported) reply(out, 200,
+                        // 文件已原子提交到接收目录就算传输成功。导出到
+                        // 公共下载目录是后续步骤，单独回报 exported=false；
+                        // 否则发送端会把已收文件标成失败并重传出重复文件。
+                        reply(out,  200,
                             JSONObject().put("ok", true)
                                 .put("name", committed.name)
-                                .put("size", committed.length()).toString())
-                        else reply(out, 200,
-                            JSONObject().put("ok", false)
-                                .put("name", committed.name)
                                 .put("size", committed.length())
-                                .put("error", "文件已收到，但没导出到" +
-                                    "下载/Aperio互连（部分完成）")
+                                .put("exported", exported)
+                                .put("warning", if (exported) "" else
+                                    "文件已收到并保存在 Aperio 私有互连目录，" +
+                                    "但未能导出到下载目录")
                                 .toString())
                     }
                 }
