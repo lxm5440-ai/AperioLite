@@ -5,6 +5,7 @@ from unittest import mock
 
 from PIL import Image
 import ap2_screen_capture as capture
+from pathlib import Path
 
 
 # MSS path is preferred on Windows and returns a fresh RGB image.
@@ -53,5 +54,11 @@ with mock.patch.object(capture.os, "name", "nt"):
                 raise AssertionError("capture failure must not be hidden")
             except RuntimeError as exc:
                 assert "Pillow" in str(exc)
+
+# Remote touch coordinates must use the same capture backend as the displayed frame.
+transport_source = (Path(__file__).resolve().parent / "ap2_transport.py").read_text(encoding="utf-8")
+input_block = transport_source.split('if path == "/input":', 1)[1].split('if path == "/command":', 1)[0]
+assert "ap2_screen_capture.capture_desktop()" in input_block
+assert "ImageGrab.grab()" not in input_block
 
 print("test_screen_capture ok")
