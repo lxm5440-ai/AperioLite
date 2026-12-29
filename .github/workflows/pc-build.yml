@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install deps
-        run: pip install cryptography Pillow qrcode pystray pyinstaller
+        run: pip install cryptography Pillow qrcode pystray pyinstaller bsdiff4
       - name: Check phone-PC protocol contract
         run: python tools/check_pc_protocol.py
       # 核心包是 22MB 二进制不进仓库；CI 构建机有网，在这里下载官方
@@ -52,7 +52,7 @@ jobs:
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
         # 缺任意一项都会导致 exe 离线运行时无法加载协议或对应能力。
-        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
+        run: pyinstaller --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import bsdiff4 --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -73,6 +73,42 @@ jobs:
           & $iscc 'pc/installer/AP电脑端.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
           if (-not (Test-Path 'pc/dist/AP电脑端-Setup.exe')) { throw 'Installer output missing' }
+      - name: Build verified PC update manifest and delta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path pc/previous | Out-Null
+          gh release download pc-latest --repo ${{ github.repository }} --pattern AP2-PC.exe --dir pc/previous 2>$null
+          gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
+          $version = '2.3'
+          $patchArgs = @()
+          if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
+            $previous = Get-Content 'pc/previous/pc-update.json' -Raw | ConvertFrom-Json
+            $patchArgs = @('--old', 'pc/previous/AP2-PC.exe', '--base-version', [string]$previous.version)
+          }
+          if ($patchArgs.Count -gt 0) {
+            python pc/make_pc_update.py --new pc/dist/AP2-PC.exe --version $version --patch pc/dist/AP2-PC.bsdiff --manifest pc/dist/pc-update.json @patchArgs
+          } else {
+            $exe = Get-Item 'pc/dist/AP2-PC.exe'
+            $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+            $manifest = @{ schema = 1; version = $version; url = 'https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/AP2-PC.exe'; size = $exe.Length; sha256 = $hash }
+            $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'pc/dist/pc-update.json'
+          }
+      - name: Publish rolling PC update channel
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view pc-latest --repo ${{ github.repository }} 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create pc-latest --repo ${{ github.repository }} --title 'AP电脑端最新更新通道' --notes '由 PC Build 自动维护。' --prerelease
+            if ($LASTEXITCODE -ne 0) { throw '无法创建 PC 更新通道' }
+          }
+          $assets = @('pc/dist/AP2-PC.exe', 'pc/dist/pc-update.json')
+          if (Test-Path 'pc/dist/AP2-PC.bsdiff') { $assets += 'pc/dist/AP2-PC.bsdiff' }
+          gh release upload pc-latest @assets --repo ${{ github.repository }} --clobber
+          if ($LASTEXITCODE -ne 0) { throw '上传 PC 更新资产失败' }
       - name: Publish permanent PC release
         shell: pwsh
         env:
