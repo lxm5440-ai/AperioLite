@@ -39,6 +39,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.detectTransformGestures
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -10499,6 +10500,15 @@ class MainActivity : ComponentActivity() {
                                 Text("远控工具", color = Color.White, fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.weight(1f))
+                                Text("适应屏幕", color = Color.White, fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x55383838))
+                                        .clickable {
+                                            desktopZoom = 1f
+                                            desktopPanX = 0f
+                                            desktopPanY = 0f
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp))
                                 Text("收起⌄", color = Color.White, fontSize = 12.sp,
                                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
                                         .background(Color(0x55383838))
