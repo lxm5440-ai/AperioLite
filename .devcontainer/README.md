@@ -1,7 +1,7 @@
 # GitHub 云电脑测 AP 电脑端
 
 1. 仓库页点绿色 Code → Codespaces → Create codespace on main（最小 2 核）
-2. 等建好，云桌面自动打开；没开点 Ports 页签 6080 地球图标，密码 vscode
+2. 等建好，云桌面自动打开；没开点 Ports 页签 6080 地球图标。密码运行 `cat ~/.vnc/password.txt` 查看
 3. 电脑端会**自动启动并保活**（监督进程），不用手动点；桌面双击「AP电脑端」
    是看界面/配对码，「AP状态检查」看各项到底起没起来
 4. 手机配对：AP 里填云电脑 8765 地址 + 电脑端界面「连接」页的 16 位配对码
@@ -18,11 +18,12 @@ Codespaces 重启/端口重新转发后，会把端口可见性重置为 Private
 Port Visibility → Public；或终端跑：
 
 ```text
-gh codespace ports visibility 6080:public 8765:public -c $CODESPACE_NAME
+gh codespace ports visibility 6080:public -c $CODESPACE_NAME
+gh codespace ports visibility 8765:public -c $CODESPACE_NAME
 ```
 
 注意：Public = 任何人拿到地址都能连。8765 有 16 位配对码+HMAC 签名挡着；
-6080 云桌面只有 VNC 密码 vscode 这层，别把地址发给别人，测完 Stop/Delete。
+6080 云桌面使用首次启动生成的随机 VNC 密码（传统 VNC 认证取前 8 位），密码只保存在当前用户的 `~/.vnc/password.txt`，权限为 600。不要把密码文件或端口地址发给别人，测完 Stop/Delete。
 
 ## 电脑端为什么以前点了没服务（已修）
 
