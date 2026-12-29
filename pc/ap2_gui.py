@@ -683,6 +683,52 @@ def gui_main():
     FS = [12 if cfg.get("font_size") == "大" else 11]
 
     root = tk.Tk()
+    # Windows 桌面端的 Entry/Text 默认没有统一的右键编辑菜单。
+    # 给所有输入控件补齐剪切/复制/粘贴/全选，不改变原有键盘快捷键。
+    def _select_all_text(widget):
+        try:
+            if widget.winfo_class() == "Text":
+                widget.tag_add("sel", "1.0", "end-1c")
+                widget.mark_set("insert", "end-1c")
+            else:
+                widget.selection_range(0, tk.END)
+                widget.icursor(tk.END)
+            widget.focus_set()
+        except tk.TclError:
+            pass
+
+    def _show_text_context_menu(event):
+        widget = event.widget
+        menu = tk.Menu(widget, tearoff=0)
+        try:
+            has_selection = bool(widget.selection_get())
+        except tk.TclError:
+            has_selection = False
+        try:
+            editable = str(widget.cget("state")) not in ("disabled", "readonly")
+        except (tk.TclError, TypeError):
+            editable = True
+        menu.add_command(label="剪切", accelerator="Ctrl+X",
+                         state="normal" if has_selection and editable else "disabled",
+                         command=lambda w=widget: w.event_generate("<<Cut>>"))
+        menu.add_command(label="复制", accelerator="Ctrl+C",
+                         state="normal" if has_selection else "disabled",
+                         command=lambda w=widget: w.event_generate("<<Copy>>"))
+        menu.add_command(label="粘贴", accelerator="Ctrl+V",
+                         state="normal" if editable else "disabled",
+                         command=lambda w=widget: w.event_generate("<<Paste>>"))
+        menu.add_separator()
+        menu.add_command(label="全选", accelerator="Ctrl+A",
+                         command=lambda w=widget: _select_all_text(w))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    for _class_name in ("Entry", "Text", "TEntry", "TCombobox", "Spinbox"):
+        root.bind_class(_class_name, "<Button-3>", _show_text_context_menu, add="+")
+        root.bind_class(_class_name, "<Button-2>", _show_text_context_menu, add="+")
     root.title(f"AP 电脑端 v{VERSION}")
     root.geometry("1100x720"); root.minsize(760, 520)
     root.configure(bg=P[0]["bg"])
