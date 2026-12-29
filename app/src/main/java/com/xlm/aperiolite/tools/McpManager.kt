@@ -554,7 +554,7 @@ object McpManager {
             .put("checkedAt", System.currentTimeMillis())
             .put("tools", storedTools)
         saveMetaMap(ctx, map)
-        true
+        return true
     }
 
     @Synchronized
