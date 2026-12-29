@@ -10,7 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 手机电脑相互适配：电脑 78 种 kind 手机端都有入口，路由不抢。 */
+/** 手机电脑相互适配：协议 78 种（含内部控制路由），直达工具路由不抢。 */
 class PcExtraToolsTest {
     private val tools = PcControlTools.tools()
     private fun routed(text: String) =
