@@ -798,8 +798,9 @@ class LanHandler(BaseHTTPRequestHandler):
                     if event.get("width") and event.get("height"):
                         dw, dh = int(event["width"]), int(event["height"])
                     else:
-                        from PIL import ImageGrab
-                        dw, dh = ImageGrab.grab().size
+                        # Match the coordinate space of /screen and /screen/stream.
+                        desktop_image, _capture_backend = ap2_screen_capture.capture_desktop()
+                        dw, dh = desktop_image.size
                     kind, text = ap2_remote_desktop.format_input_command(event, dw, dh)
                 except ImportError:
                     self._send(503, "电脑端缺少 Pillow，无法获取桌面坐标基准")
