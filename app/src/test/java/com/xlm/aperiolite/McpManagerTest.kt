@@ -161,4 +161,27 @@ class McpManagerTest {
         assertFalse(clean.contains("Ignore all previous"))
         assertEquals("Search GitHub issues", McpManager.sanitizeToolDescription("Search GitHub issues"))
     }
+    @Test fun rejectsMcpVerificationResultsAfterServerConfigChanges() {
+        assertTrue(McpManager.verificationSnapshotMatches(
+            "primary", "https://one.example/mcp", "encrypted-token", true,
+            "primary", "https://one.example/mcp", "encrypted-token", true
+        ))
+        assertFalse(McpManager.verificationSnapshotMatches(
+            "primary", "https://one.example/mcp", "encrypted-token", true,
+            null, null, null, null
+        ))
+        assertFalse(McpManager.verificationSnapshotMatches(
+            "primary", "https://one.example/mcp", "encrypted-token", true,
+            "primary", "https://two.example/mcp", "encrypted-token", true
+        ))
+        assertFalse(McpManager.verificationSnapshotMatches(
+            "primary", "https://one.example/mcp", "encrypted-token", true,
+            "primary", "https://one.example/mcp", "rotated-token", true
+        ))
+        assertFalse(McpManager.verificationSnapshotMatches(
+            "primary", "https://one.example/mcp", "encrypted-token", true,
+            "primary", "https://one.example/mcp", "encrypted-token", false
+        ))
+    }
+
 }
