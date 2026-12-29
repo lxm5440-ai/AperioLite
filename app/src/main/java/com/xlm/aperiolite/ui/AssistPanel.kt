@@ -1579,6 +1579,30 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             return
         }
         row.visibility = View.VISIBLE
+        // AssistPanel 与主聊天卡片保持相同信息层级：先展示问题和已查明背景，
+        // 再展示可直接执行的选项，避免只看到几个按钮却不知道在决定什么。
+        row.addView(TextView(appCtx).apply {
+            text = parsed.card.title
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(10), dp(12), dp(2))
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        if (parsed.card.context.isNotBlank()) {
+            row.addView(TextView(appCtx).apply {
+                text = parsed.card.context
+                textSize = 12.5f
+                setTextColor(0xFFB8C5D8.toInt())
+                setLineSpacing(0f, 1.15f)
+                setPadding(dp(12), dp(2), dp(12), dp(4))
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
         parsed.card.options.forEach { option ->
             val choice = chip("${option.label}  ·  ${option.effect}", accent = true) {
                 row.isEnabled = false
