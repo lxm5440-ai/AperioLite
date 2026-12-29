@@ -26,9 +26,14 @@ internal object McpDynamicTools {
 
     @Synchronized
     fun sync(ctx: Context, hostVersionCode: Int) {
-        // 动态目录由 MCP 服务器开关与验证状态决定；先移除旧快照，
-        // 再从本地验证缓存重建，不在注册阶段发起网络请求。
-        PluginRegistry.manifests().filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
+        // 动态目录由 MCP 服务器开关与验证状态决定；先记录用户对每个
+        // 已存在工具包的启用选择，再移除旧快照并从本地验证缓存重建。
+        // 刷新不能把用户手动关闭的 MCP 工具包重新打开。
+        val previousEnabled = PluginRegistry.manifests()
+            .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
+            .associate { it.id to PluginRegistry.isEnabled(it.id) }
+        PluginRegistry.manifests()
+            .filter { it.id.startsWith(PREFIX) && it.source == "MCP远程" }
             .forEach { PluginRegistry.unregister(it.id) }
 
         val declaredMcp = mutableListOf<PluginManifest>()
@@ -61,12 +66,21 @@ internal object McpDynamicTools {
             declaredMcp += manifest
             val result = PluginRegistry.register(manifest, plugin, hostVersionCode)
             if (result.ok || "已注册" in result.text) {
-                PluginRegistry.setEnabled(packId, true)
+                val enabled = previousEnabled[packId]
+                    ?: enabledAfterRefresh(wasPreviouslyRegistered = false,
+                        wasPreviouslyEnabled = false)
+                PluginRegistry.setEnabled(packId, enabled)
             }
         }
         // 失败的远端包也进入声明目录，self_manifest 才能显示失败原因。
         PluginRegistry.replaceDeclaredMcpManifests(declaredMcp)
     }
+
+    /** 首次发现的服务器按原默认启用；后续目录刷新严格保留用户开关。 */
+    internal fun enabledAfterRefresh(
+        wasPreviouslyRegistered: Boolean,
+        wasPreviouslyEnabled: Boolean
+    ): Boolean = !wasPreviouslyRegistered || wasPreviouslyEnabled
 
     internal fun toolNameFor(serverName: String, remoteName: String): String {
         val prefix = "mcp_" + slug(serverName, 18) + "_"
