@@ -12,6 +12,17 @@ class PcDesktopGestureLogicTest {
         assertEquals(0 to 0,
             PcDesktopGestureLogic.mapPoint(0f, 218.75f, 1000, 1000,
                 1920, 1080, 1f, 0f, 0f))
+        assertEquals(10000 to 10000,
+            PcDesktopGestureLogic.mapPoint(1000f, 781.25f, 1000, 1000,
+                1920, 1080, 1f, 0f, 0f))
+    }
+
+    @Test fun toleratesOnlySubpixelRoundingAtImageEdges() {
+        assertEquals(0 to 0,
+            PcDesktopGestureLogic.mapPoint(-0.25f, 218.5f, 1000, 1000,
+                1920, 1080, 1f, 0f, 0f))
+        assertNull(PcDesktopGestureLogic.mapPoint(-1f, 218.75f, 1000, 1000,
+            1920, 1080, 1f, 0f, 0f))
     }
 
     @Test fun inverseMapsTouchAfterZoomAndPan() {
