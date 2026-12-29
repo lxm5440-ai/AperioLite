@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME_PATH = Path.home()
-PAIR_PORT = 18766  # 同步/配对独立端口，避免与 LanServer(8765) 冲突
+PAIR_PORT = 18766  # 兼容配对/遥控独立端口，避免与 LanServer(8765) 冲突
 # 安装到 Program Files 后程序目录不可写；配置统一放用户可写目录。
 DATA_DIR = Path(os.environ.get("APPDATA") or HOME_PATH) / "AP2-PC"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
