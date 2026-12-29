@@ -3,7 +3,7 @@ import sys
 import types
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageGrab
 import ap2_screen_capture as capture
 from pathlib import Path
 
@@ -40,7 +40,7 @@ assert image.getpixel((0, 0)) == (255, 0, 0)
 fallback = Image.new("RGB", (3, 2), (12, 34, 56))
 with mock.patch.object(capture.os, "name", "nt"):
     with mock.patch.dict(sys.modules, {"mss": None}):
-        with mock.patch.object(capture.ImageGrab, "grab", return_value=fallback):
+        with mock.patch.object(ImageGrab, "grab", return_value=fallback):
             image, backend = capture.capture_desktop()
 assert backend == "pillow" and image.size == (3, 2)
 
@@ -48,7 +48,7 @@ assert backend == "pillow" and image.size == (3, 2)
 # A failed capture must raise instead of returning an old/cached frame.
 with mock.patch.object(capture.os, "name", "nt"):
     with mock.patch.dict(sys.modules, {"mss": None}):
-        with mock.patch.object(capture.ImageGrab, "grab", side_effect=OSError("display unavailable")):
+        with mock.patch.object(ImageGrab, "grab", side_effect=OSError("display unavailable")):
             try:
                 capture.capture_desktop()
                 raise AssertionError("capture failure must not be hidden")
