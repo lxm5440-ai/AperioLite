@@ -747,12 +747,14 @@ object PcRelay {
         }
     }
 
-    private fun cloudStatusOf(store: Store, id: String): String =
-        (0 until store.loadPcQueue().length()).firstNotNullOfOrNull { i ->
-            store.loadPcQueue().optJSONObject(i)?.takeIf {
+    private fun cloudStatusOf(store: Store, id: String): String {
+        val queue = store.loadPcQueue()
+        return (0 until queue.length()).firstNotNullOfOrNull { i ->
+            queue.optJSONObject(i)?.takeIf {
                 it.optString("id") == id
             }?.optString("status")
         }.orEmpty()
+    }
 
     /** 云端结果带成败：只认电脑端明确标的终局状态，异常状态不算成功。 */
     private fun resultOf(store: Store, id: String): Pair<Boolean, String>? {
