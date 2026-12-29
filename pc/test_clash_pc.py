@@ -6,4 +6,15 @@ ok, r = pc.execute("clash", "status")
 assert ok and "核心" in r, r
 ok, r = pc.execute("clash", "help")
 assert ok and r
+# UI regression: system proxy has a dedicated visible toggle, actions use a 2-column grid.
+from pathlib import Path
+gui_source = (Path(__file__).resolve().parent / "ap2_gui.py").read_text(encoding="utf-8")
+clash_ui = gui_source.split('elif cat == "Clash":', 1)[1].split('elif cat == "外观":', 1)[0]
+assert 'row(c, "系统代理"' in clash_ui
+assert 'toggle_system_proxy' in clash_ui
+assert 'action_button.grid(' in clash_ui
+assert 'btns.grid_columnconfigure(1, weight=1)' in clash_ui
+assert '("开系统代理", "proxy-on")' not in clash_ui
+assert '("关系统代理", "proxy-off")' not in clash_ui
+
 print("test_clash_pc ok")
