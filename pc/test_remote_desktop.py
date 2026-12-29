@@ -163,12 +163,13 @@ try:
             "result": "电脑 AP 正在处理对话，请稍候"
         }
         with mock.patch.object(ap2_pc, "fetch_queue",
-                               return_value=([cloud_item], "test-sha")), \\
-             mock.patch.object(ap2_pc, "push_queue") as cloud_push, \\
-             mock.patch.object(ap2_gui, "execute_device_chat",
-                               return_value=(True, "长回复" * (ap2_pc.RESULT_MAX + 500))) as cloud_agent:
-            ap2_pc._run_cloud_agent_chat(
-                "cloud-agent-chat-0001", "帮我处理一个长任务")
+                               return_value=([cloud_item], "test-sha")):
+            with mock.patch.object(ap2_pc, "push_queue") as cloud_push:
+                with mock.patch.object(
+                        ap2_gui, "execute_device_chat",
+                        return_value=(True, "长回复" * (ap2_pc.RESULT_MAX + 500))) as cloud_agent:
+                    ap2_pc._run_cloud_agent_chat(
+                        "cloud-agent-chat-0001", "帮我处理一个长任务")
         cloud_agent.assert_called_once_with(
             "帮我处理一个长任务", request_id="cloud-agent-chat-0001")
         published = cloud_push.call_args.args[0][0]
