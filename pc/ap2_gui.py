@@ -20,11 +20,14 @@ from pathlib import Path
 
 HOME_PATH = Path.home()
 PAIR_PORT = 18766  # 同步/配对独立端口，避免与 LanServer(8765) 冲突
+# 安装到 Program Files 后程序目录不可写；配置统一放用户可写目录。
+DATA_DIR = Path(os.environ.get("APPDATA") or HOME_PATH) / "AP2-PC"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-CFG_PATH = BASE / "ap_pc_config.json"
-MEM = BASE / "ap_pc_memory.json"
-CHATS = BASE / "ap_pc_chats.json"
-MCP_CFG = BASE / "ap_pc_mcp.json"
+CFG_PATH = DATA_DIR / "ap_pc_config.json"
+MEM = DATA_DIR / "ap_pc_memory.json"
+CHATS = DATA_DIR / "ap_pc_chats.json"
+MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
 
 PRESETS = {
     "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", ["聊天", "工具"]),
