@@ -4,7 +4,7 @@
 #define MyAppExeName "AP2-PC.exe"
 
 [Setup]
-AppId={{8C6F6C9A-7D21-4D34-A8C5-AP2PC220000}
+AppId={{8C6F6C9A-7D21-4D34-A8C5-AB2C22000000}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
