@@ -177,6 +177,21 @@ try:
         assert len(published["result"]) <= ap2_pc.RESULT_MAX, len(published["result"])
         assert "结果太长已截断" in published["result"], published["result"][-120:]
 
+        stopped_item = {
+            "id": "cloud-agent-chat-stopped", "type": "pc",
+            "kind": "agent-chat", "status": "处理中", "result": ""
+        }
+        with mock.patch.object(ap2_pc, "fetch_queue",
+                               return_value=([stopped_item], "test-sha")):
+            with mock.patch.object(ap2_pc, "push_queue") as stopped_push:
+                with mock.patch.object(
+                        ap2_gui, "execute_device_chat",
+                        return_value=(False, "已停止后续模型步骤")):
+                    ap2_pc._run_cloud_agent_chat(
+                        "cloud-agent-chat-stopped", "停止中的任务")
+        stopped_receipt = stopped_push.call_args.args[0][0]
+        assert stopped_receipt["status"] == "已停止", stopped_receipt
+
         # Stop is scoped to the original request ID and can be registered
         # before the worker starts; no other chat task is affected.
         active_id = "pc-chat-cancel-active"
