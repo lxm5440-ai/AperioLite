@@ -53,4 +53,16 @@ class AssistantDecisionTest {
         assertTrue(rule.contains("不得重复确认"))
         assertTrue(rule.contains("不要为了展示卡片而制造选择题"))
     }
+    @Test fun streamingBubbleHidesCompleteAndPartialDecisionMarkers() {
+        assertEquals("正文", AssistantDecision.visibleStreamingBody(
+            """正文[[AP_DECISION]]{"title":"选择"}"""
+        ))
+        assertEquals("正文", AssistantDecision.visibleStreamingBody(
+            "正文[[AP_DEC"
+        ))
+        assertEquals("正文仍可见", AssistantDecision.visibleStreamingBody(
+            "正文仍可见"
+        ))
+    }
+
 }
