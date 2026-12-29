@@ -38,7 +38,7 @@ object PcProtocol {
     // 内容型 kind：内容原样带入（10 种）
     val CONTENT_KINDS: Set<String> = setOf(
         "clipboard-set", "file-put", "notify", "type-text", "ui-set-text",
-        "browser-search", "voice-command", "memory-put",
+        "browser-search", "voice-command", "memory-put", "agent-chat",
         "model-config-import", "voice-speak")
 
     // 全部 kind（76 种）
