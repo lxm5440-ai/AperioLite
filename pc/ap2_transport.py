@@ -199,11 +199,14 @@ def _record_device_chat(command, request_id, ok, result, device=None):
                     rows = []
             except (OSError, ValueError):
                 rows = []
+            command_text = str(command or "")
+            if command_text.startswith("agent-chat-confirm ·"):
+                command_text = "agent-chat-confirm · [一次性令牌已脱敏]"
             rows.append({
                 "at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "device": str(device or core.CFG.get("phone_name") or "已配对手机")[:40],
                 "requestId": str(request_id or "")[:80],
-                "command": str(command or "")[:240],
+                "command": command_text[:240],
                 "ok": bool(ok),
                 "result": str(result or "")[:1000],
             })
