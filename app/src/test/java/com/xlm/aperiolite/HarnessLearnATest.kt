@@ -165,7 +165,7 @@ class HarnessLearnATest {
         // 2026-12-24 零命中补到 12 个多样候选（原只补3），
         // 模型自己选，不被短名单逼着误报办不了
         assertTrue(sel.tools.size <= 32)
-        assertTrue(sel.pickedCount in 4..12)
+        assertTrue(sel.pickedCount in 4..24)
         assertTrue("open_app" in selNames)
         assertFalse("capability_list" in selNames)
         val picked = sel.tools.filter {

@@ -494,11 +494,15 @@ object ModelShortlist {
      * 弱命中次之、还不够按分类多样补），不再走 pick
      * 的骨架填充再把骨架滤掉白占名额——骨架这轮若没
      * 给过且对口，放宽时照样能补进来，只认 alreadyShown。
+     * 与首轮保持同一候选目录：已启用工具 + 用户未手动
+     * 关闭的默认休眠工具；模型点选后才按需激活。
      */
     fun widenOnce(userText: String, tools: List<Tool>,
                   alreadyShown: Set<String>,
                   extraCount: Int = 32): List<Tool> {
-        val capabilityRouting = CapabilityHub.routeTools(tools, userText)
+        val candidateCatalog = includeDormantCandidates(
+            tools, PluginRegistry.dormantTools())
+        val capabilityRouting = CapabilityHub.routeTools(candidateCatalog, userText)
         val routedTools = capabilityRouting.tools
         val capabilityPreferred = capabilityRouting.preferredNames
         val usable = routedTools.map { it.safe() }.filter {
