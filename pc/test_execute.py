@@ -19,7 +19,7 @@ print("test_execute ok")
 
 # 遥控 75 种 kind 全部有分发，不再返回暂不支持
 import ap2_protocol
-assert len(ap2_protocol.KIND_NAMES) == 75
+assert len(ap2_protocol.KIND_NAMES) == 76
 for kind, text in [("ping", ""), ("status", ""), ("help", ""),
                    ("sysinfo", ""), ("disk", ""), ("uptime", "")]:
     ok, r = pc.execute(kind, text)
