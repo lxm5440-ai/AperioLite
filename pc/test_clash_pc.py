@@ -24,4 +24,10 @@ assert 'self.proxy_store.read()' in status_method
 assert '状态暂不可读取' in status_method
 assert '由 Windows/其他程序设置' in status_method
 
+# Proxy updates verify registry writes and roll back partial changes.
+proxy_method = clash_source.split("    def set_system_proxy(self, on):", 1)[1].split("    # ---------- 状态 / 测连通 ----------", 1)[0]
+assert "actual = self.proxy_store.read()" in proxy_method
+assert "self.proxy_store.write(before)" in proxy_method
+assert "自动恢复也失败" in proxy_method
+
 print("test_clash_pc ok")
