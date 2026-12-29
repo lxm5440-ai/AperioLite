@@ -196,7 +196,7 @@ try:
         with open(ap2_gui.__file__, "r", encoding="utf-8") as source_file:
             gui_source = source_file.read()
         phone_link_start = gui_source.index("class PhoneLink:")
-        next_class = gui_source.find("\\nclass ", phone_link_start + 1)
+        next_class = gui_source.find("\nclass ", phone_link_start + 1)
         phone_link_source = gui_source[phone_link_start:
             next_class if next_class >= 0 else len(gui_source)]
         assert 'self.path == "/sync"' not in phone_link_source
