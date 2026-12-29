@@ -1290,7 +1290,7 @@ def _run_cloud_agent_chat(request_id, prompt):
         result = str(result or "")
         if len(result) > RESULT_MAX:
             result = result[:RESULT_MAX - 100] + (
-                "\\n…（结果太长已截断，共 %d 字）" % len(result))
+                "\n…（结果太长已截断，共 %d 字）" % len(result))
         for attempt in range(4):
             queue, sha = fetch_queue()
             target = next((item for item in queue
