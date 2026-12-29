@@ -727,6 +727,10 @@ def execute_device_chat(text, request_id=None):
             try:
                 answer = run_agent(
                     cfg, history,
+                    # Intentionally never auto-approve from a phone session.
+                    # run_agent routes this false result to on_confirmation;
+                    # we return the exact pending tool call as a one-time token,
+                    # then the phone's explicit approval consumes that token.
                     confirm_payment=lambda _what: False,
                     on_decision=lambda item: None,
                     on_confirmation=lambda item: pending_action.__setitem__(0, item),
