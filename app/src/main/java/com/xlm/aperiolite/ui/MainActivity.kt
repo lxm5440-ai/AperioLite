@@ -1047,7 +1047,7 @@ class MainActivity : ComponentActivity() {
             }
         /** 停止等待 peer 回复：代次作废旧回调，对方可能仍在处理，结果进记录。 */
         fun stopPeerWait() {
-            if (!peerBusy) return
+            if (!peerBusy && peerActiveRequestId.isBlank()) return
             val requestId = peerActiveRequestId
             peerGen++; peerBusy = false
             peerActiveRequestId = ""
@@ -1106,7 +1106,10 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (gen != peerGen) return@runOnUiThread
                     peerBusy = false
-                    if (peerActiveRequestId == requestId) peerActiveRequestId = ""
+                    if (peerActiveRequestId == requestId &&
+                        !(ok && msg.startsWith("电脑 AP 仍在处理"))) {
+                        peerActiveRequestId = ""
+                    }
                     nodeInboxTick++
                     if (ok && msg.startsWith("AP2_CONFIRM_REQUIRED:")) {
                         val payload = runCatching {
@@ -10445,13 +10448,13 @@ class MainActivity : ComponentActivity() {
                             imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = { sendPeerChat() }))
-                    if (peerBusy) {
+                    if (peerBusy || peerActiveRequestId.isNotBlank()) {
                         OutlinedButton(onClick = { stopPeerWait() },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
                             contentPadding = PaddingValues(
                                 horizontal = 10.dp, vertical = 6.dp)) {
-                            Text("停止", color = Coral,
+                            Text(if (peerBusy) "停止" else "停止任务", color = Coral,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1, softWrap = false)
                         }
