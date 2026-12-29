@@ -29,7 +29,7 @@ sup = (DEV / "supervise-ap-pc.sh").read_text(encoding="utf-8")
 assert "ap2_pc.py" in sup and "8765" in sup and "flock" in sup
 
 ports = (DEV / "make-ports-public.sh").read_text(encoding="utf-8")
-assert "6080:public" in ports and "8765:public" in ports
+assert '"${port}:public"' in ports and '\\${port}' not in ports
 assert "CODESPACE_NAME" in ports
 
 docker = (DEV / "Dockerfile").read_text(encoding="utf-8")
@@ -39,6 +39,8 @@ for pkg in ("pcmanfm", "gh", "python3-pil", "python3-tk"):
 entry = (DEV / "entrypoint.sh").read_text(encoding="utf-8")
 assert "pcmanfm --desktop" in entry
 assert "-localhost yes" in entry
+assert "AP2_VNC_PASSWORD" in entry and "secrets.choice" in entry
+assert "vscode" not in entry and "password.txt" in entry
 
 gitignore = (ROOT / "pc" / ".gitignore").read_text(encoding="utf-8")
 for name in ("ap2_pc_config.json", "ap_pc_config.json"):
