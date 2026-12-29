@@ -783,6 +783,10 @@ del _natural_source
 
 
 def _execute_inner(kind, text, confirmed):
+    if kind == "agent-chat":
+        # 设备互连的普通文字走 PC 正式模型与工具代理，不走 shell。
+        from ap2_gui import execute_device_chat
+        return execute_device_chat(text)
     if kind == "ping":
         return True, "电脑在线：%s（电脑端 v%s）" % (platform.node(), PC_VERSION)
     if kind == "capabilities":
