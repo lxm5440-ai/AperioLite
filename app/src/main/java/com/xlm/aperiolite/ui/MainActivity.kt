@@ -10484,7 +10484,7 @@ class MainActivity : ComponentActivity() {
                             imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = { sendPeerChat() }))
-                    if (peerBusy || peerActiveRequestId.isNotBlank()) {
+                    if (peerActiveRequestId.isNotBlank()) {
                         OutlinedButton(onClick = { stopPeerWait() },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.heightIn(min = 48.dp),
