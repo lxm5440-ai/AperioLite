@@ -97,20 +97,48 @@ def launch_replacement(exe, staged, temp_dir, pid=None):
     pid = int(pid or os.getpid())
     script = temp_dir / "apply-update.cmd"
     backup = exe.with_suffix(exe.suffix + ".ap-backup")
+    image_name = exe.name
     lines = [
         "@echo off", "setlocal", "set /a tries=0",
-        ":waitproc", f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL',
-        "if not errorlevel 1 (set /a tries+=1 & if %tries% LSS 120 (timeout /t 1 /nobreak >NUL & goto waitproc))",
+        ":waitproc",
+        f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL',
+        "if errorlevel 1 goto replace",
+        "set /a tries+=1",
+        "if %tries% GEQ 120 goto abort",
+        "timeout /t 1 /nobreak >NUL",
+        "goto waitproc",
+        ":replace",
         f'if exist "{backup}" del /f /q "{backup}"',
         f'move /y "{exe}" "{backup}" >NUL',
+        "if errorlevel 1 goto abort",
         f'move /y "{staged}" "{exe}" >NUL',
-        f'if errorlevel 1 (move /y "{backup}" "{exe}" >NUL & exit /b 1)',
+        "if errorlevel 1 goto rollback",
         f'start "" "{exe}"',
-        "timeout /t 5 /nobreak >NUL",
-        f'if not exist "{exe}" (move /y "{backup}" "{exe}" >NUL)',
+        "set /a health=0",
+        ":healthcheck",
+        f'tasklist /FI "IMAGENAME eq {image_name}" 2>NUL | find /I "{image_name}" >NUL',
+        "if not errorlevel 1 goto healthy",
+        "set /a health+=1",
+        "if %health% GEQ 20 goto rollback",
+        "timeout /t 1 /nobreak >NUL",
+        "goto healthcheck",
+        ":healthy",
         f'del /f /q "{backup}"',
         f'rmdir /s /q "{temp_dir}"',
-        "endlocal"
+        "endlocal",
+        "exit /b 0",
+        ":rollback",
+        f'if exist "{exe}" del /f /q "{exe}"',
+        f'if exist "{backup}" move /y "{backup}" "{exe}" >NUL',
+        f'if exist "{exe}" start "" "{exe}"',
+        f'rmdir /s /q "{temp_dir}"',
+        "endlocal",
+        "exit /b 1",
+        ":abort",
+        # Old executable is untouched when it never exited or could not be backed up.
+        f'rmdir /s /q "{temp_dir}"',
+        "endlocal",
+        "exit /b 2"
     ]
     script.write_text("\r\n".join(lines), encoding="utf-8")
     subprocess.Popen(["cmd.exe", "/c", "start", "", str(script)],
