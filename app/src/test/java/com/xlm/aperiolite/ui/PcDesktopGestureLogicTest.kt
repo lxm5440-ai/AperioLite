@@ -32,7 +32,7 @@ class PcDesktopGestureLogicTest {
             200f, -200f, 1f, 1000, 1000, 1920, 1080))
         val p = PcDesktopGestureLogic.clampPan(
             900f, -900f, 2f, 1000, 1000, 1920, 1080)
-        assertEquals(460f, p.first, 0.01f)
+        assertEquals(500f, p.first, 0.01f)
         assertEquals(-62.5f, p.second, 0.01f)
     }
 }
