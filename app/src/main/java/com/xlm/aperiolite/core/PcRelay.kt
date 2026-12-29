@@ -718,7 +718,10 @@ object PcRelay {
                 .put("type", "pc").put("kind", kind)
                 .put("text", text.take(PcProtocol.CLOUD_TEXT_MAX))
                 .put("confirmed", confirmed)
-                .put("status", if (ok) "已执行" else "执行失败")
+                .put("status", if (ok) "已执行" else if (
+                    kind == "agent-chat" &&
+                    ("已停止" in result || "停止请求" in result)
+                ) "已停止" else "执行失败")
                 .put("result", if (result.length >
                         PcProtocol.RESULT_MAX)
                     result.take(PcProtocol.RESULT_MAX) +
