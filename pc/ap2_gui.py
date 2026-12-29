@@ -8,7 +8,7 @@ import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree
 
 # Reuse the live ap2_pc entry module when the GUI is launched by ap2_pc.py.
 _main = sys.modules.get("__main__")
-if getattr(_main, "__file__", "").lower().endswith("ap2_pc.py"):
+if str(getattr(_main, "__file__", "")).lower().endswith("ap2_pc.py"):
     sys.modules.setdefault("ap2_pc", _main)
 
 import ap2_pc as pc_core
