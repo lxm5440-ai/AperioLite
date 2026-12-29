@@ -6,10 +6,17 @@ workflow = (ROOT / ".github/workflows/pc-build.yml").read_text(encoding="utf-8")
 core = (Path(__file__).with_name("ap2_pc.py")).read_text(encoding="utf-8")
 handlers = (Path(__file__).with_name("ap2_handlers.py")).read_text(encoding="utf-8")
 installer = (Path(__file__).with_name("installer") / "AP电脑端.iss").read_text(encoding="utf-8")
+source_launcher = Path(__file__).with_name("启动电脑端.vbs").read_text(encoding="utf-8")
+batch_launcher = Path(__file__).with_name("启动电脑端.bat").read_text(encoding="utf-8")
+autostart = Path(__file__).with_name("设置开机自启.bat").read_text(encoding="utf-8")
 
 assert "pyinstaller --noconsole --onefile --name AP2-PC" in workflow
 assert 'Filename: "{app}\\{#MyAppExeName}"' in installer
 assert 'Name: "{userstartup}\\AP电脑端"; Filename: "{app}\\{#MyAppExeName}"' in installer
 assert 'getattr(subprocess, "CREATE_NO_WINDOW", 0)' in core
 assert 'subprocess.CREATE_NO_WINDOW' in handlers
+assert 'pythonw.exe' in source_launcher and 'pyw.exe' in source_launcher
+assert 'wscript.exe //B //Nologo' in batch_launcher
+assert '启动电脑端.vbs' in autostart
+assert '启动电脑端.bat' not in autostart
 print("test_launcher ok")
