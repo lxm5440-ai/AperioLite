@@ -169,6 +169,7 @@ object McpManager {
     }
 
     /** 新增服务器。verifyConnection=true 时先执行真实 MCP 握手与 tools/list 校验。 */
+    @Synchronized
     fun addServer(
         ctx: Context,
         name: String,
@@ -244,6 +245,7 @@ object McpManager {
      * 编辑服务器。newToken 为 null 或空白时保留原有加密令牌，避免误清空；
      * 若要主动清除令牌，请传 clearToken = true。
      */
+    @Synchronized
     fun updateServer(
         ctx: Context,
         oldName: String,
@@ -325,6 +327,7 @@ object McpManager {
     }
 
     /** 删除服务器及其状态元数据。 */
+    @Synchronized
     fun removeServer(ctx: Context, name: String): McpOpResult {
         val existing = McpClient.servers(ctx)
         val hit = existing.firstOrNull { it.name == name }
@@ -338,6 +341,7 @@ object McpManager {
     }
 
     /** 启用或停用指定服务器。 */
+    @Synchronized
     fun setEnabled(ctx: Context, name: String, enabled: Boolean): McpOpResult {
         val existing = McpClient.servers(ctx)
         val hit = existing.firstOrNull { it.name == name }
@@ -358,6 +362,21 @@ object McpManager {
         )
     }
 
+    /** 验证请求返回时，只有服务器仍保持同一配置快照才可提交结果。 */
+    internal fun verificationSnapshotMatches(
+        snapshotName: String,
+        snapshotUrl: String,
+        snapshotTokenEnc: String,
+        snapshotEnabled: Boolean,
+        currentName: String?,
+        currentUrl: String?,
+        currentTokenEnc: String?,
+        currentEnabled: Boolean?
+    ): Boolean = currentName == snapshotName &&
+        currentUrl == snapshotUrl &&
+        currentTokenEnc == snapshotTokenEnc &&
+        currentEnabled == snapshotEnabled
+
     /** 执行真实连接测试（initialize + tools/list），返回耗时和发现的工具清单。 */
     fun testConnection(ctx: Context, name: String): McpTestResult {
         val server = McpClient.servers(ctx).firstOrNull { it.name == name }
@@ -370,13 +389,27 @@ object McpManager {
             val res = McpClient.call(server, "tools/list", JSONObject())
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             val tools = parseTools(res)
-            saveMetaEntry(ctx, server.name, tools.size, latency, "", tools)
+            val committed = saveMetaEntry(
+                ctx, server.name, tools.size, latency, "", tools,
+                expectedServer = server
+            )
+            if (!committed) {
+                val stale = "服务器配置已变化或已删除，已丢弃过期验证结果，请重新测试连接"
+                return McpTestResult(false, server.name, latency, 0, emptyList(), stale)
+            }
             syncDynamicCatalog(ctx)
             McpTestResult(true, server.name, latency, tools.size, tools)
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - started).coerceAtLeast(0L)
             val err = mcpFailureDetail(e)
-            saveMetaEntry(ctx, server.name, 0, latency, err)
+            val committed = saveMetaEntry(
+                ctx, server.name, 0, latency, err,
+                expectedServer = server
+            )
+            if (!committed) {
+                val stale = "服务器配置已变化或已删除，已丢弃过期验证结果，请重新测试连接"
+                return McpTestResult(false, server.name, latency, 0, emptyList(), stale)
+            }
             syncDynamicCatalog(ctx)
             McpTestResult(false, server.name, latency, 0, emptyList(), err)
         }
@@ -471,8 +504,25 @@ object McpManager {
         toolCount: Int,
         latencyMs: Long,
         lastError: String,
-        tools: List<McpToolInfo> = emptyList()
-    ) {
+        tools: List<McpToolInfo> = emptyList(),
+        expectedServer: McpClient.Server? = null
+    ): Boolean {
+        if (expectedServer != null) {
+            val current = McpClient.servers(ctx).firstOrNull {
+                it.name == expectedServer.name
+            }
+            val matches = verificationSnapshotMatches(
+                snapshotName = expectedServer.name,
+                snapshotUrl = expectedServer.url,
+                snapshotTokenEnc = expectedServer.tokenEnc,
+                snapshotEnabled = expectedServer.enabled,
+                currentName = current?.name,
+                currentUrl = current?.url,
+                currentTokenEnc = current?.tokenEnc,
+                currentEnabled = current?.enabled
+            )
+            if (!matches) return false
+        }
         val map = loadMeta(ctx)
         val previous = map[name]
         // A failed probe must not erase the last known-good tool catalogue.
@@ -504,6 +554,7 @@ object McpManager {
             .put("checkedAt", System.currentTimeMillis())
             .put("tools", storedTools)
         saveMetaMap(ctx, map)
+        true
     }
 
     @Synchronized
