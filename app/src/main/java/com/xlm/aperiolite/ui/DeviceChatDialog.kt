@@ -98,8 +98,8 @@ fun DeviceChatDialog(
     var statusTip by remember(peer.id) { mutableStateOf("") }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
     // 附件先进入待发送区，用户点发送后才真正上传。
-    var pendingAttachment by remember(peer.id) {
-        mutableStateOf<PendingDeviceAttachment?>(null)
+    var pendingAttachments by remember(peer.id) {
+        mutableStateOf<List<PendingDeviceAttachment>>(emptyList())
     }
     var commandMode by remember(peer.id) { mutableStateOf(false) }
     var allowRemoteScreen by remember(peer.id) {
@@ -243,18 +243,28 @@ fun DeviceChatDialog(
     }
 
     val pickAttachmentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         AppExecutors.launch {
-            val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
-            mainHandler.post {
-                if (copied == null) {
-                    Toast.makeText(ctx, "读取或缓存附件失败（上限 50MB）", Toast.LENGTH_SHORT).show()
-                } else {
+            val copiedItems = mutableListOf<PendingDeviceAttachment>()
+            var rejected = 0
+            uris.take(10).forEach { uri ->
+                val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
+                if (copied == null) rejected++ else {
                     val (name, path, size) = copied
-                    pendingAttachment = PendingDeviceAttachment(name, path, size)
-                    statusTip = "附件已加入待发送区；确认后点发送"
+                    copiedItems.add(PendingDeviceAttachment(name, path, size))
+                }
+            }
+            mainHandler.post {
+                if (copiedItems.isNotEmpty()) {
+                    pendingAttachments = (pendingAttachments + copiedItems).distinctBy { it.path }.take(10)
+                }
+                val omitted = (uris.size - minOf(uris.size, 10)) + rejected
+                statusTip = when {
+                    copiedItems.isEmpty() -> "没有可加入的附件（单个文件上限 50MB）"
+                    omitted > 0 -> "已加入 ${copiedItems.size} 个附件；另有 $omitted 个未加入"
+                    else -> "已加入 ${copiedItems.size} 个附件；确认后点发送"
                 }
             }
         }
@@ -537,39 +547,44 @@ fun DeviceChatDialog(
                     }
                 }
                 // 待发送附件预览：照片显示真实缩略图，文件显示名称和大小。
-                pendingAttachment?.let { attachment ->
-                    Row(
+                if (pendingAttachments.isNotEmpty()) {
+                    Column(
                         modifier = Modifier.fillMaxWidth()
                             .background(Color(0xFFEFF4FB))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val isImage = DeviceChatStore.isImageName(attachment.name)
-                        val thumb = remember(attachment.path, isImage) {
-                            if (isImage) decodeSampledBitmap(attachment.path, 320) else null
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("待发送 ${pendingAttachments.size}/10 个附件",
+                                color = Color(0xFF1A1F2C), fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { pendingAttachments = emptyList() }) {
+                                Text("全部移除", color = Color(0xFFDC2626), fontSize = 12.sp)
+                            }
                         }
-                        if (thumb != null) {
-                            Image(
-                                bitmap = thumb.asImageBitmap(),
-                                contentDescription = "待发送照片预览",
-                                modifier = Modifier.size(64.dp)
-                                    .clip(RoundedCornerShape(9.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Text(if (isImage) "🖼️" else "📄", fontSize = 28.sp)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(attachment.name, color = Color(0xFF1A1F2C),
-                                fontSize = 13.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                            Text(DeviceInterconnectBridge.formatSize(attachment.size)
-                                .ifBlank { "待发送" }, color = Color(0xFF6B7280),
-                                fontSize = 11.sp)
-                        }
-                        TextButton(onClick = { pendingAttachment = null }) {
-                            Text("移除", color = Color(0xFFDC2626))
+                        pendingAttachments.forEachIndexed { index, attachment ->
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                val isImage = DeviceChatStore.isImageName(attachment.name)
+                                val thumb = remember(attachment.path, isImage) {
+                                    if (isImage) decodeSampledBitmap(attachment.path, 240) else null
+                                }
+                                if (thumb != null) {
+                                    Image(bitmap = thumb.asImageBitmap(), contentDescription = "待发送照片预览",
+                                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(7.dp)),
+                                        contentScale = ContentScale.Crop)
+                                } else Text(if (isImage) "🖼️" else "📄", fontSize = 23.sp)
+                                Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(attachment.name, color = Color(0xFF1A1F2C), fontSize = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(DeviceInterconnectBridge.formatSize(attachment.size),
+                                        color = Color(0xFF6B7280), fontSize = 10.sp)
+                                }
+                                TextButton(onClick = {
+                                    pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
+                                }) { Text("移除", color = Color(0xFFDC2626), fontSize = 11.sp) }
+                            }
                         }
                     }
                 }
@@ -608,15 +623,17 @@ fun DeviceChatDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        enabled = draft.isNotBlank() || pendingAttachment != null,
+                        enabled = draft.isNotBlank() || pendingAttachments.isNotEmpty(),
                         onClick = {
-                            val attachment = pendingAttachment
-                            if (attachment != null) {
-                                pendingAttachment = null
+                            if (pendingAttachments.isNotEmpty()) {
+                                val attachments = pendingAttachments
+                                pendingAttachments = emptyList()
                                 val caption = draft.trim()
                                 draft = ""
-                                sendFileMsg(attachment.name, attachment.path,
-                                    attachment.size, caption = caption)
+                                attachments.forEachIndexed { index, attachment ->
+                                    sendFileMsg(attachment.name, attachment.path,
+                                        attachment.size, caption = if (index == 0) caption else "")
+                                }
                                 return@Button
                             }
                             val isNaturalCommand =
