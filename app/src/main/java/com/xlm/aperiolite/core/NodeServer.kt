@@ -1578,7 +1578,26 @@ object NodeServer {
                         .put("capabilities", JSONArray(DeviceLink.CAPS))
                         .toString())
                 method == "POST" && path == "/device/command" -> {
-                    if (!permDenied("control")) {
+                    if (permDenied("control")) {
+                        // 控制权限拒绝也要进入被控端会话，避免主控只看到失败、
+                        // 本机却没有任何请求记录。permDenied 已负责返回 403。
+                        if (hostDevice != null) runCatching {
+                            val denied = runCatching { JSONObject(body) }.getOrNull()
+                            val deniedId = validRequestId(
+                                denied?.optString("requestId").orEmpty())
+                            val deniedKind = denied?.optString("kind")
+                                ?.trim().orEmpty().ifBlank { "未识别指令" }
+                            val deniedText = denied?.optString("text").orEmpty()
+                            com.xlm.aperiolite.data.DeviceChatStore
+                                .appendIncomingCommand(
+                                    ctx, hostDevice!!.id, deniedId,
+                                    deniedKind + if (deniedText.isBlank()) "" else " · " + deniedText,
+                                    "执行失败：本机未授予主控「控制」权限"
+                                )
+                        }.onFailure {
+                            AppLog.swallowed("NodeServer.commandDeniedReceipt", it)
+                        }
+                    } else {
                         val o = runCatching { JSONObject(body) }
                             .getOrNull()
                         val kind = o?.optString("kind")?.trim() ?: ""
