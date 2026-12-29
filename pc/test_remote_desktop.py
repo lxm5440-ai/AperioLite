@@ -130,6 +130,29 @@ try:
                 replay_result = json.loads(response.read().decode("utf-8"))
         assert replay_result["ok"] is True, replay_result
         assert len(ap2_transport.device_chat_history()) == 1
+
+        # Natural-language device chat must invoke the PC AP agent, never shell dispatch.
+        agent_body = json.dumps({
+            "kind": "agent-chat", "text": "帮我总结一下电脑当前状态",
+            "confirmed": False, "requestId": "pc-agent-chat-0001"
+        }).encode("utf-8")
+        agent_headers = ap2_transport._lan_headers(
+            "TESTPAIR12345678", "POST", command_path, body=agent_body)
+        agent_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{command_path}",
+            data=agent_body, headers=agent_headers, method="POST")
+        with mock.patch.object(ap2_gui, "execute_device_chat",
+                               return_value=(True, "电脑当前运行正常。")) as agent_call, \
+             mock.patch.object(ap2_pc, "execute",
+                               side_effect=AssertionError("agent chat must not run as shell")):
+            with urllib.request.urlopen(agent_req, timeout=10) as response:
+                agent_result = json.loads(response.read().decode("utf-8"))
+        assert agent_result["ok"] is True
+        assert agent_result["result"] == "电脑当前运行正常。"
+        agent_call.assert_called_once_with("帮我总结一下电脑当前状态")
+        rows = ap2_transport.device_chat_history()
+        assert len(rows) == 2 and rows[-1]["requestId"] == "pc-agent-chat-0001", rows
+        assert rows[-1]["ok"] is True and rows[-1]["result"] == "电脑当前运行正常。", rows
     ap2_pc.DATA_DIR = old_data_dir
 
     # Permission gate: allow_phone_control=False -> 403
