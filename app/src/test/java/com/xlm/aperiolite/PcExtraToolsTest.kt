@@ -105,6 +105,13 @@ class PcExtraToolsTest {
         assertEquals(15, parseAlarm("三点一刻提醒我")?.minute)
         assertEquals(45, parseAlarm("三点三刻提醒我")?.minute)
         assertEquals(3, parseAlarm("大后天9点提醒我")?.dayOffset)
+        // 时间表达式之后的事项备注不参与日期/时段解析。
+        val meeting = parseAlarm("今天9点提醒我准备晚上的会")!!
+        assertEquals(9, meeting.hour)
+        assertEquals(0, meeting.dayOffset)
+        val ticket = parseAlarm("今天9点提醒我买明天的票")!!
+        assertEquals(9, ticket.hour)
+        assertEquals(0, ticket.dayOffset)
 
         val currentWeekday = (Calendar.getInstance()
             .get(Calendar.DAY_OF_WEEK) + 5) % 7
