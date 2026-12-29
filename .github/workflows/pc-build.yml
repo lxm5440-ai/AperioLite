@@ -44,6 +44,7 @@ jobs:
           Write-Host "core ok sha256=$hash size=$((Get-Item $out).Length)"
       - name: Test
         working-directory: pc
+        shell: bash
         run: |
           python test_execute.py
           python test_lan_auth.py
