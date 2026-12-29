@@ -84,10 +84,13 @@ jobs:
             gh release create pc-latest --repo ${{ github.repository }} --title 'AP电脑端最新更新通道' --notes '由 PC Build 自动维护。' --prerelease
             if ($LASTEXITCODE -ne 0) { throw '无法初始化 PC 更新通道' }
           }
+          # Missing previous assets are expected on the first publication. Clear
+          # PowerShell's native-command exit status after handling each absence.
+          $global:LASTEXITCODE = 0
           gh release download pc-latest --repo ${{ github.repository }} --pattern AP2-PC.exe --dir pc/previous 2>$null
-          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包' }
+          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包'; $global:LASTEXITCODE = 0 }
           gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
-          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分' }
+          if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分'; $global:LASTEXITCODE = 0 }
           $version = '2.3'
           $patchArgs = @()
           if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
