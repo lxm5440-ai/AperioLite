@@ -835,6 +835,7 @@ def gui_main():
             widget.bind("<Button-3>", _context)
 
     root.protocol("WM_DELETE_WINDOW", hide_to_tray)
+    root.bind_all("<Control-Shift-m>", lambda event: show_mini())
 
     def F(size, bold=False):
         return (FONT, size, "bold") if bold else (FONT, size)
