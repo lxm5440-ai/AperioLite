@@ -640,11 +640,9 @@ fun DeviceChatDialog(
                                 val caption = draft.trim()
                                 draft = ""
                                 fun sendNext(index: Int) {
-                                    if (index >= attachments.size) {
-                                        statusTip = "附件发送队列已处理；失败项可单独重试"
-                                        return
-                                    }
+                                    if (index >= attachments.size) return
                                     val attachment = attachments[index]
+                                    statusTip = "正在发送第 ${index + 1}/${attachments.size} 个附件"
                                     sendFileMsg(attachment.name, attachment.path,
                                         attachment.size,
                                         caption = if (index == 0) caption else "",
