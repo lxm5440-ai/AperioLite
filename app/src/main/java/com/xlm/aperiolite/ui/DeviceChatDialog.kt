@@ -537,23 +537,21 @@ fun DeviceChatDialog(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            text = if (allowRemoteScreen) "已允许看屏/操控" else "允许对方看屏/操控: 关",
-                            fontSize = 10.sp,
-                            color = if (allowRemoteScreen) Color(0xFF15803D) else Color(0xFF6B7280),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (allowRemoteScreen) Color(0xFFDCFCE7) else Color(0xFFE5E7EB))
-                                .clickable {
-                                    val next = !allowRemoteScreen
-                                    allowRemoteScreen = next
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("看屏/操控", fontSize = 10.sp,
+                                color = if (allowRemoteScreen) Color(0xFF15803D) else Color(0xFF6B7280))
+                            Switch(
+                                checked = allowRemoteScreen,
+                                onCheckedChange = { enabled ->
+                                    allowRemoteScreen = enabled
                                     com.xlm.aperiolite.core.DeviceDialogController
-                                        .setScreenControlAllowed(ctx, peer.id, next)
-                                    statusTip = if (next) "已允许「${peer.name}」查看/操控本机屏幕（仍需 Shizuku 授权）"
+                                        .setScreenControlAllowed(ctx, peer.id, enabled)
+                                    statusTip = if (enabled)
+                                        "已允许「${peer.name}」查看/操控本机屏幕（仍需 Shizuku 授权）"
                                     else "已关闭「${peer.name}」看屏/操控权限"
                                 }
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+                            )
+                        }
                     }
                     if (commandMode) {
                         Row(
