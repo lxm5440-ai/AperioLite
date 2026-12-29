@@ -29,7 +29,7 @@ failed=0
 for port in 6080 8765; do
   ok=0
   for i in $(seq 1 24); do
-    if gh codespace ports visibility "\${port}:public" \
+    if gh codespace ports visibility "${port}:public" \
          -c "$CODESPACE_NAME" >>"$LOG" 2>&1; then
       log "$port 已设为 Public（第 $i 次尝试）"
       ok=1
