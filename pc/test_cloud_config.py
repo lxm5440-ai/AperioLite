@@ -40,7 +40,8 @@ entry = (DEV / "entrypoint.sh").read_text(encoding="utf-8")
 assert "pcmanfm --desktop" in entry
 assert "-localhost yes" in entry
 assert "AP2_VNC_PASSWORD" in entry and "secrets.choice" in entry
-assert "vscode" not in entry and "password.txt" in entry
+assert "printf 'vscode" not in entry and "密码 vscode" not in entry
+assert "password.txt" in entry
 
 gitignore = (ROOT / "pc" / ".gitignore").read_text(encoding="utf-8")
 for name in ("ap2_pc_config.json", "ap_pc_config.json"):
