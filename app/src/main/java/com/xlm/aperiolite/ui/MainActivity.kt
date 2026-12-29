@@ -8736,13 +8736,6 @@ class MainActivity : ComponentActivity() {
                         fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 hosts.take(hostVisibleCount).forEach { host ->
-                    var hostScreenAllowed by remember(host.id) {
-                        mutableStateOf(
-                            DeviceDialogController.isScreenControlAllowed(
-                                this@MainActivity, host.id
-                            )
-                        )
-                    }
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White.copy(alpha = 0.75f))
@@ -8795,22 +8788,6 @@ class MainActivity : ComponentActivity() {
                                     nodeInboxTick++
                                 })
                             }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("看屏/操控", color = SubInk, fontSize = 13.sp,
-                                modifier = Modifier.weight(1f))
-                            CompactSwitch(
-                                checked = hostScreenAllowed,
-                                onCheckedChange = { enabled ->
-                                    hostScreenAllowed = enabled
-                                    DeviceDialogController.setScreenControlAllowed(
-                                        this@MainActivity, host.id, enabled
-                                    )
-                                    peerLinkStatus = if (enabled)
-                                        "已允许「${host.name}」查看/操控本机屏幕（仍需 Shizuku 授权）"
-                                    else "已关闭「${host.name}」看屏/操控权限"
-                                }
-                            )
                         }
                     }
                 }
