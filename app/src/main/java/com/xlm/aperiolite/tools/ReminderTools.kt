@@ -120,13 +120,18 @@ fun parseAlarm(t: String): AlarmSpec? {
             else -> Calendar.SATURDAY
         }
         val today = Calendar.getInstance()
-        val delta = (targetDow - today.get(Calendar.DAY_OF_WEEK) + 7) % 7
+        val currentWeekday = (today.get(Calendar.DAY_OF_WEEK) + 5) % 7
+        val targetWeekday = (targetDow + 5) % 7
+        val delta = (targetWeekday - currentWeekday + 7) % 7
         val nextWeek = weekday.groupValues[1] == "下"
         val alreadyPassedToday = delta == 0 &&
             (hour < today.get(Calendar.HOUR_OF_DAY) ||
                 (hour == today.get(Calendar.HOUR_OF_DAY) &&
                     minute <= today.get(Calendar.MINUTE)))
-        dayOffset = if (nextWeek) delta + 7
+        // 「下周」是下一周的星期几：周二说下周一是 6 天后，
+        // 不是把本周剩余天数再加 7。
+        val nextWeekOffset = (7 - currentWeekday) + targetWeekday
+        dayOffset = if (nextWeek) nextWeekOffset
             else if (alreadyPassedToday) 7 else delta
     }
 
