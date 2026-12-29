@@ -20,7 +20,7 @@ GitHub 今日热门、文件列/读/写、电脑状态。流式逐字显示，
 界面启动自动开手机遥控：局域网直连（端口 8765，连接页显示
 局域网地址+16 位连接码，手机 AP 设备空间填同一个）、
 点对点打洞、云端加密队列中转（配齐中转仓库/令牌后自动开，
-没配时连接页如实显示只走局域网）。protocol.json 75 种 kind
+没配时连接页如实显示只走局域网）。protocol.json 76 种 kind
 全部接回旧执行层真执行（文件/进程/截图/音量/键鼠/窗口/
 服务/浏览器/语音/记忆/插件/Clash 等），14 种确认类与危险
 shell 词必须手机确认后才执行，付款类仍需手机确认。
@@ -55,9 +55,11 @@ AP 后台服务继续运行；再次按同一快捷键恢复窗口。
 仓库 CI（PC Build）自动打包 dist/AP2-PC.exe，入口 ap2_pc.py。
 
 注：2026-12-28 v2.1 界面版覆盖入口后，v2.2 把旧遥控执行层
-（ap2_handlers/ap2_transport/clash_pc）接回新界面，75 种 kind
+（ap2_handlers/ap2_transport/clash_pc）接回新界面，76 种 kind
 全部分发到旧实现，不再返回暂不支持。
 
 ## 手机-PC 协议
-protocol.json 是唯一真源。手机遥控 kind 全表：ping batch status capabilities help list file-get open reveal clipboard-get clipboard-set clipboard-image processes process-info screenshot download file-put volume brightness media notify type-text key mouse window-list kill-process sysinfo disk battery network wifi net-ping uptime shutdown restart shutdown-cancel lock sleep file-search file-hash dir-size recent-files zip unzip mkdir rename copy-file trash-file services service-control delete-file wake shell ui-tree ui-click ui-set-text ui-read browser-open browser-search browser-fetch voice-command voice-wake-status screenshot-translate memory-put memory-get memory-list plugin-list plugin-run model-config-export model-config-import voice-call-start voice-call-stop voice-call-status voice-speak clash
-v2.2 全部 75 种 kind 已接回执行层；平台/工具不支持的 kind（如非 Windows 的 ui-*）如实报错，不假报成功。
+protocol.json 是唯一真源。手机遥控 kind 全表：ping batch status capabilities help list file-get open reveal clipboard-get clipboard-set clipboard-image processes process-info screenshot download file-put volume brightness media notify type-text key mouse window-list kill-process sysinfo disk battery network wifi net-ping uptime shutdown restart shutdown-cancel lock sleep file-search file-hash dir-size recent-files zip unzip mkdir rename copy-file trash-file services service-control delete-file wake agent-chat shell ui-tree ui-click ui-set-text ui-read browser-open browser-search browser-fetch voice-command voice-wake-status screenshot-translate memory-put memory-get memory-list plugin-list plugin-run model-config-export model-config-import voice-call-start voice-call-stop voice-call-status voice-speak clash
+v2.2 全部 76 种 kind 已接回执行层；平台/工具不支持的 kind（如非 Windows 的 ui-*）如实报错，不假报成功。
+
+设备对话：手机 PC 对话页的普通文字使用 `agent-chat`，由电脑端已配置的 AP 模型和工具代理处理；明确的 `shell` 命令仍走原有确认闸门。设备会话独立保存，不混入桌面当前聊天。
