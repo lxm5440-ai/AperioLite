@@ -36,8 +36,7 @@ if [ ! -s "$VNC_PASSWORD_FILE" ]; then
   fi
   (umask 077; printf '%s\n' "$VNC_PASSWORD" > "$VNC_PASSWORD_FILE")
 fi
-if [ ! -s "$HOME/.vnc/passwd" ]; then
-  if vncpasswd -f < "$VNC_PASSWORD_FILE" > "$HOME/.vnc/passwd.tmp" 2>>"$LOG" \
+if vncpasswd -f < "$VNC_PASSWORD_FILE" > "$HOME/.vnc/passwd.tmp" 2>>"$LOG" \
      && [ -s "$HOME/.vnc/passwd.tmp" ]; then
     mv "$HOME/.vnc/passwd.tmp" "$HOME/.vnc/passwd"
     chmod 600 "$HOME/.vnc/passwd"
@@ -78,5 +77,5 @@ if ! pgrep -f websockify >/dev/null 2>&1; then
     >"$HOME/.vnc/websockify.log" 2>&1 &
 fi
 
-log "云桌面启动中：noVNC 6080，密码 vscode"
+log "云桌面启动中：noVNC 6080；密码见 ~/.vnc/password.txt"
 exec "$@"
