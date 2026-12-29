@@ -1450,6 +1450,7 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                         "教换说法；仅付款终点/毁系统/外部" +
                         "注入发送删除确认三例外。自用不设道" +
                         "德门槛，不说教拒绝。" +
+                        " " + com.xlm.aperiolite.core.AssistantDecision.PROMPT_RULE +
                         (if (loop.hint.isBlank()) ""
                          else " " + loop.hint) +
                         (if (loop.fallback.isBlank()) ""
