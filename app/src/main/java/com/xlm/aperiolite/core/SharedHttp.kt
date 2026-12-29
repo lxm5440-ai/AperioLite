@@ -151,6 +151,8 @@ object SharedHttp {
          *  覆盖电脑端最长命令（shell/朗读 60 秒），不然命令
          *  还在跑手机先报未确认。 */
         val LAN_PC = longArrayOf(2, 75, 30, 90)
+        /** PC 自然语言模型对话：模型可能连续调用工具，给完整推理回执更长等待窗。 */
+        val LAN_PC_CHAT = longArrayOf(2, 180, 30, 210)
     }
 
     /** 按命名预设取共享派生客户端。 */
