@@ -104,10 +104,30 @@ fun parseAlarm(t: String): AlarmSpec? {
     }
     if (hour !in 0..23 || minute !in 0..59) return null
 
+    val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间")
+        .any { it in timeContext }
+    // 夜里/晚上 1~5 点按第二天凌晨理解；12 点是次日 00:00。
+    // 必须先归一时段，再判断指定日期是否已经过去，否则
+    // 「今天晚上2点」会被误判成今天凌晨已过、顺延整整一年。
+    val nightAdvanceDay = night && (hour in 1..5 || hour == 12)
+    when {
+        night && hour == 12 -> hour = 0
+        night && hour in 1..5 -> Unit
+        night && hour < 12 -> hour += 12
+        listOf("下午", "傍晚").any { it in timeContext } ->
+            if (hour < 12) hour += 12
+        "中午" in timeContext ->
+            if (hour in 1..10) hour += 12
+        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨")
+            .any { it in timeContext } ->
+            if (hour == 12) hour = 0
+    }
+
     var dayOffset = when {
         "大后天" in timeContext -> 3
         "后天" in timeContext -> 2
-        "明天" in timeContext || "明早" in timeContext || "明晚" in timeContext -> 1
+        "明天" in timeContext || "明早" in timeContext ||
+            "明晚" in timeContext -> 1
         else -> 0
     }
 
@@ -127,7 +147,9 @@ fun parseAlarm(t: String): AlarmSpec? {
         val targetWeekday = (targetDow + 5) % 7
         val delta = (targetWeekday - currentWeekday + 7) % 7
         val nextWeek = weekday.groupValues[1] == "下"
-        val alreadyPassedToday = delta == 0 &&
+        // 「周一晚上2点」实际是周二凌晨；不能因为周一凌晨
+        // 的小时数已过，就把它错推到下周。
+        val alreadyPassedToday = !nightAdvanceDay && delta == 0 &&
             (hour < today.get(Calendar.HOUR_OF_DAY) ||
                 (hour == today.get(Calendar.HOUR_OF_DAY) &&
                     minute <= today.get(Calendar.MINUTE)))
@@ -143,8 +165,7 @@ fun parseAlarm(t: String): AlarmSpec? {
         val year = date.groupValues[1].toIntOrNull()
         val month = date.groupValues[2].toIntOrNull() ?: return null
         val day = date.groupValues[3].toIntOrNull() ?: return null
-        val today = Calendar.getInstance()
-        val target = (today.clone() as Calendar).apply {
+        val target = (Calendar.getInstance()).apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             if (year != null) set(Calendar.YEAR, year)
@@ -157,12 +178,12 @@ fun parseAlarm(t: String): AlarmSpec? {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
-        if (year == null) {
-            target.set(Calendar.HOUR_OF_DAY, hour)
-            target.set(Calendar.MINUTE, minute)
-            if (target.timeInMillis <= System.currentTimeMillis())
-                target.add(Calendar.YEAR, 1)
-        }
+        target.set(Calendar.HOUR_OF_DAY, hour)
+        target.set(Calendar.MINUTE, minute)
+        if (nightAdvanceDay) target.add(Calendar.DAY_OF_YEAR, 1)
+        if (year == null &&
+            target.timeInMillis <= System.currentTimeMillis())
+            target.add(Calendar.YEAR, 1)
         target.set(Calendar.HOUR_OF_DAY, 0)
         target.set(Calendar.MINUTE, 0)
         target.set(Calendar.SECOND, 0)
@@ -170,32 +191,13 @@ fun parseAlarm(t: String): AlarmSpec? {
         dayOffset = ((target.timeInMillis - base.timeInMillis) /
             TimeUnit.DAYS.toMillis(1)).toInt()
         if (dayOffset < 0) return null
-    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年|\d{1,2}[/-]\d{1,2}|\d{4}[/-]\d{1,2}[/-]\d{1,2})""")
-            .containsMatchIn(timeContext) && weekday == null) {
-        // 日期表达存在但未能按支持格式解析，不能静默当今天。
-        return null
-    }
-
-    val night = listOf("晚上", "今晚", "明晚", "夜里", "夜间").any { it in timeContext }
-    when {
-        night && hour in 1..5 -> {
-            if (date == null && weekday == null) {
-                when {
-                    "大后天" in timeContext || "后天" in timeContext ||
-                        "明天" in timeContext || "明晚" in timeContext -> dayOffset += 1
-                    dayOffset == 0 -> dayOffset = 1
-                }
-            }
+    } else {
+        if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年|\d{1,2}[/-]\d{1,2}|\d{4}[/-]\d{1,2}[/-]\d{1,2})""")
+                .containsMatchIn(timeContext) && weekday == null) {
+            // 日期表达存在但未能按支持格式解析，不能静默当今天。
+            return null
         }
-        night && hour == 12 -> {
-            hour = 0
-            if (dayOffset == 0) dayOffset = 1 else dayOffset += 1
-        }
-        night && hour < 12 -> hour += 12
-        listOf("下午", "傍晚").any { it in timeContext } -> if (hour < 12) hour += 12
-        "中午" in timeContext -> if (hour in 1..10) hour += 12
-        listOf("凌晨", "早上", "上午", "清晨", "明早", "今早", "明晨").any { it in timeContext } ->
-            if (hour == 12) hour = 0
+        if (nightAdvanceDay) dayOffset += 1
     }
     return AlarmSpec(hour, minute, dayOffset)
 }
