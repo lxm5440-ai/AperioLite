@@ -3,6 +3,7 @@ Dim sh, fso, baseDir, exePath, scriptPath, q
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 baseDir = fso.GetParentFolderName(WScript.ScriptFullName)
+sh.CurrentDirectory = baseDir
 exePath = fso.BuildPath(baseDir, "dist\AP2-PC.exe")
 scriptPath = fso.BuildPath(baseDir, "ap2_pc.py")
 q = Chr(34)
