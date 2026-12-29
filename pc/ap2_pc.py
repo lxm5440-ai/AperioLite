@@ -1312,8 +1312,23 @@ def _run_cloud_agent_chat(request_id, prompt):
                     raise
                 time.sleep(0.3 * (attempt + 1))
     except Exception as exc:
+        failure = "电脑 AP 对话执行失败：" + str(exc)[:1000]
         log("agent-chat background task %s failed: %s" %
             (request_id, str(exc)[:300]))
+        # A worker exception must become a final receipt, never leave the
+        # phone waiting forever on a permanent "处理中" queue entry.
+        try:
+            queue, sha = fetch_queue()
+            target = next((item for item in queue
+                           if item.get("id") == request_id), None)
+            if target is not None and target.get("status") != "已取消":
+                target["status"] = "执行失败"
+                target["result"] = failure[:RESULT_MAX]
+                target["at"] = int(time.time() * 1000)
+                push_queue(queue, sha)
+        except Exception as publish_exc:
+            log("agent-chat failure receipt %s could not publish: %s" %
+                (request_id, str(publish_exc)[:300]))
     finally:
         with _cloud_agent_tasks_lock:
             _cloud_agent_tasks.pop(request_id, None)
