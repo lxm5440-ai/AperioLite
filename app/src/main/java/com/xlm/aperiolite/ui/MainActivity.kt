@@ -8751,7 +8751,16 @@ class MainActivity : ComponentActivity() {
                             Text("对话", color = Accent, fontSize = 13.sp,
                                 modifier = Modifier.clickable {
                                     DeviceChatStore.markRead(this@MainActivity, host.id)
-                                    activeHostDeviceChatId = host.id
+                                    // 双向配对时复用完整聊天页（可发文字/附件）；
+                                    // 单向配对则打开被控端收件与执行回执页。
+                                    val reversePeer = store.loadPeerDevices()
+                                        .firstOrNull { it.id == host.id }
+                                    if (reversePeer != null) {
+                                        activeHostDeviceChatId = null
+                                        activeDeviceChatPeer = reversePeer
+                                    } else {
+                                        activeHostDeviceChatId = host.id
+                                    }
                                 }.padding(6.dp))
                             Text("撤销", color = Coral, fontSize = 13.sp,
                                 maxLines = 1, softWrap = false,
