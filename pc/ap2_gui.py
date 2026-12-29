@@ -28,6 +28,16 @@ CFG_PATH = DATA_DIR / "ap_pc_config.json"
 MEM = DATA_DIR / "ap_pc_memory.json"
 CHATS = DATA_DIR / "ap_pc_chats.json"
 MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
+# 兼容便携版：首次升级到安装版时迁移原程序目录中的本地数据。
+for _name in ("ap_pc_config.json", "ap_pc_memory.json",
+              "ap_pc_chats.json", "ap_pc_mcp.json"):
+    _old = BASE / _name
+    _new = DATA_DIR / _name
+    if not _new.exists() and _old.is_file():
+        try:
+            shutil.copy2(_old, _new)
+        except OSError:
+            pass
 
 PRESETS = {
     "智谱 GLM": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", ["聊天", "工具"]),
