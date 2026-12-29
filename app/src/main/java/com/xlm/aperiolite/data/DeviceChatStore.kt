@@ -229,6 +229,40 @@ object DeviceChatStore {
         if (inserted) incrementUnread(ctx, peerId)
     }
 
+    /** 被控端记录收到的远程指令与本机真实执行回执；同 requestId 重放不重复入账。 */
+    fun appendIncomingCommand(
+        ctx: Context,
+        peerId: String,
+        requestId: String,
+        commandText: String,
+        receiptText: String
+    ) {
+        val baseId = requestId.ifBlank { UUID.randomUUID().toString() }
+        val inserted = append(
+            ctx,
+            DeviceChatMessage(
+                id = baseId + "_command",
+                peerId = peerId,
+                fromMe = false,
+                text = "收到指令：${commandText.take(500)}",
+                atMs = System.currentTimeMillis(),
+                status = DeviceMsgStatus.DELIVERED
+            )
+        )
+        if (inserted) incrementUnread(ctx, peerId)
+        append(
+            ctx,
+            DeviceChatMessage(
+                id = baseId + "_receipt",
+                peerId = peerId,
+                fromMe = true,
+                text = receiptText.take(1000),
+                atMs = System.currentTimeMillis(),
+                status = DeviceMsgStatus.DELIVERED
+            )
+        )
+    }
+
     fun appendIncomingFile(
         ctx: Context,
         peerId: String,
