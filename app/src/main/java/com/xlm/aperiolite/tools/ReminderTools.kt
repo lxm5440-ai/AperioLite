@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 
 // 从 Tools.kt 拆出（2026-12-24 攒批）：提醒/闹钟解析、提醒工具、
 // 到点与开机恢复广播，包名与签名不变。
-// 常量正则只编译一次：原先每次调用都重新编译，费电费时；表达式原文未动。
+// 常量正则只编译一次：提醒时间、季度分钟与日期匹配共用缓存表达式。
 private val cachedRegexTools7 by lazy { Regex("""(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*[:：点时]\s*(半|一刻|三刻|\d{1,2}|[零一二两三四五六七八九十]{1,3})?\s*分?""") }
 private val reminderDateRegex by lazy { Regex("""(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日""") }
 private val reminderWeekdayRegex by lazy { Regex("""下(?:周|星期|礼拜)([一二三四五六日天])""") }
@@ -249,7 +249,8 @@ class ReminderTool : Tool {
     override val nameEn = "set_reminder"
     override val risk = Risk.CONFIRM
     override val description =
-        "设置 AP2 内部提醒，hour 为 24 小时制，day_offset 0 今天 1 明天 2 后天；" +
+        "设置 AP2 内部提醒，hour 为 24 小时制，day_offset 0 今天、1 明天、2 后天，" +
+            "3 大后天，支持下周星期与明确月日（最多 366 天）；" +
             "只设一次，带重复规律也只设这一次并明说，不能设置闹钟"
     override val paramsSchema =
         """{"type":"object","properties":{"hour":{"type":"integer"},"minute":{"type":"integer"},"day_offset":{"type":"integer"},"repeat":{"type":"string","enum":["none","daily","weekdays","weekend"]},"label":{"type":"string","description":"提醒事项，如吃药"}},"required":["hour","minute"]}"""
