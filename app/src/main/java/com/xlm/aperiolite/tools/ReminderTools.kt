@@ -326,7 +326,8 @@ class ReminderTool : Tool {
             val repeat = args.optString("repeat").trim()
             val note = (if (repeat.isNotEmpty()) repeat else "") +
                 "提醒我" + label
-            return runInternalReminderAt(ctx, note, target, matterOverride = label)
+            return runInternalReminderAt(ctx, note, target,
+                matterOverride = label, repeatWarning = repeat.isNotEmpty())
         }
         // 说「闹钟」不触发：脚本宿主直调也拦，不只靠 match
         if ("闹钟" in s) return ToolResult(false,
@@ -374,7 +375,8 @@ class ReminderTool : Tool {
 
     private fun runInternalReminderAt(ctx: Context, t: String,
                                       target: Calendar,
-                                      matterOverride: String? = null): ToolResult {
+                                      matterOverride: String? = null,
+                                      repeatWarning: Boolean? = null): ToolResult {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             ?: return ToolResult(false, "系统提醒服务不可用，提醒没设上")
         if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms())
@@ -419,7 +421,7 @@ class ReminderTool : Tool {
                 android.content.pm.PackageManager.PERMISSION_GRANTED
             ) "。但通知权限还没给，到点可能不弹，请在系统设置→应用→Aperio→通知里打开"
             else ""
-            val onceWarn = if (alarmRepeatDays(t) != null)
+            val onceWarn = if (repeatWarning ?: (alarmRepeatDays(t) != null))
                 "。提醒只设这一次，不重复" else ""
             ToolResult(true, "提醒已设置：${fmtTime(target)}" +
                 (if (matter.isNotEmpty()) "「" + matter + "」" else "") +
