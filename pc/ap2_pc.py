@@ -1392,7 +1392,7 @@ def _cloud_loop():
                         # Heartbeats and unrelated commands keep flowing while
                         # the model performs multiple tool rounds.
                         item["status"] = "处理中"
-                        item["result"] = "电脑 AP 正在处理对话，请稍候"
+                        item["result"] = ""  # 未完成，不标记为已 ack/可裁剪
                         item["at"] = int(time.time() * 1000)
                         with _cloud_agent_tasks_lock:
                             if iid not in _cloud_agent_tasks:
