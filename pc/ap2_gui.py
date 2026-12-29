@@ -766,14 +766,32 @@ def gui_main():
             _close_mini()
             if global_hotkey[0] is not None:
                 global_hotkey[0].stop()
-            if tray["icon"] is not None:
-                try:
-                    tray["icon"].stop()
-                except Exception:
-                    pass
-                tray["icon"] = None
+            _stop_tray_icon()
             root.destroy()
         root.after(0, _quit)
+
+    def _stop_tray_icon():
+        """Remove the shell notification icon synchronously before losing its handle."""
+        icon = tray.get("icon")
+        tray["icon"] = None
+        if icon is None:
+            return
+        # pystray's visible setter issues NIM_DELETE on Windows; stop then
+        # joins its detached message-loop thread to avoid a stale tray icon.
+        try:
+            icon.visible = False
+        except Exception:
+            pass
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        worker = getattr(icon, "_thread", None)
+        if worker is not None and worker is not threading.current_thread():
+            try:
+                worker.join(timeout=2.0)
+            except Exception:
+                pass
 
     def _ensure_tray():
         if tray["icon"] is not None:
@@ -815,13 +833,12 @@ def gui_main():
             return
         fully_hidden[0] = True
         _close_mini()
-        if tray["icon"] is not None:
-            try:
-                tray["icon"].stop()
-            except Exception:
-                pass
-            tray["icon"] = None
+        _stop_tray_icon()
         root.withdraw()
+        try:
+            root.update_idletasks()
+        except Exception:
+            pass
 
     def toggle_hidden_mode():
         if fully_hidden[0]:
@@ -1245,7 +1262,8 @@ def gui_main():
     set_cv, set_inner = scroll_area(set_body, P[0]["bg"])
     CATS = [("模型", "当前模型与密钥"), ("记忆", "长期记忆"),
             ("工具", "联网 · 文件 · 状态"), ("Clash", "内置代理 · 订阅"),
-            ("外观", "主题与字号"), ("关于", "版本与更新")]
+            ("后台", "隐藏模式 · 快捷键"), ("外观", "主题与字号"),
+            ("关于", "版本与更新")]
     cur_cat = ["模型"]
     def refresh_settings():
         for w in set_cats.winfo_children():
@@ -1490,6 +1508,28 @@ def gui_main():
                 tk.Label(pad, text="订阅链接只存本机，不走手机远程通道",
                          font=F(9), fg=P[0]["sub"], bg=P[0]["bg"],
                          anchor="w").pack(fill="x", padx=4)
+        elif cat == "后台":
+            c = card(pad)
+            hotkey_ready = bool(global_hotkey[0] is not None
+                                and global_hotkey[0].registered)
+            row(c, "彻底隐藏", "隐藏主窗口、任务栏入口、系统托盘和迷你图标；AP 后台服务继续运行")
+            divider(c)
+            row(c, "恢复显示快捷键", "Ctrl + Alt + Shift + A")
+            divider(c)
+            row(c, "快捷键状态", "已注册，可随时恢复" if hotkey_ready
+                else (global_hotkey[0].error if global_hotkey[0] else "正在初始化"))
+            tk.Label(pad,
+                     text="使用方法：在聊天页点“彻底隐藏”，或按 Ctrl + Alt + Shift + A。"
+                          "\\n隐藏后再次按同一组合键即可恢复 AP 窗口。"
+                          "\\n隐藏只收起界面，不退出程序；手机连接、后台服务和正在运行的任务会继续。"
+                          "\\n如果快捷键注册失败，AP 会阻止彻底隐藏，避免窗口无法找回。",
+                     font=F(10), fg=P[0]["sub"], bg=P[0]["bg"],
+                     justify="left", wraplength=720).pack(anchor="w", padx=8, pady=(12, 14))
+            actions = tk.Frame(pad, bg=P[0]["bg"])
+            actions.pack(fill="x", pady=(0, 8))
+            RButton(actions, "立即彻底隐藏", hide_completely,
+                    bg=P[0]["soft"], fg=P[0]["primary"],
+                    width=150, height=38).pack(side="left")
         elif cat == "外观":
             c = card(pad)
             def toggle_theme():
