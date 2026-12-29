@@ -687,10 +687,16 @@ class LanHandler(BaseHTTPRequestHandler):
                     remain = interval - (time.time() - t0)
                     if remain > 0:
                         time.sleep(remain)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                pass
-            except Exception:
-                pass
+            except (BrokenPipeError, ConnectionResetError, OSError) as stream_error:
+                # Client closed the stream or the socket became unavailable.
+                core.REMOTE_STATUS["screen_stream_connected"] = False
+                if not isinstance(stream_error, (BrokenPipeError, ConnectionResetError)):
+                    core.log("screen stream socket error: %s" % str(stream_error)[:180])
+            except Exception as stream_error:
+                # Do not silently hide encoder/runtime faults; record the cause
+                # so a frozen remote preview can be diagnosed from PC logs.
+                core.REMOTE_STATUS["screen_stream_connected"] = False
+                core.log("screen stream stopped unexpectedly: %s" % str(stream_error)[:240])
         else:
             self._send(404, "没有这个地址")
 
