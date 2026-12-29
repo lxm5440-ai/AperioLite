@@ -149,10 +149,32 @@ try:
                 agent_result = json.loads(response.read().decode("utf-8"))
         assert agent_result["ok"] is True
         assert agent_result["result"] == "电脑当前运行正常。"
-        agent_call.assert_called_once_with("帮我总结一下电脑当前状态")
+        agent_call.assert_called_once_with(
+            "帮我总结一下电脑当前状态",
+            request_id="pc-agent-chat-0001")
         rows = ap2_transport.device_chat_history()
         assert len(rows) == 2 and rows[-1]["requestId"] == "pc-agent-chat-0001", rows
         assert rows[-1]["ok"] is True and rows[-1]["result"] == "电脑当前运行正常。", rows
+
+        # Cloud agent chat runs in a worker and always publishes a bounded final receipt.
+        cloud_item = {
+            "id": "cloud-agent-chat-0001", "type": "pc",
+            "kind": "agent-chat", "status": "处理中",
+            "result": "电脑 AP 正在处理对话，请稍候"
+        }
+        with mock.patch.object(ap2_pc, "fetch_queue",
+                               return_value=([cloud_item], "test-sha")), \\
+             mock.patch.object(ap2_pc, "push_queue") as cloud_push, \\
+             mock.patch.object(ap2_gui, "execute_device_chat",
+                               return_value=(True, "长回复" * (ap2_pc.RESULT_MAX + 500))) as cloud_agent:
+            ap2_pc._run_cloud_agent_chat(
+                "cloud-agent-chat-0001", "帮我处理一个长任务")
+        cloud_agent.assert_called_once_with(
+            "帮我处理一个长任务", request_id="cloud-agent-chat-0001")
+        published = cloud_push.call_args.args[0][0]
+        assert published["status"] == "已执行", published
+        assert len(published["result"]) <= ap2_pc.RESULT_MAX, len(published["result"])
+        assert "结果太长已截断" in published["result"], published["result"][-120:]
     ap2_pc.DATA_DIR = old_data_dir
 
     # Permission gate: allow_phone_control=False -> 403
