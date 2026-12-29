@@ -99,7 +99,7 @@ def launch_replacement(exe, staged, temp_dir, pid=None):
     backup = exe.with_suffix(exe.suffix + ".ap-backup")
     lines = [
         "@echo off", "setlocal", "set /a tries=0",
-        ":waitproc", f'tasklist /FI "PID eq {pid}" 2>NUL | findstr /R /C:"[ ]{pid}[ ]" >NUL',
+        ":waitproc", f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL',
         "if not errorlevel 1 (set /a tries+=1 & if %tries% LSS 120 (timeout /t 1 /nobreak >NUL & goto waitproc))",
         f'if exist "{backup}" del /f /q "{backup}"',
         f'move /y "{exe}" "{backup}" >NUL',
