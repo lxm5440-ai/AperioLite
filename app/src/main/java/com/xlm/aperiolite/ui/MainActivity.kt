@@ -10024,27 +10024,7 @@ class MainActivity : ComponentActivity() {
             var screenKeyCombo by remember(kind) { mutableStateOf("") }
             var screenClickButton by remember(kind) { mutableStateOf("left") }
             var screenGestureMode by remember(kind) { mutableStateOf("scroll") }
-            // 横屏只属于桌面全屏预览：页面进入时记住原方向，
-            // 关闭预览立即恢复；离开电脑控制页时再兜底恢复一次。
-            val screenActivity = androidx.compose.ui.platform.LocalContext.current
-                as? android.app.Activity
-            val originalScreenOrientation = remember(screenActivity) {
-                screenActivity?.requestedOrientation
-                    ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-            androidx.compose.runtime.SideEffect {
-                if (showScreenFullscreen) {
-                    screenActivity?.requestedOrientation =
-                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                } else {
-                    screenActivity?.requestedOrientation = originalScreenOrientation
-                }
-            }
-            DisposableEffect(screenActivity) {
-                onDispose {
-                    screenActivity?.requestedOrientation = originalScreenOrientation
-                }
-            }
+            // 远程桌面预览不改变 MainActivity 的方向，保留手机原有方向策略。
             // 桌面预览与队列回执共用一个后台轮询者，避免两个
             // 常驻线程同时打 GitHub/电脑；只对聊天可见的最近 200 条
             // 计算增量指纹，状态未变不触发 Compose 重建。
@@ -10364,6 +10344,13 @@ class MainActivity : ComponentActivity() {
                     onDismissRequest = { showScreenFullscreen = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
                 ) {
+                    // Dialog 是独立 Window，显式启用 resize，避免系统键盘覆盖工具栏。
+                    val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent
+                        as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                    androidx.compose.runtime.SideEffect {
+                        dialogWindow?.setSoftInputMode(
+                            android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                    }
                     Box(Modifier.fillMaxSize().background(Color.Black)) {
                         val desktopBitmap = screenFrame!!
                         Image(bitmap = desktopBitmap.asImageBitmap(),
@@ -10495,6 +10482,7 @@ class MainActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .background(Color(0x99151515), RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                                 .imePadding()
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
