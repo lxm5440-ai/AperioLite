@@ -192,6 +192,16 @@ try:
         stopped_receipt = stopped_push.call_args.args[0][0]
         assert stopped_receipt["status"] == "已停止", stopped_receipt
 
+        # Legacy port 18766 no longer accepts a whole-memory /sync overwrite.
+        with open(ap2_gui.__file__, "r", encoding="utf-8") as source_file:
+            gui_source = source_file.read()
+        phone_link_start = gui_source.index("class PhoneLink:")
+        next_class = gui_source.find("\\nclass ", phone_link_start + 1)
+        phone_link_source = gui_source[phone_link_start:
+            next_class if next_class >= 0 else len(gui_source)]
+        assert 'self.path == "/sync"' not in phone_link_source
+        assert "MEMORY.items = [str(x) for x in body" not in phone_link_source
+
         # Stop is scoped to the original request ID and can be registered
         # before the worker starts; no other chat task is affected.
         active_id = "pc-chat-cancel-active"
