@@ -764,7 +764,7 @@ object PcRelay {
             if (o.optString("id") == id) {
                 return when (o.optString("status")) {
                     "已执行" -> true to o.optString("result")
-                    "执行失败" -> false to o.optString("result")
+                    "执行失败", "已停止" -> false to o.optString("result")
                     // 长对话先回处理中：继续等/稍后刷新，不把中间态误判为失败。
                     "处理中", "待电脑处理" -> null
                     // 状态不对劲（旧数据/被改过）：不冒充成功
