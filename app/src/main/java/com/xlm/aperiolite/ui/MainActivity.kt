@@ -1022,6 +1022,7 @@ class MainActivity : ComponentActivity() {
         var peerError by mutableStateOf("")
         var peerConfirmId by mutableStateOf("")
         var peerConfirmWhat by mutableStateOf("")
+        var peerActiveRequestId by mutableStateOf("")
         fun openPeerChat(kind: String) {
             if (kind != "pc") return
             if (callActive) { notice = "通话中，先挂断再打开对话页"; return }
@@ -1047,8 +1048,23 @@ class MainActivity : ComponentActivity() {
         /** 停止等待 peer 回复：代次作废旧回调，对方可能仍在处理，结果进记录。 */
         fun stopPeerWait() {
             if (!peerBusy) return
+            val requestId = peerActiveRequestId
             peerGen++; peerBusy = false
-            peerError = "已停止等待（对方可能仍在处理，结果回来会显示在记录里）"
+            peerActiveRequestId = ""
+            peerError = "正在请求电脑停止这条对话任务…"
+            if (requestId.isNotBlank()) AppExecutors.launch {
+                val (ok, msg) = PcRelay.sendCommand(
+                    store, "agent-chat-cancel", requestId, true
+                ) { runOnUiThread { nodeInboxTick++ } }
+                runOnUiThread {
+                    peerError = if (ok) msg
+                        else "停止请求未确认：" + msg +
+                            "；电脑可能仍在处理，请勿重复发送原任务"
+                    nodeInboxTick++
+                }
+            } else {
+                peerError = "本机没有这条任务编号，无法向电脑发送停止请求"
+            }
         }
         fun resolvePeerConfirmation(allow: Boolean) {
             val token = peerConfirmId
@@ -1079,14 +1095,19 @@ class MainActivity : ComponentActivity() {
         fun doSendPeer(kind: String, text: String, confirmed: Boolean) {
             if (kind != "pc") return
             val gen = ++peerGen
+            val requestId = java.util.UUID.randomUUID().toString()
+            peerActiveRequestId = requestId
             peerInput = ""; peerError = ""; peerBusy = true
             AppExecutors.launch {
                 val (ok, msg) = PcRelay.sendCommand(
-                    store, "agent-chat", text, confirmed
+                    store, "agent-chat", text, confirmed,
+                    requestId = requestId
                 ) { runOnUiThread { nodeInboxTick++ } }
                 runOnUiThread {
                     if (gen != peerGen) return@runOnUiThread
-                    peerBusy = false; nodeInboxTick++
+                    peerBusy = false
+                    if (peerActiveRequestId == requestId) peerActiveRequestId = ""
+                    nodeInboxTick++
                     if (ok && msg.startsWith("AP2_CONFIRM_REQUIRED:")) {
                         val payload = runCatching {
                             JSONObject(msg.substringAfter("AP2_CONFIRM_REQUIRED:"))
