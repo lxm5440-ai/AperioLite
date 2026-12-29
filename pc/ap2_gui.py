@@ -467,7 +467,7 @@ def normalize_tool_args(name, raw):
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
               confirm_payment=lambda what: False,
               on_decision=lambda dec: None,
-              on_confirmation=lambda item: None):
+              on_confirmation=None):
     last_user = next((m.get("content", "") for m in reversed(history)
                       if m.get("role") == "user"), "")
     catalog = all_catalog_tools(cfg)
