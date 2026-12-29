@@ -56,6 +56,7 @@ if [ -n "${CODESPACE_NAME:-}" ]; then
   domain="${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
   echo "云桌面地址：https://${CODESPACE_NAME}-6080.${domain}"
   echo "手机配对地址：https://${CODESPACE_NAME}-8765.${domain}"
+  echo "云桌面密码：运行 cat ~/.vnc/password.txt 查看（请勿分享该文件）"
   if command -v gh >/dev/null 2>&1; then
     echo "端口可见性（应为 public）："
     gh codespace ports -c "$CODESPACE_NAME" 2>&1 | sed 's/^/  /' \
