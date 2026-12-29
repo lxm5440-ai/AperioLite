@@ -1242,7 +1242,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
             val offset = a.optInt("day_offset", 0)
             // 日期偏移超范围不默默当今天，识别不了就明说未执行
             if (hour !in 0..23 || minute !in 0..59 ||
-                offset !in 0..2) return argFail(listOf(
+                offset !in 0..366) return argFail(listOf(
                 com.xlm.aperiolite.core.ArgIssue(
                     when {
                         hour !in 0..23 -> "hour"
@@ -1250,7 +1250,7 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                         else -> "day_offset"
                     }, "out_of_range",
                     "hour 0到23、minute 0到59、" +
-                        "day_offset 0到2")))
+                        "day_offset 0到366（超过一年不支持）")))
             // 重复规律识别不了同样不默默当只响一次
             val repeatWord = when (a.cleanToolString("repeat")
                 .trim().lowercase().ifEmpty { "none" }) {
@@ -1264,14 +1264,17 @@ internal fun parseModelCall(index: ToolIndex, rawNameEn: String,
                         "只能是：none、daily、weekdays、" +
                             "weekend")))
             }
-            val day = when (offset) { 1 -> "明天"; 2 -> "后天"; else -> "" }
             val label = listOf("label", "title", "text", "content", "thing")
                 .firstNotNullOfOrNull {
                     clean(a.cleanToolString(it), 60)
                         .takeIf { v -> v.isNotEmpty() }
                 }.orEmpty()
-            "$repeatWord$day${hour}点${minute}分提醒我" +
-                if (label.isEmpty()) "" else label
+            // 模型已经给出结构化时间，直接传数字；事项只作备注，
+            // 绝不再拼回自然语言交给 parseAlarm 二次猜测。
+            "\u0001AP2_REMINDER_JSON:" + JSONObject()
+                .put("hour", hour).put("minute", minute)
+                .put("day_offset", offset).put("repeat", repeatWord)
+                .put("label", label).toString()
             }
         }
         // 当前屏幕：模型常只给工具名不给参数（空串/{}），
