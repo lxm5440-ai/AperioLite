@@ -12,6 +12,7 @@ import ap2_desktop_tools
 import ap2_discovery
 import hmac
 import ap2_mcp
+import ap2_updater
 import ap2_remote_desktop
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
                     execute, start_remote_background)
@@ -684,6 +685,32 @@ def gui_main():
     root.title(f"AP 电脑端 v{VERSION}")
     root.geometry("1100x720"); root.minsize(760, 520)
     root.configure(bg=P[0]["bg"])
+
+    def check_pc_update():
+        def worker():
+            try:
+                current_exe = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
+                if not getattr(sys, "frozen", False):
+                    raise RuntimeError("开发运行模式不支持自替换，请使用打包版检查更新")
+                staged, manifest = ap2_updater.stage_update(VERSION, current_exe)
+                if staged is None:
+                    root.after(0, lambda: messagebox.showinfo("AP 更新", f"当前已是最新版本 v{VERSION}"))
+                    return
+                exe, new_file, temp_dir = staged
+                def confirm():
+                    if not messagebox.askyesno("发现更新", f"发现版本 v{manifest['version']}。\n已完成下载与 SHA-256 校验，是否立即重启安装？"):
+                        shutil.rmtree(temp_dir, ignore_errors=True)
+                        return
+                    try:
+                        ap2_updater.launch_replacement(exe, new_file, temp_dir, os.getpid())
+                        root.destroy()
+                    except Exception as exc:
+                        messagebox.showerror("更新失败", f"原版本保持不变。\n{exc}")
+                root.after(0, confirm)
+            except Exception as exc:
+                root.after(0, lambda: messagebox.showerror("检查更新失败", str(exc)))
+        threading.Thread(target=worker, daemon=True, name="ap-pc-update-check").start()
+
 
     # 三种窗口状态：任务栏最小化、系统托盘、桌面边缘迷你悬浮图标。
     # 所有隐藏状态均保留当前进程与手机遥控后台服务。
@@ -1414,9 +1441,8 @@ def gui_main():
                 f, text=f"v{VERSION}", font=F(11), fg=P[0]["sub"],
                 bg=P[0]["card"]).pack(side="right"))
             divider(c)
-            row(c, "检查更新", "", right=lambda f: RButton(
-                f, "检查", lambda: messagebox.showinfo(
-                    "AP", f"当前 v{VERSION}，还没接入更新源"),
+            row(c, "检查更新", "自动校验差分包；失败时回退完整安装包", right=lambda f: RButton(
+                f, "检查", check_pc_update,
                 bg=P[0]["soft"], fg=P[0]["primary"], width=72,
                 height=34).pack(side="right"))
 
