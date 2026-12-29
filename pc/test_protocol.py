@@ -6,7 +6,7 @@ if os.path.exists(p):
 import ap2_pc as pc
 assert pc.VERSION == "2.7"
 # Failed atomic upload commits must remove their reserved empty destination.
-transport_source = (Path(__file__).resolve().parent / "ap2_transport.py").read_text(encoding="utf-8")
+transport_source = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ap2_transport.py"), encoding="utf-8").read()
 assert "placeholder_created = True" in transport_source
 assert "if placeholder_created and dest and os.path.exists(dest):" in transport_source
 assert "os.path.getsize(dest) == 0" in transport_source
