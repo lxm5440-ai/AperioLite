@@ -11754,8 +11754,16 @@ class MainActivity : ComponentActivity() {
                                     pendingImageData.substringAfter(
                                         "base64,", pendingImageData),
                                     android.util.Base64.DEFAULT)
-                                android.graphics.BitmapFactory.decodeByteArray(
-                                    raw, 0, raw.size)
+                                val factory = android.graphics.BitmapFactory
+                                val bounds = android.graphics.BitmapFactory.Options()
+                                    .apply { inJustDecodeBounds = true }
+                                factory.decodeByteArray(raw, 0, raw.size, bounds)
+                                var sample = 1
+                                while (bounds.outWidth / sample > 360 ||
+                                    bounds.outHeight / sample > 360) sample *= 2
+                                factory.decodeByteArray(raw, 0, raw.size,
+                                    android.graphics.BitmapFactory.Options()
+                                        .apply { inSampleSize = sample })
                             }.getOrNull()
                         }
                         Row(
