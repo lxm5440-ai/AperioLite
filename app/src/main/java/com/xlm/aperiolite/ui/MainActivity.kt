@@ -1057,7 +1057,8 @@ class MainActivity : ComponentActivity() {
                     store, "agent-chat-cancel", requestId, true
                 ) { runOnUiThread { nodeInboxTick++ } }
                 runOnUiThread {
-                    if (ok && peerActiveRequestId == requestId)
+                    if ((ok || msg.contains("已经结束")) &&
+                        peerActiveRequestId == requestId)
                         peerActiveRequestId = ""
                     peerError = if (ok) msg
                         else "停止请求未确认：" + msg +
