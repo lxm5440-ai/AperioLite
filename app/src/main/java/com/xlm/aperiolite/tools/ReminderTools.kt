@@ -90,7 +90,7 @@ private fun cnNum(s: String): Int? {
 
 /** 解析自然语言时间；无法识别的明确日期不降级成今天。 */
 fun parseAlarm(t: String): AlarmSpec? {
-    val m = cachedRegexTools7.find(timeContext) ?: return null
+    val m = cachedRegexTools7.find(t) ?: return null
     // 只读取第一个时间表达式之前的日期/时段语境，后面的事项备注
     // （例如「准备晚上的会」「买明天的票」）不能反向改写时间。
     val timeContext = t.substring(0, m.range.last + 1)
