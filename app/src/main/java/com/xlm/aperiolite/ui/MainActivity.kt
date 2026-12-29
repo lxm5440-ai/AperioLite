@@ -10226,11 +10226,14 @@ class MainActivity : ComponentActivity() {
                             }.orEmpty()
                         }
                         nodeInboxTick++
-                        if (finalStatus == "已执行" || finalStatus == "执行失败") {
+                        if (finalStatus == "已执行" || finalStatus == "执行失败" ||
+                            finalStatus == "已停止") {
                             if (peerActiveRequestId == activeId)
                                 peerActiveRequestId = ""
                             if (finalStatus == "执行失败")
                                 peerError = "电脑这条对话任务已结束，但执行失败；查看上方回执。"
+                            else if (finalStatus == "已停止")
+                                peerError = "电脑已停止这条对话的后续步骤；已启动的外部工具可能已完成。查看上方回执。"
                             break
                         }
                     }
