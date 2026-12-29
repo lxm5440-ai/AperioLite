@@ -57,8 +57,8 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
-          $iscc = Get-ChildItem 'C:\\Program Files (x86)\\Inno Setup\\ISCC.exe' -ErrorAction SilentlyContinue
-          if (-not $iscc) { $iscc = Get-ChildItem 'C:\\Program Files\\Inno Setup\\ISCC.exe' -ErrorAction SilentlyContinue }
+          $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup\ISCC.exe' -ErrorAction SilentlyContinue
+          if (-not $iscc) { $iscc = Get-ChildItem 'C:\Program Files\Inno Setup\ISCC.exe' -ErrorAction SilentlyContinue }
           if (-not $iscc) { throw 'Inno Setup compiler not found' }
           & $iscc.FullName 'pc/installer/AP电脑端.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
