@@ -106,10 +106,16 @@ class PcExtraToolsTest {
         assertEquals(45, parseAlarm("三点三刻提醒我")?.minute)
         assertEquals(3, parseAlarm("大后天9点提醒我")?.dayOffset)
 
+        val currentWeekday = (Calendar.getInstance()
+            .get(Calendar.DAY_OF_WEEK) + 5) % 7
         val nextMonday = parseAlarm("下周一9点提醒我")!!
-        assertTrue(nextMonday.dayOffset >= 7)
+        assertEquals(7 - currentWeekday, nextMonday.dayOffset)
         assertEquals(Calendar.MONDAY,
             alarmTarget(nextMonday).get(Calendar.DAY_OF_WEEK))
+        val nextWednesday = parseAlarm("下周三9点提醒我")!!
+        assertEquals(7 - currentWeekday + 2, nextWednesday.dayOffset)
+        assertEquals(Calendar.WEDNESDAY,
+            alarmTarget(nextWednesday).get(Calendar.DAY_OF_WEEK))
 
         val dec30 = parseAlarm("12月30日9点提醒我")!!
         val dec30Target = alarmTarget(dec30)
