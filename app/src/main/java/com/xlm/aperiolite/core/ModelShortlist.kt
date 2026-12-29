@@ -522,6 +522,22 @@ object ModelShortlist {
         val byName = usable.associateBy { it.nameEn }
         ordered += RealtimeFacts.shortlistFloorNames(userText)
             .mapNotNull { byName[it] }
+        // 口语直达命中单独保留，不依赖通用词面分数或能力域
+        // 排序。尤其「蓝牙耳机配对」这类短句，模型明确要
+        // 的工具不能被 provider 合并/分类补位挤出拓宽批次。
+        // occurrenceScore 同时处理否定语义，明确说「不要」
+        // 的工具不会被强行塞回候选。
+        val directSpokenHits = candidateCatalog.map { it.safe() }
+            .filter { tool ->
+                tool.risk != Risk.BLOCK && tool.available() &&
+                    tool.nameEn !in LOCAL_ONLY_TOOLS &&
+                    tool.nameEn.isNotBlank() &&
+                    tool.nameEn !in alreadyShown &&
+                    spokenNames(tool).any { phrase ->
+                        occurrenceScore(userText, phrase, 12) > 0
+                    }
+            }.distinctBy { it.nameEn }
+        ordered += directSpokenHits
         ordered += scored.filter { it.second > 0 }.map { it.first }
         // 放宽批全给：含删文件/终端等首轮随机补位藏起的
         // 工具，模型明说不够用时再藏就是限制发挥
