@@ -141,5 +141,5 @@ object PcProtocol {
         "voice-call-stop" to "空",
         "voice-call-status" to "空",
         "voice-speak" to "要朗读的文本",
-        "clash" to "status/start/stop/update/test/proxy-on/proxy-off/update-core/help" )
+        "clash" to "status/start/stop/update/test/proxy-on/proxy-off/update-core/help")
 }
