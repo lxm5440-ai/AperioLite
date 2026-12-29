@@ -23,6 +23,19 @@ class DeviceDialogControllerTest {
         }
     }
 
+    @Test fun separatesScreenAndInteractionCommandsFromOrdinaryRemoteCommands() {
+        listOf("screen-capture", "ui-click", "ui-swipe", "ui-input", "ui-key")
+            .forEach { kind ->
+                assertEquals(kind, true,
+                    DeviceDialogController.requiresScreenControlPermission(kind))
+            }
+        listOf("battery", "open-app", "volume-set", "latest-photo", "clipboard-get")
+            .forEach { kind ->
+                assertEquals(kind, false,
+                    DeviceDialogController.requiresScreenControlPermission(kind))
+            }
+    }
+
     @Test fun preservesOrdinaryChatAndRejectsAmbiguousAppTargets() {
         assertNull(DeviceDialogController.parseNaturalCommand("今天过得怎么样？"))
         assertNull(DeviceDialogController.parseNaturalCommand("帮我打开那个东西"))
