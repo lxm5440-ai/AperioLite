@@ -1619,6 +1619,20 @@ object NodeServer {
                                                 kind, o.optString("text"),
                                                 peerId = callerId,
                                                 requestId = requestId)
+                                        // 被控端也写入同一设备会话：收到什么指令、实际执行结果如何。
+                                        // 仅在首次 CLAIMED 执行后记录；同 requestId 重试走 REPLAY，不会重复入账。
+                                        runCatching {
+                                            com.xlm.aperiolite.data.DeviceChatStore
+                                                .appendIncomingCommand(
+                                                    ctx,
+                                                    callerId,
+                                                    requestId,
+                                                    kind + if (o.optString("text").isBlank()) "" else " · " + o.optString("text"),
+                                                    if (ok) "执行成功：$result" else "执行失败：$result"
+                                                )
+                                        }.onFailure {
+                                            AppLog.swallowed("NodeServer.commandReceipt", it)
+                                        }
                                         val replyFile = DeviceDialogController
                                             .consumePendingReplyFile(requestId)
                                         var finalResult = result
