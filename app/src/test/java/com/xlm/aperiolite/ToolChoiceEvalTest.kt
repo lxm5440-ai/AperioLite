@@ -413,7 +413,10 @@ class ToolChoiceEvalTest {
                 "改数据超时应先核对不直接重跑，实际 $e")
         }),
         Case("失败", "工具不够用单轮放宽", check = {
-            val base = ModelShortlist.pick("打开微信", tools)
+            // 首轮刻意使用小预算，确保蓝牙不因扩大的多样补位
+            // 已经进入首轮；本用例专门验证 widenOnce 的补充能力。
+            val base = ModelShortlist.pick(
+                "打开微信", tools, pickLimit = 3)
             val shown = base.tools.map { it.nameEn }.toSet()
             val extra = ModelShortlist.widenOnce(
                 "蓝牙耳机配对", tools, shown)
