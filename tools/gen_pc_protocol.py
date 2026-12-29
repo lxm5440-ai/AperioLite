@@ -53,6 +53,7 @@ def render(proto):
         "object PcProtocol {",
         "    const val PROTOCOL_VERSION = %d" % proto["protocol"],
         "    const val LAN_PORT = %d" % consts["lan_port"],
+        "    const val PAIR_CODE_LENGTH = %d" % consts["pair_code_length"],
         "    const val PAIR_CODE_MIN = %d" % consts["pair_code_min"],
         "    const val CLOUD_TEXT_MAX = %d" % consts["cloud_text_max"],
         "    const val P2P_TEXT_MAX = %d" % consts["p2p_text_max"],

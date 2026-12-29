@@ -112,6 +112,10 @@ def main():
         check(name in ap2_pc.HELP_TEXT, "help 缺 kind %s" % name)
     check(ap2_pc.LAN_PORT == proto["constants"]["lan_port"],
           "电脑 LAN_PORT 与协议不一致")
+    check(ap2_pc.PAIR_CODE_LENGTH == proto["constants"]["pair_code_length"],
+          "电脑配对码长度与协议不一致")
+    check(len(ap2_pc.new_pair_code()) == proto["constants"]["pair_code_length"],
+          "电脑生成的配对码长度与协议不一致")
     check(ap2_pc.RESULT_MAX == proto["constants"]["result_max"],
           "电脑 RESULT_MAX 与协议不一致")
     check(ap2_pc.BATCH_MAX == proto["constants"]["batch_max"],
@@ -180,6 +184,10 @@ def main():
     check("PcProtocol.LAN_AUTH_WINDOW_MS" in lanauth_src
           and "PcProtocol.LAN_AUTH_ITERATIONS" in lanauth_src,
           "LanAuth 没用 PcProtocol 签名常量")
+    check("PcProtocol.PAIR_CODE_LENGTH" in lanauth_src,
+          "LanAuth 配对码长度必须读取 PcProtocol 生成常量")
+    check("PcProtocol.LAN_PORT" in relay_src,
+          "PcRelay 默认端口必须读取 PcProtocol 生成常量")
 
     # 4 文档与 CI 接线
     for doc in ("pc/README.md", "pc/手机入口对齐说明.md"):

@@ -1,6 +1,8 @@
 package com.xlm.aperiolite
 
 import com.xlm.aperiolite.core.LanAuth
+import com.xlm.aperiolite.core.PcProtocol
+import com.xlm.aperiolite.core.PcRelay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -269,4 +271,17 @@ class LanAuthTest {
         digest.update(body, 5, body.size - 5)
         assertEquals(LanAuth.bodySha256Hex(body), digest.hex())
     }
+    @Test fun pairCodeLengthAndPcDefaultPortUseSharedProtocol() {
+        assertEquals(PcProtocol.PAIR_CODE_LENGTH, LanAuth.PAIR_CODE_LENGTH)
+        repeat(20) {
+            val code = LanAuth.newPairCode()
+            assertEquals(PcProtocol.PAIR_CODE_LENGTH, code.length)
+            assertTrue(code.all { it in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" })
+        }
+        assertEquals(
+            "http://example.com:${PcProtocol.LAN_PORT}",
+            PcRelay.normalizePcBase("example.com")
+        )
+    }
+
 }

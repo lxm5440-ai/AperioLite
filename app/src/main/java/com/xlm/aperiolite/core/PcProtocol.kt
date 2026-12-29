@@ -6,6 +6,7 @@ package com.xlm.aperiolite.core
 object PcProtocol {
     const val PROTOCOL_VERSION = 2
     const val LAN_PORT = 8765
+    const val PAIR_CODE_LENGTH = 16
     const val PAIR_CODE_MIN = 6
     const val CLOUD_TEXT_MAX = 4000
     const val P2P_TEXT_MAX = 55000

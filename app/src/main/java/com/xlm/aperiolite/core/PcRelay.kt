@@ -124,7 +124,7 @@ object PcRelay {
         val suffix = when {
             port.isNotEmpty() -> ":$port"
             scheme == "https" -> ""
-            else -> ":8765"
+            else -> ":${PcProtocol.LAN_PORT}"
         }
         return "$scheme://$host$suffix"
     }

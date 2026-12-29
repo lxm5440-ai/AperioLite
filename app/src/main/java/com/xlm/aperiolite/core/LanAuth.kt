@@ -61,7 +61,7 @@ object LanAuth {
     const val AUTH_NONE = "none"
 
     /** 新连接码长度：16 位 × 32 字符集 ≈ 80 bit，扫码带过去不用手打。 */
-    const val PAIR_CODE_LENGTH = 16
+    const val PAIR_CODE_LENGTH = PcProtocol.PAIR_CODE_LENGTH
     // 去掉 0/O/1/I 等易混字符，手填兜底也不容易抄错
     private const val PAIR_CODE_ALPHABET =
         "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

@@ -39,6 +39,10 @@ del os.environ["CODESPACE_NAME"]
 assert _tr.codespace_public_url() == ""
 assert pc.is_weak_pair_code("123456")
 assert not pc.is_weak_pair_code(pc.new_pair_code())
+assert pc.PAIR_CODE_LENGTH == pc.ap2_protocol.CONSTANTS["pair_code_length"]
+assert len(pc.new_pair_code()) == pc.PAIR_CODE_LENGTH
+assert set(pc.new_pair_code()) <= set(pc.PAIR_CODE_ALPHABET)
+assert pc.LAN_PORT == pc.ap2_protocol.CONSTANTS["lan_port"]
 print("test_codespace_url ok")
 
 # 手机新版配对同协议：签名 GET /ping 与 /capabilities 必须 200
@@ -47,13 +51,14 @@ print("test_codespace_url ok")
 import hashlib, threading
 import ap2_transport as tr
 pc.CFG["pair_code"] = "TESTCODE12345678"
-_srv = tr.LanServer(("127.0.0.1", 18765), tr.LanHandler)
+_srv = tr.LanServer(("127.0.0.1", 0), tr.LanHandler)
+_base = "http://127.0.0.1:%d" % _srv.server_address[1]
 threading.Thread(target=_srv.serve_forever, daemon=True).start()
 try:
     for _path in ("/ping", "/capabilities"):
         _h = tr._lan_headers("TESTCODE12345678", "GET", _path)
         _req = urllib.request.Request(
-            "http://127.0.0.1:18765" + _path, headers=_h)
+            _base + _path, headers=_h)
         with urllib.request.urlopen(_req, timeout=10) as _r:
             _body = _r.read()
             _exp = tr._lan_sign_response(
@@ -82,7 +87,7 @@ try:
         _download_headers = tr._lan_headers(
             "TESTCODE12345678", "GET", _download_path)
         _download_req = urllib.request.Request(
-            "http://127.0.0.1:18765" + _download_path,
+            _base + _download_path,
             headers=_download_headers)
         with urllib.request.urlopen(_download_req, timeout=10) as _download:
             _download_body = _download.read()
@@ -121,7 +126,7 @@ try:
             _headers = tr._lan_headers(
                 "TESTCODE12345678", "POST", "/command", _payload)
             _request = urllib.request.Request(
-                "http://127.0.0.1:18765/command",
+                _base + "/command",
                 data=_payload, headers=_headers, method="POST")
             try:
                 with urllib.request.urlopen(_request, timeout=10) as _r:

@@ -64,6 +64,7 @@ HOME = os.path.expanduser("~")  # 仅作默认值；运行时用 home_dir() 取�
 DANGEROUS = ap2_protocol.DANGEROUS
 CONFIRM_REQUIRED = ap2_protocol.CONFIRM_REQUIRED
 LAN_PORT = ap2_protocol.CONSTANTS["lan_port"]
+PAIR_CODE_LENGTH = ap2_protocol.CONSTANTS["pair_code_length"]
 PAIR_CODE_MIN = ap2_protocol.CONSTANTS["pair_code_min"]
 RESULT_MAX = ap2_protocol.CONSTANTS["result_max"]
 BATCH_MAX = ap2_protocol.CONSTANTS["batch_max"]
@@ -339,7 +340,8 @@ PAIR_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 def new_pair_code():
     """新长期连接码：16 位字母数字（去易混字符），与手机端同算法。"""
-    return "".join(secrets.choice(PAIR_CODE_ALPHABET) for _ in range(16))
+    return "".join(secrets.choice(PAIR_CODE_ALPHABET)
+                   for _ in range(PAIR_CODE_LENGTH))
 
 
 def is_weak_pair_code(code):
