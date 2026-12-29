@@ -1060,7 +1060,7 @@ class MainActivity : ComponentActivity() {
             peerInput = ""; peerError = ""; peerBusy = true
             AppExecutors.launch {
                 val (ok, msg) = PcRelay.sendCommand(
-                    store, "shell", text, confirmed
+                    store, "agent-chat", text, confirmed
                 ) { runOnUiThread { nodeInboxTick++ } }
                 runOnUiThread {
                     if (gen != peerGen) return@runOnUiThread
@@ -10138,7 +10138,7 @@ class MainActivity : ComponentActivity() {
                         val t = arr.optJSONObject(i) ?: continue
                         if (t.optString("type") != "pc") continue
                         val k = t.optString("kind")
-                        if (k !in listOf("shell", "status", "list")) continue
+                        if (k !in listOf("agent-chat", "shell", "status", "list")) continue
                         val mine = t.optString("text").ifBlank {
                             if (k == "status") "电脑状态" else "列文件"
                         }
