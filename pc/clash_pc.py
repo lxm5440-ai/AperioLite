@@ -599,19 +599,27 @@ class ClashManager:
                            "Windows，未改动。软件里手动填代理 "
                            "127.0.0.1:%d" % self.port)
         cfg = self.load_cfg()
+        before = None
         try:
+            # Snapshot current OS values before any registry write. If a write
+            # or verification fails halfway, restore this exact snapshot.
+            before = self.proxy_store.read()
             if on:
                 if not self.is_running() or not self._port_open():
                     return False, ("Clash 还没启动，先启动再开系统代理，"
                                    "免得全电脑断网。未改动")
                 if not cfg.get("system_proxy_by_us"):
-                    # 第一次开：先存原值，恢复时原样还回去
-                    cfg["system_proxy_backup"] = self.proxy_store.read()
-                self.proxy_store.write({
+                    cfg["system_proxy_backup"] = before
+                desired = {
                     "ProxyEnable": 1,
                     "ProxyServer": "127.0.0.1:%d" % self.port,
                     "ProxyOverride": "<local>",
-                    "AutoConfigURL": None})
+                    "AutoConfigURL": None}
+                self.proxy_store.write(desired)
+                actual = self.proxy_store.read()
+                if any(actual.get(key) != value
+                       for key, value in desired.items()):
+                    raise RuntimeError("Windows 未确认写入全部代理项目")
                 cfg["system_proxy_by_us"] = True
                 self.save_cfg(cfg)
                 return True, ("系统代理已开（127.0.0.1:%d），"
@@ -621,12 +629,27 @@ class ClashManager:
                 return False, ("没存过原来的系统代理设置，不敢乱改。"
                                "去 Windows 设置→网络→代理里手动关")
             self.proxy_store.write(backup)
+            actual = self.proxy_store.read()
+            if any(actual.get(key) != value
+                   for key, value in backup.items()):
+                raise RuntimeError("Windows 未确认恢复全部原代理项目")
             cfg["system_proxy_by_us"] = False
             cfg.pop("system_proxy_backup", None)
             self.save_cfg(cfg)
             return True, "系统代理已关，恢复成开之前的样子"
         except Exception as e:
-            return False, "系统代理改动失败（%s），可能没改成，检查一下" % e
+            rollback_note = ""
+            if before is not None:
+                try:
+                    self.proxy_store.write(before)
+                    restored = self.proxy_store.read()
+                    if any(restored.get(key) != value
+                           for key, value in before.items()):
+                        raise RuntimeError("回读值不一致")
+                    rollback_note = "；已恢复操作前设置"
+                except Exception as rollback_error:
+                    rollback_note = "；自动恢复也失败，请检查 Windows 代理设置：" + str(rollback_error)[:100]
+            return False, "系统代理改动失败（%s）%s" % (e, rollback_note)
 
     # ---------- 状态 / 测连通 ----------
     def status(self):
