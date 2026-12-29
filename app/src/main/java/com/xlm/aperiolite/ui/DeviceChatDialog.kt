@@ -76,6 +76,12 @@ import java.util.UUID
  * 复用现有 [DeviceLink]（发文本/上传文件/ping 探测）、[NodeServer]（收消息/收附件）
  * 与 [DeviceChatStore]（按设备持久化最近 200 条消息）。
  */
+private data class PendingDeviceAttachment(
+    val name: String,
+    val path: String,
+    val size: Long
+)
+
 @Composable
 fun DeviceChatDialog(
     store: Store,
@@ -91,6 +97,10 @@ fun DeviceChatDialog(
     var checking by remember(peer.id) { mutableStateOf(false) }
     var statusTip by remember(peer.id) { mutableStateOf("") }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
+    // 附件先进入待发送区，用户点发送后才真正上传。
+    var pendingAttachment by remember(peer.id) {
+        mutableStateOf<PendingDeviceAttachment?>(null)
+    }
     var commandMode by remember(peer.id) { mutableStateOf(false) }
     var allowRemoteScreen by remember(peer.id) {
         mutableStateOf(
@@ -186,7 +196,8 @@ fun DeviceChatDialog(
         }
     }
 
-    fun sendFileMsg(localName: String, localPath: String, localSize: Long, existingId: String? = null) {
+    fun sendFileMsg(localName: String, localPath: String, localSize: Long,
+                    existingId: String? = null, caption: String = "") {
         val file = File(localPath)
         if (!file.exists()) {
             Toast.makeText(ctx, "本地附件文件已不存在，无法发送", Toast.LENGTH_SHORT).show()
@@ -200,7 +211,7 @@ fun DeviceChatDialog(
                     id = msgId,
                     peerId = peer.id,
                     fromMe = true,
-                    text = "",
+                    text = caption,
                     atMs = System.currentTimeMillis(),
                     status = DeviceMsgStatus.SENDING,
                     attachmentName = localName,
@@ -238,7 +249,8 @@ fun DeviceChatDialog(
                     Toast.makeText(ctx, "读取或缓存附件失败（上限 50MB）", Toast.LENGTH_SHORT).show()
                 } else {
                     val (name, path, size) = copied
-                    sendFileMsg(name, path, size)
+                    pendingAttachment = PendingDeviceAttachment(name, path, size)
+                    statusTip = "附件已加入待发送区；确认后点发送"
                 }
             }
         }
@@ -520,6 +532,43 @@ fun DeviceChatDialog(
                         }
                     }
                 }
+                // 待发送附件预览：照片显示真实缩略图，文件显示名称和大小。
+                pendingAttachment?.let { attachment ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(Color(0xFFEFF4FB))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isImage = DeviceChatStore.isImageName(attachment.name)
+                        val thumb = remember(attachment.path, isImage) {
+                            if (isImage) decodeSampledBitmap(attachment.path, 320) else null
+                        }
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb.asImageBitmap(),
+                                contentDescription = "待发送照片预览",
+                                modifier = Modifier.size(64.dp)
+                                    .clip(RoundedCornerShape(9.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Text(if (isImage) "🖼️" else "📄", fontSize = 28.sp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(attachment.name, color = Color(0xFF1A1F2C),
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(DeviceInterconnectBridge.formatSize(attachment.size)
+                                .ifBlank { "待发送" }, color = Color(0xFF6B7280),
+                                fontSize = 11.sp)
+                        }
+                        TextButton(onClick = { pendingAttachment = null }) {
+                            Text("移除", color = Color(0xFFDC2626))
+                        }
+                    }
+                }
                 // 底部输入栏
                 Row(
                     modifier = Modifier
@@ -555,8 +604,17 @@ fun DeviceChatDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() || pendingAttachment != null,
                         onClick = {
+                            val attachment = pendingAttachment
+                            if (attachment != null) {
+                                pendingAttachment = null
+                                val caption = draft.trim()
+                                draft = ""
+                                sendFileMsg(attachment.name, attachment.path,
+                                    attachment.size, caption = caption)
+                                return@Button
+                            }
                             val isNaturalCommand =
                                 com.xlm.aperiolite.core.DeviceDialogController
                                     .parseNaturalCommand(draft) != null
