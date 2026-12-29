@@ -10363,7 +10363,7 @@ class MainActivity : ComponentActivity() {
                                     translationY = desktopPanY
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
                                 }
-                                .pointerInput(desktopBitmap, desktopZoom) {
+                                .pointerInput(desktopBitmap) {
                                     detectTransformGestures { centroid, pan, zoomChange, _ ->
                                         val nextZoom = (desktopZoom * zoomChange).coerceIn(1f, 5f)
                                         val factor = nextZoom / desktopZoom
@@ -10381,8 +10381,7 @@ class MainActivity : ComponentActivity() {
                                         desktopPanY = bounded.second
                                     }
                                 }
-                                .pointerInput(desktopBitmap, screenClickButton, desktopZoom,
-                                    desktopPanX, desktopPanY) {
+                                .pointerInput(desktopBitmap, screenClickButton) {
                                     detectTapGestures(
                                         onDoubleTap = { point ->
                                             val mapped = PcDesktopGestureLogic.mapPoint(
@@ -10419,7 +10418,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         })
                                 }
-                                .pointerInput(desktopBitmap, screenGestureMode, desktopZoom, desktopPanX, desktopPanY) {
+                                .pointerInput(desktopBitmap, screenGestureMode) {
                                     var startX = 0f
                                     var startY = 0f
                                     var endX = 0f
