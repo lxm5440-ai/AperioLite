@@ -2836,8 +2836,12 @@ class FloatingDotService : Service() {
             speaker.stop()
             speaker.feed(speech)
             speaker.flush()
-            acquireBarge()
-            startWakeForeground()
+            // 纯文字聊天的自动朗读只走扬声器，不启动插话录音。
+            // 只有语音唤醒会话/实时通话才允许在播报期间监听用户插话。
+            if (wakeVoiceSession || liveCallMode) {
+                acquireBarge()
+                startWakeForeground()
+            }
         }
         if (wakeSavedGen != gen && userText.isNotBlank()) {
             wakeSavedGen = gen
