@@ -961,7 +961,7 @@ fun HostDeviceChatDialog(
                         )
                         Text(
                             if (allowScreen)
-                                "已允许；截屏和触控仍要求本机 Shizuku 已授权"
+                                "已允许；还需「控制」权限开启及本机 Shizuku 授权"
                             else "默认关闭；主控的截屏、点击、滑动和输入请求会被拒绝",
                             fontSize = 10.sp,
                             color = Color(0xFF6B7280)
