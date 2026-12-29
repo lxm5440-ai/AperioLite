@@ -14,6 +14,7 @@ import com.xlm.aperiolite.tools.normalizeToolResult
 import com.xlm.aperiolite.tools.toolFromModelCall
 import com.xlm.aperiolite.tools.toolQueueAllowed
 import com.xlm.aperiolite.tools.toolsJson
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -81,10 +82,18 @@ class ToolExecutionOptimizationTest {
         // open_app 兼容 text 字段；提醒保留事项和中文重复规律
         assertEquals("打开微信", toolFromModelCall(
             tools, "open_app", """{"text":"打开微信"}""", "打开微信")?.second)
-        assertEquals("每天7点30分提醒我吃药", toolFromModelCall(
+        val structuredReminder = toolFromModelCall(
             tools, "set_reminder",
-            """{"hour":7,"minute":30,"repeat":"每天","label":"吃药"}""",
-            "每天七点半提醒我吃药")?.second)
+            """{"hour":7,"minute":30,"repeat":"每天","label":"准备晚上的会"}""",
+            "每天七点半提醒我准备晚上的会")?.second.orEmpty()
+        assertTrue(structuredReminder.startsWith("\\u0001AP2_REMINDER_JSON:"))
+        val reminderArgs = JSONObject(
+            structuredReminder.removePrefix("\\u0001AP2_REMINDER_JSON:"))
+        assertEquals(7, reminderArgs.getInt("hour"))
+        assertEquals(30, reminderArgs.getInt("minute"))
+        assertEquals("每天", reminderArgs.getString("repeat"))
+        // 标签里的「晚上」只作为备注，不能再被 parseAlarm 改成 19:30。
+        assertEquals("准备晚上的会", reminderArgs.getString("label"))
         // screen 的 action+target 不丢点击目标
         assertEquals("点击确定", toolFromModelCall(
             tools, "screen", """{"action":"click","target":"确定"}""",
