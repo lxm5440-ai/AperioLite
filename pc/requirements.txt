@@ -3,4 +3,5 @@
 cryptography>=41
 # 桌面实时预览、截图和真实配对二维码（不再显示伪二维码）
 Pillow>=10
-qrcode[pil]>=7.4\npystray>=0.19.5\n
+qrcode[pil]>=7.4
+pystray>=0.19.5
