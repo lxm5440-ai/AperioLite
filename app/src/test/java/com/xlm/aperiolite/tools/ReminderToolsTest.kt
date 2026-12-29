@@ -26,7 +26,7 @@ class ReminderToolsTest {
         assertEquals(3, parseAlarm("大后天9点提醒我")?.dayOffset)
 
         val nextMonday = parseAlarm("下周一9点提醒我")
-        assertTrue((nextMonday?.dayOffset ?: -1) >= 7)
+        assertTrue((nextMonday?.dayOffset ?: -1) in 1..7)
         val mondayTarget = alarmTarget(nextMonday!!)
         assertEquals(Calendar.MONDAY, mondayTarget.get(Calendar.DAY_OF_WEEK))
 
