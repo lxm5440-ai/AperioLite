@@ -657,10 +657,23 @@ class ClashManager:
         lines.append("运行：%s" % (
             "正在运行，本地代理 127.0.0.1:%d" % self.port
             if running else "没运行"))
-        if cfg.get("system_proxy_by_us"):
-            lines.append("系统代理：开着（我们开的，停止时自动恢复）")
+        proxy_enabled = False
+        proxy_read_ok = False
+        if self.proxy_store is not None:
+            try:
+                proxy_enabled = bool(int(
+                    self.proxy_store.read().get("ProxyEnable") or 0))
+                proxy_read_ok = True
+            except Exception:
+                pass
+        if cfg.get("system_proxy_by_us") and proxy_enabled:
+            lines.append("系统代理：已开启（AP 管理，停止时尝试恢复原设置）")
+        elif proxy_read_ok and proxy_enabled:
+            lines.append("系统代理：已开启（由 Windows/其他程序设置，AP 未接管）")
+        elif proxy_read_ok:
+            lines.append("系统代理：未开启")
         else:
-            lines.append("系统代理：没开（--clash proxy-on 开）")
+            lines.append("系统代理：状态暂不可读取")
         return True, "\n".join(lines)
 
     def test_connectivity(self):
