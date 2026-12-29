@@ -1109,7 +1109,8 @@ class WakeService : Service() {
                         }
                     }.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
                         ?.also { chosenSource = src }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    AppLog.swallowed("WakeService.AudioRecord", e)
                     AudioSourceMemory.recordBad(this@WakeService, src)
                     null
                 }
