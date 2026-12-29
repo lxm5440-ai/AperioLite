@@ -169,17 +169,19 @@ _lan_dedup_lock = threading.Lock()
 # LAN 上传配额预留（并发上传不互相绕过总配额）
 _lan_upload_reserved = [0]
 LAN_RECV_QUOTA = ap2_protocol.LIMITS["lan_recv_quota"]
+_device_chat_lock = threading.Lock()
 
 
 def device_chat_history(limit=100):
     """Return recent phone-to-PC requests and their actual execution receipts."""
     path = os.path.join(str(core.DATA_DIR), "ap2_device_chat.json")
     try:
-        with open(path, "r", encoding="utf-8") as stream:
-            rows = json.load(stream)
-        if not isinstance(rows, list):
-            return []
-        return rows[-max(1, min(int(limit), 300)):]
+        with _device_chat_lock:
+            with open(path, "r", encoding="utf-8") as stream:
+                rows = json.load(stream)
+            if not isinstance(rows, list):
+                return []
+            return rows[-max(1, min(int(limit), 300)):]
     except (OSError, ValueError, TypeError):
         return []
 
@@ -188,27 +190,28 @@ def _record_device_chat(command, request_id, ok, result, device=None):
     """Persist a bounded, secret-free device conversation entry."""
     path = os.path.join(str(core.DATA_DIR), "ap2_device_chat.json")
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        try:
-            with open(path, "r", encoding="utf-8") as stream:
-                rows = json.load(stream)
-            if not isinstance(rows, list):
+        with _device_chat_lock:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            try:
+                with open(path, "r", encoding="utf-8") as stream:
+                    rows = json.load(stream)
+                if not isinstance(rows, list):
+                    rows = []
+            except (OSError, ValueError):
                 rows = []
-        except (OSError, ValueError):
-            rows = []
-        rows.append({
-            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "device": str(device or core.CFG.get("phone_name") or "已配对手机")[:40],
-            "requestId": str(request_id or "")[:80],
-            "command": str(command or "")[:240],
-            "ok": bool(ok),
-            "result": str(result or "")[:1000],
-        })
-        rows = rows[-300:]
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as stream:
-            json.dump(rows, stream, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+            rows.append({
+                "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "device": str(device or core.CFG.get("phone_name") or "已配对手机")[:40],
+                "requestId": str(request_id or "")[:80],
+                "command": str(command or "")[:240],
+                "ok": bool(ok),
+                "result": str(result or "")[:1000],
+            })
+            rows = rows[-300:]
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as stream:
+                json.dump(rows, stream, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
     except Exception as exc:
         core.log("device chat receipt write failed: %s" % exc)
 
