@@ -46,6 +46,7 @@ object TaskRecovery {
     const val RECEIVED = "已收到"
     const val DONE = "已执行"
     const val FAILED = "执行失败"
+    const val STOPPED = "已停止"
     const val NEED_CONFIRM = "需确认"
     const val REFUSED = "已拒绝"
     const val EXPIRED = "已过期"
@@ -61,7 +62,7 @@ object TaskRecovery {
      * （不含「已收到」——已收到只是接手不是终局）。
      */
     val TERMINAL_LABELS = listOf(
-        RETURNED, DONE, FAILED, NEED_CONFIRM,
+        RETURNED, DONE, FAILED, STOPPED, NEED_CONFIRM,
         REFUSED, EXPIRED)
 
     /**
