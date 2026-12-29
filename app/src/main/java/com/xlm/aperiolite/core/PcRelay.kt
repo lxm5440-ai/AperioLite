@@ -678,7 +678,8 @@ object PcRelay {
     }
 
     private fun enqueue(store: Store, kind: String, text: String,
-                        confirmed: Boolean, requestId: String): String {
+                        confirmed: Boolean,
+                        requestId: String = java.util.UUID.randomUUID().toString()): String {
         // 调用方生成的 requestId 同时用于 PC 端任务取消与云端幂等。
         val id = requestId
         MuseRelay.locked {
