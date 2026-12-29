@@ -41,7 +41,7 @@ object PcProtocol {
         "browser-search", "voice-command", "memory-put",
         "model-config-import", "voice-speak")
 
-    // 全部 kind（75 种）
+    // 全部 kind（76 种）
     val ALL_KINDS: Set<String> = setOf(
         "ping", "batch", "status", "capabilities", "help", "list",
         "file-get", "open", "reveal", "clipboard-get", "clipboard-set",
@@ -52,7 +52,7 @@ object PcProtocol {
         "uptime", "shutdown", "restart", "shutdown-cancel", "lock",
         "sleep", "file-search", "file-hash", "dir-size", "recent-files",
         "zip", "unzip", "mkdir", "rename", "copy-file", "trash-file",
-        "services", "service-control", "delete-file", "wake", "shell",
+        "services", "service-control", "delete-file", "wake", "agent-chat", "shell",
         "ui-tree", "ui-click", "ui-set-text", "ui-read", "browser-open",
         "browser-search", "browser-fetch", "voice-command",
         "voice-wake-status", "screenshot-translate", "memory-put",
@@ -114,6 +114,7 @@ object PcProtocol {
         "service-control" to "start|服务名（或stop/restart）",
         "delete-file" to "文件路径",
         "wake" to "MAC地址（可加|广播地址）",
+        "agent-chat" to "自然语言对话（由电脑端 AP 模型处理）",
         "shell" to "命令（危险词需确认）",
         "ui-tree" to "[窗口标题关键词]",
         "ui-click" to "元素名字或编号",
