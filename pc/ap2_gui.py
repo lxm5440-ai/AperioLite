@@ -30,6 +30,8 @@ BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__
 CFG_PATH = DATA_DIR / "ap_pc_config.json"
 MEM = DATA_DIR / "ap_pc_memory.json"
 CHATS = DATA_DIR / "ap_pc_chats.json"
+DEVICE_CHATS = DATA_DIR / "ap_pc_device_chats.json"
+_DEVICE_CHAT_LOCK = threading.Lock()
 MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
 # 兼容便携版：首次升级到安装版时迁移原程序目录中的本地数据。
 for _name in ("ap_pc_config.json", "ap_pc_memory.json",
@@ -671,6 +673,48 @@ def _round_rect(cv, x1, y1, x2, y2, r, **kw):
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
     return cv.create_polygon(pts, smooth=True, **kw)
+
+
+def execute_device_chat(text):
+    """手机连接 PC 后的自然语言对话入口；复用 PC 正式模型/工具代理。
+    独立保存设备会话，不污染桌面端当前聊天页；串行执行以保护上下文。
+    """
+    prompt = str(text or "").strip()
+    if not prompt:
+        return False, "消息是空的，没有发送"
+    cfg = load_cfg()
+    if not cfg.get("api_key"):
+        return False, "电脑端尚未配置模型密钥，请先在 AP 设置里完成模型配置"
+    with _DEVICE_CHAT_LOCK:
+        history = load_json(DEVICE_CHATS, [])
+        if not isinstance(history, list):
+            history = []
+        history = [m for m in history[-38:]
+                   if isinstance(m, dict) and
+                   m.get("role") in ("user", "assistant") and
+                   isinstance(m.get("content"), str)]
+        history.append({"role": "user", "content": prompt})
+        decision = [None]
+        try:
+            answer = run_agent(
+                cfg, history,
+                confirm_payment=lambda _what: False,
+                on_decision=lambda item: decision.__setitem__(0, item))
+        except Exception as exc:
+            return False, "电脑端 AP 对话失败：" + str(exc)[:500]
+        answer = str(answer or "").strip()
+        if decision[0] is not None:
+            options = getattr(decision[0], "options", []) or []
+            if options:
+                answer += ("\n\n需要你决定：\n" + "\n".join(
+                    "%d. %s — %s" % (i + 1, getattr(opt, "label", "选项"),
+                                     getattr(opt, "effect", ""))
+                    for i, opt in enumerate(options[:4])))
+        if not answer:
+            answer = "电脑端 AP 已处理，但没有返回文字内容。"
+        history.append({"role": "assistant", "content": answer})
+        save_json(DEVICE_CHATS, history[-40:])
+        return True, answer
 
 def gui_main():
     import tkinter as tk
