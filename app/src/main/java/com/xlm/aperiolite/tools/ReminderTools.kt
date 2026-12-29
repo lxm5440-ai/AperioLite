@@ -46,6 +46,32 @@ private val cachedRegexTools14 by lazy { Regex("[\\s，。、；：:！!？?「�
 
 data class AlarmSpec(val hour: Int, val minute: Int, val dayOffset: Int)
 
+private const val STRUCTURED_REMINDER_PREFIX = "\u0001AP2_REMINDER_JSON:"
+
+private fun structuredReminderArgs(text: String): JSONObject? {
+    if (!text.startsWith(STRUCTURED_REMINDER_PREFIX)) return null
+    return runCatching {
+        JSONObject(text.removePrefix(STRUCTURED_REMINDER_PREFIX))
+    }.getOrNull()
+}
+
+private fun structuredReminderTarget(args: JSONObject): Calendar? {
+    val hour = args.optInt("hour", -1)
+    val minute = args.optInt("minute", -1)
+    val offset = args.optInt("day_offset", -1)
+    if (hour !in 0..23 || minute !in 0..59 || offset !in 0..366)
+        return null
+    return Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, offset)
+        set(Calendar.HOUR_OF_DAY, hour)
+        set(Calendar.MINUTE, minute)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        if (offset == 0 && timeInMillis <= System.currentTimeMillis())
+            add(Calendar.DAY_OF_YEAR, 1)
+    }
+}
+
 private fun cnNum(s: String): Int? {
     s.toIntOrNull()?.let { return it }
     val digits = mapOf(
@@ -248,6 +274,15 @@ class ReminderTool : Tool {
     }
 
     override fun describe(t: String): String {
+        structuredReminderArgs(t.trim())?.let { args ->
+            val target = structuredReminderTarget(args)
+                ?: return "设置提醒：时间参数无效"
+            val label = args.optString("label").trim()
+            val once = args.optString("repeat").isNotBlank()
+            return "设置提醒：${fmtTime(target)}" +
+                (if (label.isNotEmpty()) "「$label」" else "") +
+                if (once) "（提醒只设这一次，不重复）" else ""
+        }
         if (t.trim().startsWith("取消") || t.trim().startsWith("删除"))
             return "取消全部未到提醒"
         if (t.trim() in listOf("查看提醒", "我的提醒", "有哪些提醒", "提醒列表"))
@@ -264,6 +299,16 @@ class ReminderTool : Tool {
 
     override fun run(ctx: Context, t: String): ToolResult {
         val s = t.trim()
+        // 模型结构化时间直达 AlarmManager；label 只作为备注，不参与时间解析。
+        structuredReminderArgs(s)?.let { args ->
+            val target = structuredReminderTarget(args)
+                ?: return ToolResult(false, "没设提醒：模型提供的时间参数无效")
+            val label = args.optString("label").trim().take(60)
+            val repeat = args.optString("repeat").trim()
+            val note = (if (repeat.isNotEmpty()) repeat else "") +
+                "提醒我" + label
+            return runInternalReminderAt(ctx, note, target)
+        }
         // 说「闹钟」不触发：脚本宿主直调也拦，不只靠 match
         if ("闹钟" in s) return ToolResult(false,
             "闹钟功能已去掉，未设置；要提醒就告诉我几点提醒什么")
