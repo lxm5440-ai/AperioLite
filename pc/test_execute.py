@@ -17,9 +17,9 @@ assert "test-placeholder" not in enc
 assert gui.decrypt_secret(enc) == "test-placeholder"
 print("test_execute ok")
 
-# 遥控 76 种 kind 全部有分发，不再返回暂不支持
+# 遥控 78 种 kind 全部有分发，不再返回暂不支持
 import ap2_protocol
-assert len(ap2_protocol.KIND_NAMES) == 76
+assert len(ap2_protocol.KIND_NAMES) == 78
 for kind, text in [("ping", ""), ("status", ""), ("help", ""),
                    ("sysinfo", ""), ("disk", ""), ("uptime", "")]:
     ok, r = pc.execute(kind, text)
