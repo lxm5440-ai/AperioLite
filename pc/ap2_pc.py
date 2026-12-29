@@ -791,6 +791,10 @@ def _execute_inner(kind, text, confirmed):
         # Phone confirmation consumes a single exact-operation token.
         from ap2_gui import confirm_device_chat
         return confirm_device_chat(text)
+    if kind == "agent-chat-cancel":
+        # Stop only the phone chat identified by its original requestId.
+        from ap2_gui import cancel_device_chat
+        return cancel_device_chat(text)
     if kind == "ping":
         return True, "电脑在线：%s（电脑端 v%s）" % (platform.node(), PC_VERSION)
     if kind == "capabilities":
@@ -1282,7 +1286,7 @@ def _run_cloud_agent_chat(request_id, prompt):
     """Run phone AP chat outside the queue poller, then publish one final receipt."""
     try:
         from ap2_gui import execute_device_chat
-        ok, result = execute_device_chat(prompt)
+        ok, result = execute_device_chat(prompt, request_id=request_id)
         result = str(result or "")
         if len(result) > RESULT_MAX:
             result = result[:RESULT_MAX - 100] + (
