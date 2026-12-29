@@ -170,7 +170,7 @@ fun parseAlarm(t: String): AlarmSpec? {
         dayOffset = ((target.timeInMillis - base.timeInMillis) /
             TimeUnit.DAYS.toMillis(1)).toInt()
         if (dayOffset < 0) return null
-    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年)""")
+    } else if (Regex("""(?:下周|下星期|下礼拜|\d{1,2}月|\d{4}年|\d{1,2}[/-]\d{1,2}|\d{4}[/-]\d{1,2}[/-]\d{1,2})""")
             .containsMatchIn(timeContext) && weekday == null) {
         // 日期表达存在但未能按支持格式解析，不能静默当今天。
         return null
