@@ -218,8 +218,8 @@ try:
             def __enter__(self): return self
             def __exit__(self, *args): return False
             def __iter__(self):
-                yield b'data: {"choices":[{"delta":{"content":"first"}}]}\\n'
-                yield b'data: {"choices":[{"delta":{"content":"second"}}]}\\n'
+                yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n'
+                yield b'data: {"choices":[{"delta":{"content":"second"}}]}\n'
         with mock.patch.object(ap2_gui, "_chat_request", return_value=object()):
             with mock.patch.object(ap2_gui.urllib.request, "urlopen",
                                    return_value=FakeStreamResponse()):
