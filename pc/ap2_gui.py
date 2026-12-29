@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """AP 电脑端 v2.2 界面：新界面 + 手机遥控执行层接回。
-聊天/模型/记忆/联网/文件工具/手机连接/75种遥控kind/内置Clash。模型是主、工具辅助；
+聊天/模型/记忆/联网/文件工具/手机连接/76种遥控kind/内置Clash。模型是主、工具辅助；
 结果简短，过程不上屏。密钥 Windows 上用系统 DPAPI 加密存本机。"""
 import base64, hashlib, html, json, os, platform, re, secrets, shutil, socket
 import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
@@ -327,7 +327,7 @@ def _pc_capabilities_summary():
         lines.append("- mcp：暂无已启用动态工具（支持 STDIO 与 HTTP）")
     return "\n".join(lines)
 
-# 补充桌面原生开发/运维能力与 75 种 pc_core 复用工具（不重复注册）
+# 补充桌面原生开发/运维能力与 76 种 pc_core 复用工具（不重复注册）
 _existing_names = {t["function"]["name"] for t in TOOLS}
 for _t in ap2_desktop_tools.EXTRA_TOOLS:
     if _t["function"]["name"] not in _existing_names:
