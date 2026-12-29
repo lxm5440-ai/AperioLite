@@ -61,4 +61,11 @@ input_block = transport_source.split('if path == "/input":', 1)[1].split('if pat
 assert "ap2_screen_capture.capture_desktop()" in input_block
 assert "ImageGrab.grab()" not in input_block
 
+# MSS path must be attempted before Pillow fallback is imported.
+capture_source = (Path(__file__).resolve().parent / "ap2_screen_capture.py").read_text(encoding="utf-8")
+mss_attempt = capture_source.index("import mss")
+pillow_fallback = capture_source.index("from PIL import ImageGrab")
+assert mss_attempt < pillow_fallback
+assert "from PIL import Image" in capture_source[:pillow_fallback]
+
 print("test_screen_capture ok")
