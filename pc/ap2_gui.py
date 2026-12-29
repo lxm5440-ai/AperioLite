@@ -10,14 +10,16 @@ import ap2_pc as pc_core
 import ap2_decision
 import ap2_desktop_tools
 import ap2_discovery
+import hmac
 import ap2_mcp
+import ap2_remote_desktop
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
                     execute, start_remote_background)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME_PATH = Path.home()
-PAIR_PORT = LAN_PORT  # 手机配对/遥控同一端口（protocol.json lan_port）
+PAIR_PORT = 18766  # 同步/配对独立端口，避免与 LanServer(8765) 冲突
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CFG_PATH = BASE / "ap_pc_config.json"
 MEM = BASE / "ap_pc_memory.json"
@@ -525,6 +527,7 @@ class PhoneLink:
     def __init__(self, cfg, get_chats, on_change=lambda: None):
         self.cfg, self.get_chats, self.on_change = cfg, get_chats, on_change
         self.code, self.code_expires, self.server = "", 0, None
+        self._fail_count, self._lock_until = 0, 0.0
         self.new_code()
     def new_code(self):
         self.code = f"{secrets.randbelow(900000) + 100000:06d}"
@@ -548,12 +551,15 @@ class PhoneLink:
             def _body(self):
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
-                    return json.loads(self.rfile.read(n).decode() or "{}")
+                    if n < 0 or n > 2 * 1024 * 1024:
+                        return {}
+                    return json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}")
                 except Exception:
                     return {}
             def _authed(self):
-                token = link.cfg.get("phone_token", "")
-                return bool(token) and self.headers.get("Authorization") == "Bearer " + token
+                token = str(link.cfg.get("phone_token") or "")
+                given = str(self.headers.get("Authorization") or "")
+                return bool(token) and hmac.compare_digest(given, "Bearer " + token)
             def do_GET(self):
                 if self.path == "/status":
                     self._send({"ok": True, "app": "AP电脑端", "version": VERSION,
@@ -572,9 +578,17 @@ class PhoneLink:
             def do_POST(self):
                 body = self._body()
                 if self.path == "/pair":
-                    if str(body.get("code", "")).replace(" ", "") != link.code \
-                            or time.time() > link.code_expires:
+                    now = time.time()
+                    if now < link._lock_until:
+                        return self._send({"ok": False, "error": "失败次数过多，请稍后再试"}, 429)
+                    given_code = str(body.get("code", "")).replace(" ", "")
+                    if not hmac.compare_digest(given_code, str(link.code)) or now > link.code_expires:
+                        link._fail_count += 1
+                        if link._fail_count >= 10:
+                            link._fail_count = 0
+                            link._lock_until = now + 60.0
                         return self._send({"ok": False, "error": "配对码不对或已过期"}, 403)
+                    link._fail_count = 0
                     token = secrets.token_urlsafe(24)
                     link.cfg["phone_token"] = token
                     link.cfg["phone_name"] = str(body.get("device") or "手机")[:40]
@@ -932,11 +946,38 @@ def gui_main():
                     live[0] = bubble("assistant", text)
                 chat_cv.yview_moveto(1.0)
             root.after(0, upd)
+        pending_decision = [None]
+        def render_decision_card(dec):
+            if dec is None:
+                return
+            box = tk.Frame(chat_inner, bg=P[0]["card"],
+                           highlightbackground=P[0]["line"], highlightthickness=1)
+            box.pack(fill="x", padx=28, pady=(4, 10))
+            tk.Label(box, text=dec.title, font=F(11, True), fg=P[0]["ink"],
+                     bg=P[0]["card"], wraplength=620, justify="left").pack(
+                         anchor="w", padx=14, pady=(10, 6))
+            for opt in dec.options:
+                btn_row = tk.Frame(box, bg=P[0]["card"])
+                btn_row.pack(fill="x", padx=14, pady=3)
+                def _choose(reply_text=opt.reply):
+                    if busy[0]:
+                        return
+                    entry.delete(0, "end")
+                    entry.insert(0, reply_text)
+                    send()
+                RButton(btn_row, opt.label, _choose, bg=P[0]["soft"],
+                        fg=P[0]["primary"], width=180, height=32).pack(side="left")
+                tk.Label(btn_row, text=opt.effect, font=F(9), fg=P[0]["sub"],
+                         bg=P[0]["card"], wraplength=420, justify="left").pack(
+                             side="left", padx=10)
+            tk.Frame(box, bg=P[0]["card"], height=8).pack()
+            chat_cv.yview_moveto(1.0)
         def work():
             try:
                 ans = run_agent(cfg, chat["msgs"],
                                 lambda s: root.after(0, status.set, s),
-                                on_delta, confirm_payment_ui)
+                                on_delta, confirm_payment_ui,
+                                on_decision=lambda d: pending_decision.__setitem__(0, d))
             except Exception as e:
                 ans = f"没办成：{e}"
             chat["msgs"].append({"role": "assistant", "content": ans})
@@ -944,6 +985,8 @@ def gui_main():
             def finish():
                 busy[0] = False; send_btn.set_enabled(True); status.set("")
                 render_chat(); refresh_list()
+                if pending_decision[0] is not None:
+                    render_decision_card(pending_decision[0])
             root.after(0, finish)
         threading.Thread(target=work, daemon=True).start()
     entry.bind("<Return>", send)
@@ -1059,8 +1102,10 @@ def gui_main():
             tk.Label(pad, text="关掉就不调用", font=F(10), fg=P[0]["sub"],
                      bg=P[0]["bg"], anchor="e").pack(fill="x")
             c = card(pad)
-            items = [("web", "联网搜索", "查实时信息"), ("file", "文件", "列出、读取、写入"),
-                     ("system", "电脑状态", "磁盘、时间、系统")]
+            items = [("web", "联网搜索", "查实时信息"),
+                     ("file", "文件与检索", "读写、搜索、grep、局部改、压缩"),
+                     ("dev", "开发与终端", "Git 状态/差异/日志、本地 Shell（确认门禁）"),
+                     ("system", "电脑与桌面控制", "进程、服务、窗口、剪贴板、UI、Clash")]
             for i, (key, title, sub) in enumerate(items):
                 if i:
                     divider(c)
@@ -1070,6 +1115,62 @@ def gui_main():
                 row(c, title, sub, right=make_switch,
                     command=lambda key=key: (cfg["tools"].__setitem__(
                         key, not cfg["tools"].get(key, True)), save_cfg(cfg), refresh_settings()))
+            tk.Label(pad, text="MCP 动态工具服务器（HTTP / STDIO）", font=F(11, True),
+                     fg=P[0]["ink"], bg=P[0]["bg"]).pack(anchor="w", pady=(14, 4))
+            mc = card(pad)
+            servers = MCP_REGISTRY.list_servers()
+            if not servers:
+                row(mc, "暂无已配置 MCP 服务器", "支持本机 STDIO 命令或 HTTPS/localhost HTTP")
+            else:
+                for idx, srv in enumerate(servers):
+                    if idx:
+                        divider(mc)
+                    sname = srv["name"]
+                    sub = f"{srv['transport'].upper()} · 工具 {srv['tool_count']} 个 · " + (
+                        srv.get("url") or " ".join(srv.get("command") or [])
+                    )[:60]
+                    def _srv_actions(f, sname=sname, en=bool(srv.get("enabled", True))):
+                        def _toggle():
+                            MCP_REGISTRY.set_enabled(sname, not en)
+                            refresh_settings()
+                        def _sync():
+                            try:
+                                ok_n, bad_n = MCP_REGISTRY.sync_server(sname)
+                                messagebox.showinfo("MCP", f"同步完成：接入 {ok_n} 个，拒绝 {bad_n} 个")
+                            except Exception as exc:
+                                messagebox.showerror("MCP", f"同步失败：{exc}")
+                            refresh_settings()
+                        def _del():
+                            MCP_REGISTRY.remove_server(sname)
+                            refresh_settings()
+                        RButton(f, "开" if en else "关", _toggle, bg=P[0]["soft"],
+                                fg=P[0]["primary"], width=44, height=28).pack(side="left", padx=2)
+                        RButton(f, "同步", _sync, bg=P[0]["soft"],
+                                fg=P[0]["primary"], width=52, height=28).pack(side="left", padx=2)
+                        RButton(f, "删", _del, bg=P[0]["soft"],
+                                fg=P[0]["red"], width=38, height=28).pack(side="left", padx=2)
+                    row(mc, sname, sub, right=_srv_actions)
+            add_f = tk.Frame(pad, bg=P[0]["bg"]); add_f.pack(fill="x", pady=(8, 0))
+            m_name = tk.StringVar()
+            m_type = tk.StringVar(value="http")
+            m_target = tk.StringVar()
+            tk.Entry(add_f, textvariable=m_name, width=12).pack(side="left", padx=(0, 6))
+            tk.OptionMenu(add_f, m_type, "http", "stdio").pack(side="left", padx=(0, 6))
+            tk.Entry(add_f, textvariable=m_target, width=30).pack(side="left", padx=(0, 6), fill="x", expand=True)
+            def _add_mcp():
+                n = m_name.get().strip()
+                tr = m_type.get().strip()
+                tgt = m_target.get().strip()
+                try:
+                    if tr == "http":
+                        MCP_REGISTRY.upsert_server(n, "http", url=tgt)
+                    else:
+                        import shlex
+                        MCP_REGISTRY.upsert_server(n, "stdio", command=shlex.split(tgt))
+                    refresh_settings()
+                except Exception as exc:
+                    messagebox.showerror("MCP", str(exc))
+            RButton(add_f, "添加 MCP", _add_mcp, width=92, height=32).pack(side="left")
         elif cat == "Clash":
             mgr = clash_manager()
             if mgr is None:
@@ -1292,7 +1393,31 @@ def gui_main():
                 lambda v: set_remote_option("allow_screen_view", v)))
         tk.Label(pad, text="屏幕画面仅通过已配对的签名通道传输，不保存截图文件。",
                  font=F(9), fg=P[0]["sub"], bg=P[0]["bg"]).pack(
-                     anchor="w", padx=4, pady=(8, 4))
+                     anchor="w", padx=4, pady=(8, 8))
+        pc2pc = card(pad)
+        tk.Label(pc2pc, text="两台电脑实时远程（同局域网直连 · 免费 · 无需服务器）",
+                 font=F(12, True), fg=P[0]["ink"], bg=P[0]["card"]).pack(
+                     anchor="w", padx=18, pady=(14, 4))
+        tk.Label(pc2pc, text="输入另一台 AP 电脑的局域网地址（如 192.168.1.20:8765）和 16 位配对码，实时看桌面并回传鼠标键盘；手机端复用同一 /screen/stream 与 /input 协议。",
+                 font=F(9), fg=P[0]["sub"], bg=P[0]["card"],
+                 wraplength=680, justify="left").pack(anchor="w", padx=18, pady=(0, 8))
+        form = tk.Frame(pc2pc, bg=P[0]["card"])
+        form.pack(fill="x", padx=18, pady=(0, 14))
+        peer_addr = tk.StringVar(value=f"{host}:{LAN_PORT}")
+        peer_code = tk.StringVar(value="")
+        tk.Label(form, text="目标地址", font=F(9), fg=P[0]["sub"], bg=P[0]["card"]).pack(side="left")
+        tk.Entry(form, textvariable=peer_addr, width=20).pack(side="left", padx=(6, 12))
+        tk.Label(form, text="配对码", font=F(9), fg=P[0]["sub"], bg=P[0]["card"]).pack(side="left")
+        tk.Entry(form, textvariable=peer_code, width=20, show="*").pack(side="left", padx=(6, 12))
+        def _launch_remote():
+            try:
+                ap2_remote_desktop.open_remote_viewer(
+                    root, peer_addr.get(), peer_code.get(),
+                    on_error=lambda msg: messagebox.showerror("远程桌面", msg)
+                )
+            except Exception as exc:
+                messagebox.showerror("远程桌面", str(exc))
+        RButton(form, "连接并远程控制", _launch_remote, width=136, height=34).pack(side="left")
 
     def set_remote_option(key, value):
         pc_core.CFG[key] = bool(value)

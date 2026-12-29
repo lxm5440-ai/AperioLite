@@ -1,0 +1,129 @@
+# AP2 PC-to-PC & Mobile reusable remote desktop tests: python3 test_remote_desktop.py
+import json
+import math
+import threading
+import urllib.error
+import urllib.request
+from unittest import mock
+
+import ap2_gui
+import ap2_pc
+import ap2_remote_desktop
+import ap2_transport
+
+# 1. PhoneLink port must NOT conflict with LanServer (8765)
+assert ap2_gui.PAIR_PORT == 18766
+assert ap2_gui.PAIR_PORT != ap2_pc.LAN_PORT
+
+# 2. Coordinate mapping & clamping
+assert ap2_remote_desktop.map_normalized_to_pixel(0.0, 0.0, 1920, 1080) == (0, 0)
+assert ap2_remote_desktop.map_normalized_to_pixel(1.0, 1.0, 1920, 1080) == (1919, 1079)
+assert ap2_remote_desktop.map_normalized_to_pixel(0.5, 0.5, 1001, 501) == (500, 250)
+assert ap2_remote_desktop.map_normalized_to_pixel(-0.2, 1.5, 100, 100) == (0, 99)
+try:
+    ap2_remote_desktop.map_normalized_to_pixel(math.nan, 0.5, 100, 100)
+    raise AssertionError("NaN should raise ValueError")
+except ValueError:
+    pass
+
+# 3. Input event -> ap2_pc.execute (kind, text)
+assert ap2_remote_desktop.format_input_command(
+    {"type": "click", "x": 0.5, "y": 0.5}, 1001, 1001
+) == ("mouse", "click 500 500")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "click", "x": 0.0, "y": 1.0, "button": "right"}, 100, 200
+) == ("mouse", "right-click 0 199")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "click", "x": 0.5, "y": 0.5, "double": True}, 101, 101
+) == ("mouse", "double-click 50 50")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "drag", "x1": 0.0, "y1": 0.0, "x2": 1.0, "y2": 1.0}, 100, 100
+) == ("mouse", "drag 0 0 99 99")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "scroll", "x": 0.5, "y": 0.5, "delta": -3}, 101, 101
+) == ("mouse", "scroll -3 50 50")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "key", "key": "ctrl+c"}, 100, 100
+) == ("key", "ctrl+c")
+assert ap2_remote_desktop.format_input_command(
+    {"type": "text", "text": "hello 世界"}, 100, 100
+) == ("type-text", "hello 世界")
+
+# 4. MJPEG multipart stream parser (split across arbitrary byte boundaries)
+f1 = b"\xff\xd8FRAME1\xff\xd9"
+f2 = b"\xff\xd8FRAME2_LONGER\xff\xd9"
+raw_stream = (
+    b"--ap2frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(f1)).encode() + b"\r\n\r\n" + f1 + b"\r\n"
+    b"--ap2frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(f2)).encode() + b"\r\n\r\n" + f2 + b"\r\n"
+    b"--ap2frame--\r\n"
+)
+chunks = [raw_stream[i:i + 7] for i in range(0, len(raw_stream), 7)]
+parsed = list(ap2_remote_desktop.parse_mjpeg_chunks(iter(chunks)))
+assert parsed == [f1, f2], parsed
+
+# 5. Live loopback HMAC-v1 HTTP end-to-end test for /screen/meta & /input
+old_pair = ap2_pc.CFG.get("pair_code")
+old_view = ap2_pc.CFG.get("allow_screen_view")
+old_ctrl = ap2_pc.CFG.get("allow_phone_control")
+ap2_pc.CFG["pair_code"] = "TESTPAIR12345678"
+ap2_pc.CFG["allow_screen_view"] = True
+ap2_pc.CFG["allow_phone_control"] = True
+
+captured_cmds = []
+def fake_execute(kind, text, confirmed=False):
+    captured_cmds.append((kind, text, confirmed))
+    return True, f"ok:{kind}:{text}"
+
+server = ap2_transport.LanServer(("127.0.0.1", 0), ap2_transport.LanHandler)
+port = server.server_address[1]
+t = threading.Thread(target=server.serve_forever, daemon=True)
+t.start()
+
+try:
+    bad_client = ap2_remote_desktop.RemoteDesktopClient(f"127.0.0.1:{port}", "WRONG_CODE_00000")
+    try:
+        bad_client.send_input({"type": "click", "x": 0.5, "y": 0.5, "width": 1000, "height": 500})
+        raise AssertionError("Wrong pair code must be rejected")
+    except urllib.error.HTTPError as e:
+        assert e.code in (401, 403), e.code
+
+    good_client = ap2_remote_desktop.RemoteDesktopClient(f"127.0.0.1:{port}", "TESTPAIR12345678")
+    with mock.patch.object(ap2_pc, "execute", side_effect=fake_execute):
+        res = good_client.send_input({
+            "type": "click", "x": 0.5, "y": 0.5, "width": 1001, "height": 501
+        })
+        assert res["ok"] is True and res["kind"] == "mouse", res
+        assert captured_cmds == [("mouse", "click 500 250", False)], captured_cmds
+
+    # Permission gate: allow_phone_control=False -> 403
+    ap2_pc.CFG["allow_phone_control"] = False
+    try:
+        good_client.send_input({"type": "key", "key": "enter", "width": 100, "height": 100})
+        raise AssertionError("allow_phone_control=False must reject /input")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403, e.code
+
+    # Permission gate: allow_screen_view=False -> 403 on /screen/meta
+    ap2_pc.CFG["allow_screen_view"] = False
+    try:
+        good_client.get_meta()
+        raise AssertionError("allow_screen_view=False must reject /screen/meta")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403, e.code
+finally:
+    server.shutdown()
+    server.server_close()
+    if old_pair is None:
+        ap2_pc.CFG.pop("pair_code", None)
+    else:
+        ap2_pc.CFG["pair_code"] = old_pair
+    if old_view is None:
+        ap2_pc.CFG.pop("allow_screen_view", None)
+    else:
+        ap2_pc.CFG["allow_screen_view"] = old_view
+    if old_ctrl is None:
+        ap2_pc.CFG.pop("allow_phone_control", None)
+    else:
+        ap2_pc.CFG["allow_phone_control"] = old_ctrl
+
+print("test_remote_desktop ok")

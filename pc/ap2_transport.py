@@ -602,6 +602,78 @@ class LanHandler(BaseHTTPRequestHandler):
                 self._send(503, "电脑端缺少 Pillow，无法采集桌面")
             except Exception as exc:
                 self._send(503, "桌面采集失败（确认电脑有活动桌面）：" + str(exc)[:160])
+        elif path == "/screen/meta":
+            if not core.CFG.get("allow_screen_view", True):
+                self._send(403, "电脑端已关闭屏幕共享")
+                return
+            try:
+                from PIL import ImageGrab
+                w, h = ImageGrab.grab().size
+            except ImportError:
+                self._send(503, "电脑端缺少 Pillow，无法读取桌面分辨率")
+                return
+            except Exception as exc:
+                self._send(503, "桌面分辨率读取失败：" + str(exc)[:160])
+                return
+            meta = json.dumps({
+                "ok": True,
+                "width": int(w),
+                "height": int(h),
+                "allow_screen_view": bool(core.CFG.get("allow_screen_view", True)),
+                "allow_phone_control": bool(core.CFG.get("allow_phone_control", True)),
+                "host": platform.node(),
+            }, ensure_ascii=False).encode("utf-8")
+            self._send(200, meta, content_type="application/json; charset=utf-8")
+        elif path == "/screen/stream":
+            if not core.CFG.get("allow_screen_view", True):
+                self._send(403, "电脑端已关闭屏幕共享")
+                return
+            qs = parse_qs(urlparse(self.path).query)
+            try:
+                fps = max(1, min(24, int(qs.get("fps", ["10"])[0])))
+                quality = max(25, min(90, int(qs.get("q", ["55"])[0])))
+                max_w = max(480, min(1920, int(qs.get("w", ["1280"])[0])))
+            except Exception:
+                fps, quality, max_w = 10, 55, 1280
+            interval = 1.0 / float(fps)
+            try:
+                from io import BytesIO
+                from PIL import ImageGrab
+            except ImportError:
+                self._send(503, "电脑端缺少 Pillow，无法推送桌面视频流")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=ap2frame")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                while core.CFG.get("allow_screen_view", True):
+                    t0 = time.time()
+                    core.REMOTE_STATUS["screen_last_request"] = t0
+                    img = ImageGrab.grab().convert("RGB")
+                    if img.width > max_w:
+                        new_h = max(1, int(round(img.height * (max_w / float(img.width)))))
+                        img = img.resize((max_w, new_h))
+                    buf = BytesIO()
+                    img.save(buf, format="JPEG", quality=quality)
+                    frame = buf.getvalue()
+                    part = (
+                        b"--ap2frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(frame)).encode("ascii") + b"\r\n\r\n"
+                        + frame + b"\r\n"
+                    )
+                    self.wfile.write(part)
+                    self.wfile.flush()
+                    remain = interval - (time.time() - t0)
+                    if remain > 0:
+                        time.sleep(remain)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            except Exception:
+                pass
         else:
             self._send(404, "没有这个地址")
 
@@ -694,6 +766,35 @@ class LanHandler(BaseHTTPRequestHandler):
                 return
             if not self._body_hash_ok(hashlib.sha256(raw).hexdigest()):
                 self._send(400, "签名与正文对不上，未执行")
+                return
+            if path == "/input":
+                if not core.CFG.get("allow_phone_control", True):
+                    self._send(403, "电脑端已关闭远程控制")
+                    return
+                try:
+                    event = json.loads(raw or b"{}")
+                except Exception:
+                    self._send(400, "输入事件格式不对（要 JSON）")
+                    return
+                try:
+                    import ap2_remote_desktop
+                    if event.get("width") and event.get("height"):
+                        dw, dh = int(event["width"]), int(event["height"])
+                    else:
+                        from PIL import ImageGrab
+                        dw, dh = ImageGrab.grab().size
+                    kind, text = ap2_remote_desktop.format_input_command(event, dw, dh)
+                except ImportError:
+                    self._send(503, "电脑端缺少 Pillow，无法获取桌面坐标基准")
+                    return
+                except Exception as exc:
+                    self._send(400, "输入事件无效：" + str(exc)[:160])
+                    return
+                ok, result = core.execute(kind, text, False)
+                payload = json.dumps({"ok": ok, "kind": kind, "result": str(result)[:400]},
+                                     ensure_ascii=False).encode("utf-8")
+                self._send(200 if ok else 400, payload,
+                           content_type="application/json; charset=utf-8")
                 return
             if path == "/command":
                 if not core.CFG.get("allow_phone_control", True):
