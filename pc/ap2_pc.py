@@ -625,20 +625,35 @@ def fetch_queue():
 
 
 def push_queue(queue, sha):
-    body = encrypt(json.dumps(queue, ensure_ascii=False))
-    payload = {"message": "AP2 pc queue",
-               "content": base64.b64encode(body.encode()).decode()}
-    if sha:
-        payload["sha"] = sha
-    code, _ = http("PUT",
-                   "https://api.github.com/repos/%s/contents/%s"
-                   % (CFG["repo"], QUEUE_FILE),
-                   json.dumps(payload).encode(),
-                   {"Authorization": "Bearer " + CFG["token"],
-                    "Accept": "application/vnd.github+json",
-                    "Content-Type": "application/json"})
-    if code not in (200, 201):
-        raise RuntimeError("GitHub 上传失败 %s" % code)
+    # Contents API 是整文件 CAS 写入：手机端/另一台电脑同时更新队列时，
+    # 旧 sha 会收到 409。立即拉最新版本并按 id 合并后重试，避免等下一轮
+    # 轮询才补传；最多 3 次，持续冲突则交给外层退避，绝不盲目覆盖。
+    pending = json.loads(json.dumps(queue))
+    current_sha = sha
+    url = ("https://api.github.com/repos/%s/contents/%s"
+           % (CFG["repo"], QUEUE_FILE))
+    for attempt in range(3):
+        body = encrypt(json.dumps(pending, ensure_ascii=False))
+        payload = {"message": "AP2 pc queue",
+                   "content": base64.b64encode(body.encode()).decode()}
+        if current_sha:
+            payload["sha"] = current_sha
+        code, _ = http("PUT", url, json.dumps(payload).encode(),
+                       {"Authorization": "Bearer " + CFG["token"],
+                        "Accept": "application/vnd.github+json",
+                        "Content-Type": "application/json"})
+        if code in (200, 201):
+            # PUT 成功后旧 ETag/sha 已失效；下次读取必须拿服务端新版本。
+            _queue_cache.update(etag=None, queue=None, sha=None)
+            return
+        if code != 409:
+            raise RuntimeError("GitHub 上传失败 %s" % code)
+        # 竞争写入：清空条件缓存强制 GET 最新内容，再合并本机待写结果。
+        _queue_cache.update(etag=None, queue=None, sha=None)
+        latest, latest_sha = fetch_queue()
+        pending = merge(pending, latest)
+        current_sha = latest_sha
+    raise RuntimeError("GitHub 队列连续发生并发更新，已保留本地结果并等待重试")
 
 
 def merge(local, remote):
