@@ -17,4 +17,11 @@ assert 'btns.grid_columnconfigure(1, weight=1)' in clash_ui
 assert '("开系统代理", "proxy-on")' not in clash_ui
 assert '("关系统代理", "proxy-off")' not in clash_ui
 
+# Status text must inspect the live OS proxy state, not only AP's ownership flag.
+clash_source = (Path(__file__).resolve().parent / "clash_pc.py").read_text(encoding="utf-8")
+status_method = clash_source.split("    def status(self):", 1)[1].split("    def test_connectivity", 1)[0]
+assert 'self.proxy_store.read()' in status_method
+assert '状态暂不可读取' in status_method
+assert '由 Windows/其他程序设置' in status_method
+
 print("test_clash_pc ok")
