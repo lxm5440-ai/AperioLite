@@ -1126,15 +1126,9 @@ def execute(kind, text, confirmed=False):
     kind = (kind or "").strip()
     text = text or ""
     try:
-        if kind == "agent-chat":
-            # 手机 PC 对话页的自然语言消息交给电脑端正式 AP 模型代理，
-            # 由模型按需调用电脑工具；不再误送进 shell/自然指令解析。
-            from ap2_gui import execute_device_chat
-            ok, result = execute_device_chat(text)
-        else:
-            if kind in CONFIRM_REQUIRED and not confirmed:
-                return False, "%s未在 AP2 确认，已拒绝" % CONFIRM_REQUIRED[kind]
-            ok, result = _execute_inner(kind, text, bool(confirmed))
+        if kind in CONFIRM_REQUIRED and not confirmed:
+            return False, "%s未在 AP2 确认，已拒绝" % CONFIRM_REQUIRED[kind]
+        ok, result = _execute_inner(kind, text, bool(confirmed))
         _ctx_record(kind, text, ok, result)
     except subprocess.TimeoutExpired:
         ok, result = False, "执行超时，已停止（%s）" % kind
