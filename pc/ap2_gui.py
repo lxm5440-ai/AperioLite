@@ -13,6 +13,7 @@ import ap2_discovery
 import hmac
 import ap2_mcp
 import ap2_updater
+import ap2_hotkey
 import ap2_remote_desktop
 from ap2_pc import (LAN_PORT, REMOTE_STATUS, VERSION, clash_manager,
                     execute, start_remote_background)
@@ -716,6 +717,8 @@ def gui_main():
     # 所有隐藏状态均保留当前进程与手机遥控后台服务。
     tray = {"icon": None}
     mini = {"window": None, "drag": None, "moved": False}
+    fully_hidden = [False]
+    global_hotkey = [None]
 
     def _tray_image():
         from PIL import Image, ImageDraw
@@ -735,6 +738,7 @@ def gui_main():
                 pass
 
     def _restore_window():
+        fully_hidden[0] = False
         _close_mini()
         root.deiconify()
         root.state("normal")
@@ -760,6 +764,8 @@ def gui_main():
     def _tray_exit(icon=None, item=None):
         def _quit():
             _close_mini()
+            if global_hotkey[0] is not None:
+                global_hotkey[0].stop()
             if tray["icon"] is not None:
                 try:
                     tray["icon"].stop()
@@ -779,6 +785,7 @@ def gui_main():
                 pystray.MenuItem("检查更新", lambda icon, item: root.after(0, check_pc_update)),
                 pystray.MenuItem("最小化到任务栏", _tray_minimize),
                 pystray.MenuItem("显示迷你悬浮图标", _tray_mini),
+                pystray.MenuItem("彻底隐藏（Ctrl+Alt+Shift+A）", lambda icon, item: root.after(0, hide_completely)),
                 pystray.MenuItem("隐藏到系统托盘", lambda icon, item: root.after(0, hide_to_tray)),
                 pystray.MenuItem("退出 AP电脑端", _tray_exit))
             tray["icon"] = pystray.Icon(
@@ -792,10 +799,41 @@ def gui_main():
             return False
 
     def hide_to_tray():
+        fully_hidden[0] = False
         if not _ensure_tray():
             return
         _close_mini()
         root.withdraw()
+
+    def hide_completely():
+        # No taskbar window, tray icon, or floating AP badge remains.
+        # The registered OS hotkey is the sole way back while hidden.
+        if global_hotkey[0] is None or not global_hotkey[0].registered:
+            messagebox.showwarning(
+                "无法彻底隐藏",
+                "全局快捷键未成功注册。请先释放 Ctrl+Alt+Shift+A，避免 AP 隐藏后无法找回。")
+            return
+        fully_hidden[0] = True
+        _close_mini()
+        if tray["icon"] is not None:
+            try:
+                tray["icon"].stop()
+            except Exception:
+                pass
+            tray["icon"] = None
+        root.withdraw()
+
+    def toggle_hidden_mode():
+        if fully_hidden[0]:
+            _restore_window()
+        else:
+            hide_completely()
+
+    def _global_hotkey_callback():
+        try:
+            root.after(0, toggle_hidden_mode)
+        except Exception:
+            pass
 
     def show_mini():
         _close_mini()
@@ -852,6 +890,7 @@ def gui_main():
         def _context(event):
             menu = tk.Menu(win, tearoff=0)
             menu.add_command(label="打开 AP电脑端", command=_restore_window)
+            menu.add_command(label="彻底隐藏（Ctrl+Alt+Shift+A）", command=hide_completely)
             menu.add_command(label="隐藏到系统托盘", command=hide_to_tray)
             menu.add_command(label="退出 AP电脑端", command=_tray_exit)
             menu.tk_popup(event.x_root, event.y_root)
@@ -864,6 +903,11 @@ def gui_main():
 
     root.protocol("WM_DELETE_WINDOW", hide_to_tray)
     root.bind_all("<Control-Shift-m>", lambda event: show_mini())
+    root.bind_all("<Control-Alt-Shift-a>", lambda event: toggle_hidden_mode())
+    def _cleanup_hotkey(event):
+        if event.widget is root and global_hotkey[0] is not None:
+            global_hotkey[0].stop()
+    root.bind("<Destroy>", _cleanup_hotkey, add="+")
 
     def F(size, bold=False):
         return (FONT, size, "bold") if bold else (FONT, size)
@@ -1027,6 +1071,8 @@ def gui_main():
     model_btn = RButton(top, "", lambda: show_view("settings"), bg=P[0]["soft"],
                         fg=P[0]["primary"], size=11, width=230, height=34)
     model_btn.pack(side="left")
+    RButton(top, "彻底隐藏", hide_completely, bg=P[0]["soft"],
+            fg=P[0]["primary"], size=10, width=92, height=34).pack(side="right")
     def refresh_model_btn():
         model_btn.text = f"{cfg.get('model') or '未选模型'}  切换"
         model_btn.draw()
@@ -1651,6 +1697,8 @@ def gui_main():
                 root.destroy()
         root.after(900, grab)
     entry.focus()
+    global_hotkey[0] = ap2_hotkey.GlobalHotkey(_global_hotkey_callback)
+    global_hotkey[0].start()
     root.mainloop()
 
 # 兼容用户/桌面快捷方式误直接启动 ap2_gui.py：统一回到 ap2_pc.py
