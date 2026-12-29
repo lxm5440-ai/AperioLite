@@ -37,6 +37,8 @@ MEM = DATA_DIR / "ap_pc_memory.json"
 CHATS = DATA_DIR / "ap_pc_chats.json"
 DEVICE_CHATS = DATA_DIR / "ap_pc_device_chats.json"
 _DEVICE_CHAT_LOCK = threading.Lock()
+_DEVICE_CHAT_PENDING = {}
+_DEVICE_CHAT_CONFIRM_PREFIX = "AP2_CONFIRM_REQUIRED:"
 MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
 # 兼容便携版：首次升级到安装版时迁移原程序目录中的本地数据。
 for _name in ("ap_pc_config.json", "ap_pc_memory.json",
@@ -464,7 +466,8 @@ def normalize_tool_args(name, raw):
 
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
               confirm_payment=lambda what: False,
-              on_decision=lambda dec: None):
+              on_decision=lambda dec: None,
+              on_confirmation=lambda item: None):
     last_user = next((m.get("content", "") for m in reversed(history)
                       if m.get("role") == "user"), "")
     catalog = all_catalog_tools(cfg)
@@ -518,6 +521,16 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
             elif missing:
                 result = "缺少必填参数：" + "、".join(missing) + "；请从当前请求和对话上下文补齐，不能猜值；无法补齐时向用户追问"
             elif (any(w in blob for w in PAY_WORDS) or risk == ap2_discovery.RISK_CONFIRM) and not confirm_payment(blob[:160]):
+                # Phone-linked AP must stop at the exact tool call and return a
+                # one-time approval token; do not continue to later tool calls.
+                if on_confirmation is not None:
+                    on_confirmation({
+                        "name": name,
+                        "args": json.loads(json.dumps(args, ensure_ascii=False)),
+                        "is_mcp": bool(is_mcp),
+                        "description": blob[:240],
+                    })
+                    return "AP2_CONFIRM_REQUIRED"
                 result = "高风险或付款类操作需要用户确认，未执行"
             elif TOOL_GROUP.get(name) and not cfg.get("tools", {}).get(TOOL_GROUP[name], True):
                 result = "这个工具已在设置里关掉，未调用"
@@ -681,9 +694,7 @@ def _round_rect(cv, x1, y1, x2, y2, r, **kw):
 
 
 def execute_device_chat(text):
-    """手机连接 PC 后的自然语言对话入口；复用 PC 正式模型/工具代理。
-    独立保存设备会话，不污染桌面端当前聊天页；串行执行以保护上下文。
-    """
+    """手机连接 PC 后的自然语言对话入口；高风险工具停在一次性确认闸门。"""
     prompt = str(text or "").strip()
     if not prompt:
         return False, "消息是空的，没有发送"
@@ -699,27 +710,71 @@ def execute_device_chat(text):
                    m.get("role") in ("user", "assistant") and
                    isinstance(m.get("content"), str)]
         history.append({"role": "user", "content": prompt})
-        decision = [None]
+        pending_action = [None]
         try:
             answer = run_agent(
                 cfg, history,
                 confirm_payment=lambda _what: False,
-                on_decision=lambda item: decision.__setitem__(0, item))
+                on_decision=lambda item: None,
+                on_confirmation=lambda item: pending_action.__setitem__(0, item))
         except Exception as exc:
             return False, "电脑端 AP 对话失败：" + str(exc)[:500]
+        if pending_action[0] is not None:
+            token = secrets.token_urlsafe(18)
+            _DEVICE_CHAT_PENDING[token] = {
+                **pending_action[0],
+                "expires_at": time.time() + 180,
+            }
+            what = pending_action[0].get("description", "一项高风险操作")
+            history.append({"role": "assistant",
+                            "content": "这项操作需要你在手机上确认；尚未执行。"})
+            save_json(DEVICE_CHATS, history[-40:])
+            return True, _DEVICE_CHAT_CONFIRM_PREFIX + json.dumps(
+                {"id": token, "what": what}, ensure_ascii=False)
         answer = str(answer or "").strip()
-        if decision[0] is not None:
-            options = getattr(decision[0], "options", []) or []
-            if options:
-                answer += ("\n\n需要你决定：\n" + "\n".join(
-                    "%d. %s — %s" % (i + 1, getattr(opt, "label", "选项"),
-                                     getattr(opt, "effect", ""))
-                    for i, opt in enumerate(options[:4])))
         if not answer:
             answer = "电脑端 AP 已处理，但没有返回文字内容。"
         history.append({"role": "assistant", "content": answer})
         save_json(DEVICE_CHATS, history[-40:])
         return True, answer
+
+
+def confirm_device_chat(token):
+    """Consume one approval token and execute only the exact pending tool call."""
+    key = str(token or "").strip()
+    with _DEVICE_CHAT_LOCK:
+        pending = _DEVICE_CHAT_PENDING.pop(key, None)
+        if not pending:
+            return False, "确认已失效或已经使用；电脑没有执行，请重新发起操作"
+        if time.time() > float(pending.get("expires_at") or 0):
+            return False, "确认已过期；电脑没有执行，请重新发起操作"
+        name = str(pending.get("name") or "")
+        args = pending.get("args") if isinstance(pending.get("args"), dict) else {}
+        is_mcp = bool(pending.get("is_mcp"))
+        try:
+            if TOOL_GROUP.get(name) and not load_cfg().get("tools", {}).get(
+                    TOOL_GROUP[name], True):
+                return False, "该工具已在电脑端设置中关闭，未执行"
+            if is_mcp:
+                if not MCP_REGISTRY.has_tool(name):
+                    return False, "原 MCP 工具已不可用，未执行"
+                result = MCP_REGISTRY.call_tool(name, args)
+            else:
+                handler = DISPATCH.get(name)
+                if handler is None:
+                    return False, "原操作工具已不可用，未执行"
+                result = handler(args)
+            result_text = str(result or "操作已执行")
+            history = load_json(DEVICE_CHATS, [])
+            if not isinstance(history, list):
+                history = []
+            history.append({"role": "assistant",
+                            "content": "已确认并执行「%s」：%s" %
+                                       (name, result_text[:3000])})
+            save_json(DEVICE_CHATS, history[-40:])
+            return True, "已确认并执行「%s」：%s" % (name, result_text[:3000])
+        except Exception as exc:
+            return False, "确认后执行失败：%s" % str(exc)[:400]
 
 def gui_main():
     import tkinter as tk
