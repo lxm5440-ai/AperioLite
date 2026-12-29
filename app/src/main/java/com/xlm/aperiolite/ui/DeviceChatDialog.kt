@@ -197,10 +197,12 @@ fun DeviceChatDialog(
     }
 
     fun sendFileMsg(localName: String, localPath: String, localSize: Long,
-                    existingId: String? = null, caption: String = "") {
+                    existingId: String? = null, caption: String = "",
+                    onComplete: (() -> Unit)? = null) {
         val file = File(localPath)
         if (!file.exists()) {
             Toast.makeText(ctx, "本地附件文件已不存在，无法发送", Toast.LENGTH_SHORT).show()
+            onComplete?.invoke()
             return
         }
         val msgId = existingId ?: UUID.randomUUID().toString()
@@ -224,7 +226,7 @@ fun DeviceChatDialog(
             DeviceChatStore.updateStatus(ctx, peer.id, msgId, DeviceMsgStatus.SENDING)
         }
         refreshMessages()
-        AppExecutors.launch {
+        val queued = AppExecutors.launch("device-file-upload") {
             val (ok, err) = DeviceLink.uploadFile(ctx, store, peer, Uri.fromFile(file))
             DeviceChatStore.updateStatus(
                 ctx, peer.id, msgId,
@@ -238,7 +240,14 @@ fun DeviceChatDialog(
                     if (ok) "附件已送达对方" else "附件发送失败"
                 }
                 refreshMessages()
+                onComplete?.invoke()
             }
+        }
+        if (!queued) {
+            DeviceChatStore.updateStatus(ctx, peer.id, msgId, DeviceMsgStatus.FAILED)
+            statusTip = "后台任务繁忙，附件未排入发送队列，可重试"
+            refreshMessages()
+            onComplete?.invoke()
         }
     }
 
@@ -630,10 +639,18 @@ fun DeviceChatDialog(
                                 pendingAttachments = emptyList()
                                 val caption = draft.trim()
                                 draft = ""
-                                attachments.forEachIndexed { index, attachment ->
+                                fun sendNext(index: Int) {
+                                    if (index >= attachments.size) {
+                                        statusTip = "附件发送队列已处理；失败项可单独重试"
+                                        return
+                                    }
+                                    val attachment = attachments[index]
                                     sendFileMsg(attachment.name, attachment.path,
-                                        attachment.size, caption = if (index == 0) caption else "")
+                                        attachment.size,
+                                        caption = if (index == 0) caption else "",
+                                        onComplete = { sendNext(index + 1) })
                                 }
+                                sendNext(0)
                                 return@Button
                             }
                             val isNaturalCommand =
