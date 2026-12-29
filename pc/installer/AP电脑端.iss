@@ -1,5 +1,5 @@
 #define MyAppName "AP电脑端"
-#define MyAppVersion "2.5"
+#define MyAppVersion "2.6"
 #define MyAppPublisher "AperioLite"
 #define MyAppExeName "AP2-PC.exe"
 
