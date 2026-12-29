@@ -22,7 +22,7 @@ try:
 except Exception:
     clash_pc = None
 
-VERSION = "2.3"
+VERSION = "2.4"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 
 PC_VERSION = VERSION
@@ -209,7 +209,9 @@ def run_cmd(cmd, timeout=20, input_text=None, shell=False, cwd=None,
         env.update(env_extra)
     kwargs = {}
     if IS_WIN:
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(
@@ -1014,7 +1016,8 @@ def _execute_inner(kind, text, confirmed):
             # 睡眠命令要等唤醒才返回，只能发出不等结果，文案明说未确认
             subprocess.Popen(
                 "rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
-                shell=True)
+                shell=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return True, "已请求电脑睡眠（未确认已睡着）"
         if IS_MAC:
             if kind == "lock":

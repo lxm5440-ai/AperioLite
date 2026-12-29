@@ -277,7 +277,7 @@ def _init_message(req_id: int = 1) -> Dict[str, Any]:
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "AperioLite-PC", "version": "2.3"},
+            "clientInfo": {"name": "AperioLite-PC", "version": "2.4"},
         },
     }
 

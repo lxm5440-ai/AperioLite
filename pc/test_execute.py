@@ -1,8 +1,8 @@
-# v2.3 工具+遥控执行冒烟测试
+# v2.4 工具+遥控执行冒烟测试
 import ap2_gui as gui
 import ap2_pc as pc
 
-assert pc.VERSION == "2.3"
+assert pc.VERSION == "2.4"
 assert "智谱 GLM" in gui.PRESETS
 info = gui.tool_system_info()
 assert isinstance(info, str) and info
@@ -26,7 +26,7 @@ for kind, text in [("ping", ""), ("status", ""), ("help", ""),
     assert ok and r and "暂不支持" not in r, (kind, r)
 import json as _json
 caps = _json.loads(pc.execute("capabilities", "")[1])
-assert caps["version"] == "2.3" and len(caps["confirm_required"]) == 14
+assert caps["version"] == "2.4" and len(caps["confirm_required"]) == 14
 # 确认闸门：删除/危险 shell 未确认必须拒绝
 ok, r = pc.execute("delete-file", "x.txt", False)
 assert not ok and "确认" in r

@@ -346,7 +346,9 @@ def _do_notify(text):
         subprocess.Popen(
             ["powershell", "-NoProfile", "-STA", "-Command", script],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd=core.home_dir())
+            cwd=core.home_dir(),
+            **({"creationflags": subprocess.CREATE_NO_WINDOW}
+               if core.IS_WIN else {}))
         return True, "已在电脑右下角弹出通知：%s" % title
     if core.IS_MAC:
         rc, out = core.run_cmd(["osascript", "-e",
