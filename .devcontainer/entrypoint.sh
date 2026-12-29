@@ -19,13 +19,30 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2
   export DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID
 fi
 
-# VNC 密码文件不存在或为空都重新生成（旧版生成过 0 字节文件）
+# VNC 密码不再使用仓库公开的固定 vscode。
+# 首次启动生成随机 8 位密码（TigerVNC 传统认证只使用前 8 位），
+# 保存到仅当前用户可读的文件；也可通过 Codespaces secret AP2_VNC_PASSWORD 指定。
+VNC_PASSWORD_FILE="$HOME/.vnc/password.txt"
+if [ ! -s "$VNC_PASSWORD_FILE" ]; then
+  if [ -n "${AP2_VNC_PASSWORD:-}" ]; then
+    VNC_PASSWORD="$AP2_VNC_PASSWORD"
+    if [ "${#VNC_PASSWORD}" -lt 8 ]; then
+      log "错误：AP2_VNC_PASSWORD 至少需要 8 个字符"
+      exit 1
+    fi
+    VNC_PASSWORD="${VNC_PASSWORD:0:8}"
+  else
+    VNC_PASSWORD="$(/usr/bin/python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(8)))')"
+  fi
+  (umask 077; printf '%s\n' "$VNC_PASSWORD" > "$VNC_PASSWORD_FILE")
+fi
 if [ ! -s "$HOME/.vnc/passwd" ]; then
-  if printf 'vscode\n' | vncpasswd -f > "$HOME/.vnc/passwd.tmp" 2>>"$LOG" \
+  if vncpasswd -f < "$VNC_PASSWORD_FILE" > "$HOME/.vnc/passwd.tmp" 2>>"$LOG" \
      && [ -s "$HOME/.vnc/passwd.tmp" ]; then
     mv "$HOME/.vnc/passwd.tmp" "$HOME/.vnc/passwd"
     chmod 600 "$HOME/.vnc/passwd"
-    log "VNC 密码已生成"
+    chmod 600 "$VNC_PASSWORD_FILE"
+    log "VNC 随机密码已生成；使用 cat ~/.vnc/password.txt 查看（不会写入日志）"
   else
     rm -f "$HOME/.vnc/passwd.tmp"
     log "错误：VNC 密码生成失败，看 $LOG 上面的报错"
