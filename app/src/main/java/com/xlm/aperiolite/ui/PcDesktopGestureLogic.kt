@@ -28,11 +28,20 @@ internal object PcDesktopGestureLogic {
         val drawH = imageHeight * fit
         val left = (viewWidth - drawW) / 2f
         val top = (viewHeight - drawH) / 2f
-        if (sourceX !in left..(left + drawW) ||
-            sourceY !in top..(top + drawH)) return null
+
+        // Transform arithmetic can move an exact image-edge coordinate a
+        // fraction of a pixel outside the fitted bounds. Accept only this
+        // sub-pixel rounding error, then clamp to the actual image rectangle.
+        val edgeTolerance = 0.5f
+        if (sourceX < left - edgeTolerance ||
+            sourceX > left + drawW + edgeTolerance ||
+            sourceY < top - edgeTolerance ||
+            sourceY > top + drawH + edgeTolerance) return null
+        val boundedX = sourceX.coerceIn(left, left + drawW)
+        val boundedY = sourceY.coerceIn(top, top + drawH)
         return Pair(
-            (((sourceX - left) / drawW) * 10000).roundToInt().coerceIn(0, 10000),
-            (((sourceY - top) / drawH) * 10000).roundToInt().coerceIn(0, 10000)
+            (((boundedX - left) / drawW) * 10000).roundToInt().coerceIn(0, 10000),
+            (((boundedY - top) / drawH) * 10000).roundToInt().coerceIn(0, 10000)
         )
     }
 
