@@ -886,7 +886,9 @@ object PcRelay {
         // 没设连接码不走局域网：否则同网任何设备冒充电脑都能
         // 收到命令并回假成功。没码就落到云端中转（有密钥校验）
         if (store.pcPairCode.isEmpty()) return null
-        val client = SharedHttp.client(SharedHttp.Timeouts.LAN_PC)
+        val timeoutPreset = if (kind == "agent-chat")
+            SharedHttp.Timeouts.LAN_PC_CHAT else SharedHttp.Timeouts.LAN_PC
+        val client = SharedHttp.client(timeoutPreset)
             .newBuilder().followRedirects(false).followSslRedirects(false).build()
         // 签名请求构造：返回 builder to nonce（验响应签名用）
         fun signedReq(path: String, method: String,
