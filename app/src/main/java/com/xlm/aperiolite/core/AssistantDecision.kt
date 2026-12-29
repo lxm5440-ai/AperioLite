@@ -69,6 +69,20 @@ object AssistantDecision {
     }
 
 
+    /**
+     * 流式气泡只展示决策卡之前的正文。模型可能把协议标记拆成多个
+     * chunk；未凑齐 OPEN 的后缀也暂存隐藏，避免把半截标记/JSON闪到屏幕。
+     */
+    fun visibleStreamingBody(text: String): String {
+        val markerAt = text.indexOf(OPEN)
+        if (markerAt >= 0) return text.substring(0, markerAt)
+        var hold = 0
+        for (size in 1 until OPEN.length) {
+            if (text.endsWith(OPEN.substring(0, size))) hold = size
+        }
+        return if (hold > 0) text.dropLast(hold) else text
+    }
+
     fun parse(text: String): Parsed? {
         val start = text.lastIndexOf(OPEN)
         if (start < 0) return null
