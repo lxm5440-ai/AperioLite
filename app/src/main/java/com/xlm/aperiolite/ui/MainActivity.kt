@@ -10356,62 +10356,70 @@ class MainActivity : ComponentActivity() {
                         Image(bitmap = desktopBitmap.asImageBitmap(),
                             contentDescription = "电脑桌面，单击、双击、长按右键、拖拽、滚动和移动鼠标",
                             modifier = Modifier.fillMaxSize()
-                                .pointerInput(desktopBitmap, screenClickButton) {
+                                .graphicsLayer {
+                                    scaleX = desktopZoom
+                                    scaleY = desktopZoom
+                                    translationX = desktopPanX
+                                    translationY = desktopPanY
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                                }
+                                .pointerInput(desktopBitmap, desktopZoom) {
+                                    detectTransformGestures { centroid, pan, zoomChange, _ ->
+                                        val nextZoom = (desktopZoom * zoomChange).coerceIn(1f, 5f)
+                                        val factor = nextZoom / desktopZoom
+                                        val cx = size.width / 2f
+                                        val cy = size.height / 2f
+                                        val fx = centroid.x - cx
+                                        val fy = centroid.y - cy
+                                        val nextX = (desktopPanX + fx) * factor - fx + pan.x
+                                        val nextY = (desktopPanY + fy) * factor - fy + pan.y
+                                        val bounded = PcDesktopGestureLogic.clampPan(
+                                            nextX, nextY, nextZoom, size.width, size.height,
+                                            desktopBitmap.width, desktopBitmap.height)
+                                        desktopZoom = nextZoom
+                                        desktopPanX = bounded.first
+                                        desktopPanY = bounded.second
+                                    }
+                                }
+                                .pointerInput(desktopBitmap, screenClickButton, desktopZoom,
+                                    desktopPanX, desktopPanY) {
                                     detectTapGestures(
                                         onDoubleTap = { point ->
-                                            val scale = minOf(
-                                                size.width.toFloat() / desktopBitmap.width,
-                                                size.height.toFloat() / desktopBitmap.height)
-                                            val drawW = desktopBitmap.width * scale
-                                            val drawH = desktopBitmap.height * scale
-                                            val left = (size.width - drawW) / 2f
-                                            val top = (size.height - drawH) / 2f
-                                            if (point.x in left..(left + drawW) &&
-                                                point.y in top..(top + drawH)) {
-                                                val nx = (((point.x - left) / drawW) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
-                                                val ny = (((point.y - top) / drawH) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
+                                            val mapped = PcDesktopGestureLogic.mapPoint(
+                                                point.x, point.y, size.width, size.height,
+                                                desktopBitmap.width, desktopBitmap.height,
+                                                desktopZoom, desktopPanX, desktopPanY)
+                                            if (mapped != null) {
+                                                val nx = mapped.first
+                                                val ny = mapped.second
                                                 sendPcCommand("mouse",
                                                     "double-tap-rel $nx $ny $screenClickButton", true)
                                             }
                                         },
                                         onTap = { point ->
-                                            val scale = minOf(
-                                                size.width.toFloat() / desktopBitmap.width,
-                                                size.height.toFloat() / desktopBitmap.height)
-                                            val drawW = desktopBitmap.width * scale
-                                            val drawH = desktopBitmap.height * scale
-                                            val left = (size.width - drawW) / 2f
-                                            val top = (size.height - drawH) / 2f
-                                            if (point.x in left..(left + drawW) &&
-                                                point.y in top..(top + drawH)) {
-                                                val nx = (((point.x - left) / drawW) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
-                                                val ny = (((point.y - top) / drawH) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
+                                            val mapped = PcDesktopGestureLogic.mapPoint(
+                                                point.x, point.y, size.width, size.height,
+                                                desktopBitmap.width, desktopBitmap.height,
+                                                desktopZoom, desktopPanX, desktopPanY)
+                                            if (mapped != null) {
+                                                val nx = mapped.first
+                                                val ny = mapped.second
                                                 sendPcCommand("mouse", "tap-rel $nx $ny $screenClickButton", true)
                                             }
                                         },
                                         onLongPress = { point ->
-                                            val scale = minOf(
-                                                size.width.toFloat() / desktopBitmap.width,
-                                                size.height.toFloat() / desktopBitmap.height)
-                                            val drawW = desktopBitmap.width * scale
-                                            val drawH = desktopBitmap.height * scale
-                                            val left = (size.width - drawW) / 2f
-                                            val top = (size.height - drawH) / 2f
-                                            if (point.x in left..(left + drawW) &&
-                                                point.y in top..(top + drawH)) {
-                                                val nx = (((point.x - left) / drawW) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
-                                                val ny = (((point.y - top) / drawH) * 10000)
-                                                    .roundToInt().coerceIn(0, 10000)
+                                            val mapped = PcDesktopGestureLogic.mapPoint(
+                                                point.x, point.y, size.width, size.height,
+                                                desktopBitmap.width, desktopBitmap.height,
+                                                desktopZoom, desktopPanX, desktopPanY)
+                                            if (mapped != null) {
+                                                val nx = mapped.first
+                                                val ny = mapped.second
                                                 sendPcCommand("mouse", "tap-rel $nx $ny right", true)
                                             }
                                         })
                                 }
-                                .pointerInput(desktopBitmap, screenGestureMode) {
+                                .pointerInput(desktopBitmap, screenGestureMode, desktopZoom, desktopPanX, desktopPanY) {
                                     var startX = 0f
                                     var startY = 0f
                                     var endX = 0f
@@ -10631,7 +10639,7 @@ class MainActivity : ComponentActivity() {
                                     .background(Color(0x99000000))
                                     .clickable { showScreenFullscreen = false }
                                     .padding(horizontal = 18.dp, vertical = 10.dp))
-                            Text("点按左键 · 长按右键 · 上下滑动滚动",
+                            Text("单指操作鼠标 · 双指捏合缩放 · 双指拖动画面",
                                 color = Color.White, fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 8.dp)
                                     .background(Color(0x88000000),
