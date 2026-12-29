@@ -37,6 +37,9 @@ MEM = DATA_DIR / "ap_pc_memory.json"
 CHATS = DATA_DIR / "ap_pc_chats.json"
 DEVICE_CHATS = DATA_DIR / "ap_pc_device_chats.json"
 _DEVICE_CHAT_LOCK = threading.Lock()
+_DEVICE_CHAT_CANCEL_LOCK = threading.Lock()
+_DEVICE_CHAT_ACTIVE = {}
+_DEVICE_CHAT_CANCELLED = {}
 _DEVICE_CHAT_PENDING = {}
 _DEVICE_CHAT_CONFIRM_PREFIX = "AP2_CONFIRM_REQUIRED:"
 MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
@@ -467,7 +470,8 @@ def normalize_tool_args(name, raw):
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
               confirm_payment=lambda what: False,
               on_decision=lambda dec: None,
-              on_confirmation=None):
+              on_confirmation=None,
+              cancel_event=None):
     last_user = next((m.get("content", "") for m in reversed(history)
                       if m.get("role") == "user"), "")
     catalog = all_catalog_tools(cfg)
@@ -480,6 +484,8 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
         streamed[0] = True
         on_delta(ap2_decision.strip_decision_markers_for_stream(text))
     for _ in range(20):
+        if cancel_event is not None and cancel_event.is_set():
+            return "电脑端任务已停止；未继续后续模型步骤。"
         try:
             m = chat_api_stream(cfg, msgs, delta, tools_override=active_tools)
         except Exception:
@@ -493,6 +499,8 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
                 if dec is not None:
                     on_decision(dec)
                 return clean
+        if cancel_event is not None and cancel_event.is_set():
+            return "电脑端任务已停止；未继续后续模型步骤。"
         calls = m.get("tool_calls") or []
         if not calls:
             clean, dec = ap2_decision.extract_decision(m.get("content") or "")
@@ -501,6 +509,8 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
             return clean
         msgs.append(m)
         for c in calls:
+            if cancel_event is not None and cancel_event.is_set():
+                return "电脑端任务已停止；未继续后续工具调用。"
             name = c["function"]["name"]
             on_status(f"正在用工具：{name}")
             args, missing, arg_error = normalize_tool_args(
@@ -693,50 +703,88 @@ def _round_rect(cv, x1, y1, x2, y2, r, **kw):
     return cv.create_polygon(pts, smooth=True, **kw)
 
 
-def execute_device_chat(text):
-    """手机连接 PC 后的自然语言对话入口；高风险工具停在一次性确认闸门。"""
+def execute_device_chat(text, request_id=None):
+    """手机连接 PC 后的自然语言对话入口；支持任务号取消与一次性确认。"""
     prompt = str(text or "").strip()
     if not prompt:
         return False, "消息是空的，没有发送"
     cfg = load_cfg()
     if not cfg.get("api_key"):
         return False, "电脑端尚未配置模型密钥，请先在 AP 设置里完成模型配置"
-    with _DEVICE_CHAT_LOCK:
-        history = load_json(DEVICE_CHATS, [])
-        if not isinstance(history, list):
-            history = []
-        history = [m for m in history[-38:]
-                   if isinstance(m, dict) and
-                   m.get("role") in ("user", "assistant") and
-                   isinstance(m.get("content"), str)]
-        history.append({"role": "user", "content": prompt})
-        pending_action = [None]
-        try:
-            answer = run_agent(
-                cfg, history,
-                confirm_payment=lambda _what: False,
-                on_decision=lambda item: None,
-                on_confirmation=lambda item: pending_action.__setitem__(0, item))
-        except Exception as exc:
-            return False, "电脑端 AP 对话失败：" + str(exc)[:500]
-        if pending_action[0] is not None:
-            token = secrets.token_urlsafe(18)
-            _DEVICE_CHAT_PENDING[token] = {
-                **pending_action[0],
-                "expires_at": time.time() + 180,
-            }
-            what = pending_action[0].get("description", "一项高风险操作")
-            history.append({"role": "assistant",
-                            "content": "这项操作需要你在手机上确认；尚未执行。"})
+    task_id = str(request_id or secrets.token_urlsafe(12))
+    cancel_event = threading.Event()
+    with _DEVICE_CHAT_CANCEL_LOCK:
+        now = time.time()
+        for old_id, at in list(_DEVICE_CHAT_CANCELLED.items()):
+            if now - at > 600:
+                _DEVICE_CHAT_CANCELLED.pop(old_id, None)
+        if task_id in _DEVICE_CHAT_CANCELLED:
+            _DEVICE_CHAT_CANCELLED.pop(task_id, None)
+            return False, "电脑端任务已收到停止请求，未开始执行"
+        _DEVICE_CHAT_ACTIVE[task_id] = cancel_event
+    try:
+        with _DEVICE_CHAT_LOCK:
+            history = load_json(DEVICE_CHATS, [])
+            if not isinstance(history, list):
+                history = []
+            history = [m for m in history[-38:]
+                       if isinstance(m, dict) and
+                       m.get("role") in ("user", "assistant") and
+                       isinstance(m.get("content"), str)]
+            history.append({"role": "user", "content": prompt})
+            pending_action = [None]
+            try:
+                answer = run_agent(
+                    cfg, history,
+                    confirm_payment=lambda _what: False,
+                    on_decision=lambda item: None,
+                    on_confirmation=lambda item: pending_action.__setitem__(0, item),
+                    cancel_event=cancel_event)
+            except Exception as exc:
+                return False, "电脑端 AP 对话失败：" + str(exc)[:500]
+            if cancel_event.is_set():
+                history.append({"role": "assistant",
+                                "content": "电脑端任务已停止；当前正在执行的单个外部工具可能无法强制中断。"})
+                save_json(DEVICE_CHATS, history[-40:])
+                return False, "已停止后续模型步骤；如果某个外部工具已开始运行，它可能要等自身返回才结束。"
+            if pending_action[0] is not None:
+                token = secrets.token_urlsafe(18)
+                _DEVICE_CHAT_PENDING[token] = {
+                    **pending_action[0],
+                    "expires_at": time.time() + 180,
+                }
+                what = pending_action[0].get("description", "一项高风险操作")
+                history.append({"role": "assistant",
+                                "content": "这项操作需要你在手机上确认；尚未执行。"})
+                save_json(DEVICE_CHATS, history[-40:])
+                return True, _DEVICE_CHAT_CONFIRM_PREFIX + json.dumps(
+                    {"id": token, "what": what}, ensure_ascii=False)
+            answer = str(answer or "").strip()
+            if not answer:
+                answer = "电脑端 AP 已处理，但没有返回文字内容。"
+            history.append({"role": "assistant", "content": answer})
             save_json(DEVICE_CHATS, history[-40:])
-            return True, _DEVICE_CHAT_CONFIRM_PREFIX + json.dumps(
-                {"id": token, "what": what}, ensure_ascii=False)
-        answer = str(answer or "").strip()
-        if not answer:
-            answer = "电脑端 AP 已处理，但没有返回文字内容。"
-        history.append({"role": "assistant", "content": answer})
-        save_json(DEVICE_CHATS, history[-40:])
-        return True, answer
+            return True, answer
+    finally:
+        with _DEVICE_CHAT_CANCEL_LOCK:
+            _DEVICE_CHAT_ACTIVE.pop(task_id, None)
+
+
+def cancel_device_chat(request_id):
+    """Request cancellation of one PC chat task; no other task is affected."""
+    task_id = str(request_id or "").strip()
+    if not task_id:
+        return False, "缺少任务编号，无法停止"
+    with _DEVICE_CHAT_CANCEL_LOCK:
+        event = _DEVICE_CHAT_ACTIVE.get(task_id)
+        if event is not None:
+            event.set()
+            return True, "已向电脑这条对话任务发出停止信号；正在运行的单个外部工具可能无法强制中断"
+        _DEVICE_CHAT_CANCELLED[task_id] = time.time()
+        if len(_DEVICE_CHAT_CANCELLED) > 200:
+            oldest = min(_DEVICE_CHAT_CANCELLED, key=_DEVICE_CHAT_CANCELLED.get)
+            _DEVICE_CHAT_CANCELLED.pop(oldest, None)
+        return True, "停止请求已登记；若任务尚未开始，电脑将跳过它"
 
 
 def confirm_device_chat(token):
