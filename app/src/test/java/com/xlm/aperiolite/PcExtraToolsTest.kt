@@ -2,6 +2,10 @@ package com.xlm.aperiolite
 
 import com.xlm.aperiolite.core.DirectRouter
 import com.xlm.aperiolite.tools.PcControlTools
+import com.xlm.aperiolite.tools.parseAlarm
+import com.xlm.aperiolite.tools.alarmTarget
+import java.util.Calendar
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -90,4 +94,30 @@ class PcExtraToolsTest {
         assertNull(routed("电脑Clash怎么用"))
         assertNull(routed("不要启动电脑Clash"))
     }
+    @Test fun reminderTimeParsingRegression() {
+        val nightTwo = parseAlarm("夜里2点叫我")
+        assertEquals(2, nightTwo?.hour)
+        assertEquals(1, nightTwo?.dayOffset)
+        val eveningOne = parseAlarm("晚上1点提醒我")
+        assertEquals(1, eveningOne?.hour)
+        assertEquals(1, eveningOne?.dayOffset)
+
+        assertEquals(15, parseAlarm("三点一刻提醒我")?.minute)
+        assertEquals(45, parseAlarm("三点三刻提醒我")?.minute)
+        assertEquals(3, parseAlarm("大后天9点提醒我")?.dayOffset)
+
+        val nextMonday = parseAlarm("下周一9点提醒我")!!
+        assertTrue(nextMonday.dayOffset >= 7)
+        assertEquals(Calendar.MONDAY,
+            alarmTarget(nextMonday).get(Calendar.DAY_OF_WEEK))
+
+        val dec30 = parseAlarm("12月30日9点提醒我")!!
+        val dec30Target = alarmTarget(dec30)
+        assertEquals(Calendar.DECEMBER, dec30Target.get(Calendar.MONTH))
+        assertEquals(30, dec30Target.get(Calendar.DAY_OF_MONTH))
+
+        assertNull(parseAlarm("下周9点提醒我"))
+        assertNull(parseAlarm("12月99日9点提醒我"))
+    }
+
 }
