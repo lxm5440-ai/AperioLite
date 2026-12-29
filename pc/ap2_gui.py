@@ -6,6 +6,11 @@
 import base64, hashlib, html, json, os, platform, re, secrets, shutil, socket
 import sys, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
+# Reuse the live ap2_pc entry module when the GUI is launched by ap2_pc.py.
+_main = sys.modules.get("__main__")
+if getattr(_main, "__file__", "").lower().endswith("ap2_pc.py"):
+    sys.modules.setdefault("ap2_pc", _main)
+
 import ap2_pc as pc_core
 import ap2_decision
 import ap2_desktop_tools
