@@ -1391,7 +1391,7 @@ def _cloud_loop():
                         result = str(result or "")
                         item["result"] = (
                             result[:RESULT_MAX - 100] +
-                            "\\n…（结果太长已截断，共 %d 字）" % len(result)
+                            "\n…（结果太长已截断，共 %d 字）" % len(result)
                             if len(result) > RESULT_MAX else result)
                 except Exception as e:
                     item["status"] = "执行失败"
