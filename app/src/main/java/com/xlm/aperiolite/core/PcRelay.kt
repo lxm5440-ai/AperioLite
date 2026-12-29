@@ -326,6 +326,241 @@ object PcRelay {
         return ScreenFetchResult(message = "电脑连接中断：" +
             (lastError?.message ?: "网络不可达") + "；已自动重试一次")
     }
+
+    /** 实时远程桌面元数据（与 PC 端 ap2_transport.py /screen/meta 同协议）。 */
+    data class ScreenMetaResult(
+        val ok: Boolean = false,
+        val width: Int = 0,
+        val height: Int = 0,
+        val allowScreenView: Boolean = false,
+        val allowControl: Boolean = false,
+        val host: String = "",
+        val message: String = ""
+    )
+
+    /** 读取电脑桌面分辨率与权限状态（HMAC-v1 双向验签）。 */
+    fun fetchScreenMeta(store: Store): ScreenMetaResult {
+        val base = normalizePcBase(store.pcAddress)
+            ?: return ScreenMetaResult(message = "当前连接方式不支持实时远程桌面，请使用局域网配对")
+        val code = store.pcPairCode
+        if (code.isBlank()) return ScreenMetaResult(message = "尚未完成电脑配对")
+        val path = "/screen/meta"
+        val nonce = LanAuth.newNonce()
+        val request = Request.Builder().url(base + path).apply {
+            LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
+                LanAuth.bodySha256Hex(ByteArray(0)), nonce = nonce)
+                .forEach { (key, value) -> header(key, value) }
+        }.get().build()
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val call = client.newCall(request)
+        val unregisterStop = Stop.addListener { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                val sig = response.header(LanAuth.H_RESPONSE_SIGNATURE)
+                    ?: return@use ScreenMetaResult(message = "电脑响应缺少认证签名，已拒绝")
+                if (!LanAuth.verifyResponse(code, LanAuth.MODE_PAIR, "GET", path, nonce,
+                        response.code, LanAuth.bodySha256Hex(bytes), sig)) {
+                    return@use ScreenMetaResult(message = "电脑响应验签失败，已拒绝")
+                }
+                if (!response.isSuccessful) {
+                    val detail = bytes.toString(Charsets.UTF_8).trim()
+                    return@use ScreenMetaResult(message = when (response.code) {
+                        403 -> detail.ifBlank { "电脑端已关闭屏幕共享" }
+                        404 -> "电脑端版本较旧，不支持 /screen/meta"
+                        else -> "电脑端返回错误（${response.code}）：$detail"
+                    })
+                }
+                val json = JSONObject(bytes.toString(Charsets.UTF_8))
+                ScreenMetaResult(
+                    ok = json.optBoolean("ok", true),
+                    width = json.optInt("width", 0),
+                    height = json.optInt("height", 0),
+                    allowScreenView = json.optBoolean("allow_screen_view", true),
+                    allowControl = json.optBoolean("allow_phone_control", true),
+                    host = json.optString("host", ""),
+                    message = "已获取桌面元数据"
+                )
+            }
+        } catch (e: Exception) {
+            AppLog.swallowed("PcRelay.screenMeta", e)
+            ScreenMetaResult(message = "获取桌面信息失败：${e.message ?: "网络不可达"}")
+        } finally {
+            unregisterStop()
+        }
+    }
+
+    /** 发送归一化 [0.0, 1.0] 鼠标/键盘输入事件到电脑端 /input（HMAC-v1 双向验签）。 */
+    fun sendNormalizedInput(store: Store, eventJson: JSONObject): Pair<Boolean, String> {
+        val base = normalizePcBase(store.pcAddress)
+            ?: return false to "当前连接方式不支持实时输入回传，请使用局域网配对"
+        val code = store.pcPairCode
+        if (code.isBlank()) return false to "尚未完成电脑配对"
+        val path = "/input"
+        val bodyBytes = eventJson.toString().toByteArray(Charsets.UTF_8)
+        val bodyHash = LanAuth.bodySha256Hex(bodyBytes)
+        val nonce = LanAuth.newNonce()
+        val request = Request.Builder().url(base + path).apply {
+            LanAuth.headers(code, LanAuth.MODE_PAIR, "POST", path, bodyHash, nonce = nonce)
+                .forEach { (key, value) -> header(key, value) }
+        }.post(bodyBytes.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val call = client.newCall(request)
+        val unregisterStop = Stop.addListener { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                val respBytes = response.body?.bytes() ?: ByteArray(0)
+                val sig = response.header(LanAuth.H_RESPONSE_SIGNATURE)
+                    ?: return@use false to "电脑响应缺少认证签名，已拒绝"
+                if (!LanAuth.verifyResponse(code, LanAuth.MODE_PAIR, "POST", path, nonce,
+                        response.code, LanAuth.bodySha256Hex(respBytes), sig)) {
+                    return@use false to "电脑响应验签失败，已拒绝"
+                }
+                val text = respBytes.toString(Charsets.UTF_8).trim()
+                if (!response.isSuccessful) {
+                    return@use false to when (response.code) {
+                        403 -> text.ifBlank { "电脑端已关闭远程控制" }
+                        404 -> "电脑端版本较旧，不支持 /input"
+                        else -> "输入回传失败（${response.code}）：$text"
+                    }
+                }
+                val ok = runCatching { JSONObject(text).optBoolean("ok", true) }
+                    .getOrDefault(true)
+                ok to text
+            }
+        } catch (e: Exception) {
+            AppLog.swallowed("PcRelay.input", e)
+            false to "输入发送失败：${e.message ?: "网络不可达"}"
+        } finally {
+            unregisterStop()
+        }
+    }
+
+    /** 构造归一化鼠标点击 JSON（供手机触控画面后直接传给 sendNormalizedInput）。 */
+    fun buildClickInput(xRatio: Double, yRatio: Double, button: String = "left",
+                        doubleClick: Boolean = false): JSONObject =
+        JSONObject()
+            .put("type", "click")
+            .put("x", xRatio.coerceIn(0.0, 1.0))
+            .put("y", yRatio.coerceIn(0.0, 1.0))
+            .put("button", button)
+            .put("double", doubleClick)
+
+    /** 增量解析 multipart/x-mixed-replace MJPEG 视频流（纯函数可单测）。 */
+    internal fun parseMjpegFrames(
+        input: java.io.InputStream,
+        boundary: String = "ap2frame",
+        shouldStop: () -> Boolean = { false },
+        onFrame: (ByteArray) -> Unit
+    ): Int {
+        val marker = ("--$boundary").toByteArray(Charsets.US_ASCII)
+        val endMarker = ("--$boundary--").toByteArray(Charsets.US_ASCII)
+        var frames = 0
+        val lineBuf = ByteArrayOutputStream()
+        fun readLineAscii(): String? {
+            lineBuf.reset()
+            while (true) {
+                val b = input.read()
+                if (b == -1) return if (lineBuf.size() == 0) null else lineBuf.toString("ISO-8859-1")
+                if (b == '\n'.code) {
+                    val raw = lineBuf.toByteArray()
+                    val len = if (raw.isNotEmpty() && raw[raw.size - 1] == '\r'.code.toByte())
+                        raw.size - 1 else raw.size
+                    return String(raw, 0, len, Charsets.US_ASCII)
+                }
+                lineBuf.write(b)
+            }
+        }
+        val markerStr = String(marker, Charsets.US_ASCII)
+        val endMarkerStr = String(endMarker, Charsets.US_ASCII)
+        while (!shouldStop()) {
+            val line = readLineAscii() ?: break
+            val trimmed = line.trim()
+            if (trimmed == endMarkerStr) break
+            if (!trimmed.startsWith(markerStr)) continue
+            var contentLength = -1
+            while (true) {
+                val header = readLineAscii() ?: return frames
+                if (header.isEmpty()) break
+                if (header.lowercase().startsWith("content-length:")) {
+                    contentLength = header.substringAfter(':').trim().toIntOrNull() ?: -1
+                }
+            }
+            if (contentLength <= 0 || contentLength > 4 * 1024 * 1024) continue
+            val frame = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val n = input.read(frame, offset, contentLength - offset)
+                if (n <= 0) return frames
+                offset += n
+            }
+            onFrame(frame)
+            frames++
+        }
+        return frames
+    }
+
+    /** 订阅电脑端实时桌面视频流 /screen/stream（同局域网直连、免费、无服务器）。 */
+    fun streamScreenFrames(
+        store: Store,
+        fps: Int = 10,
+        quality: Int = 55,
+        maxWidth: Int = 1280,
+        shouldStop: () -> Boolean = { false },
+        onFrame: (ByteArray) -> Unit
+    ): String {
+        val base = normalizePcBase(store.pcAddress)
+            ?: return "当前连接方式不支持实时视频流，请使用局域网配对"
+        val code = store.pcPairCode
+        if (code.isBlank()) return "尚未完成电脑配对"
+        val fpsC = fps.coerceIn(1, 24)
+        val qC = quality.coerceIn(25, 90)
+        val wC = maxWidth.coerceIn(480, 1920)
+        val path = "/screen/stream?fps=$fpsC&q=$qC&w=$wC"
+        val nonce = LanAuth.newNonce()
+        val request = Request.Builder().url(base + path).apply {
+            LanAuth.headers(code, LanAuth.MODE_PAIR, "GET", path,
+                LanAuth.bodySha256Hex(ByteArray(0)), nonce = nonce)
+                .forEach { (key, value) -> header(key, value) }
+        }.get().build()
+        val client = SharedHttp.base.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val call = client.newCall(request)
+        val unregisterStop = Stop.addListener { call.cancel() }
+        return try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val detail = response.body?.string()?.trim().orEmpty()
+                    return@use when (response.code) {
+                        403 -> detail.ifBlank { "电脑端已关闭屏幕共享" }
+                        404 -> "电脑端版本较旧，不支持 /screen/stream"
+                        else -> "视频流连接失败（${response.code}）：$detail"
+                    }
+                }
+                val stream = response.body?.byteStream()
+                    ?: return@use "电脑端返回空视频流"
+                val count = parseMjpegFrames(stream, "ap2frame",
+                    { shouldStop() || Stop.shouldAbort() }, onFrame)
+                "实时视频流已结束（共收到 $count 帧）"
+            }
+        } catch (e: Exception) {
+            if (shouldStop() || Stop.shouldAbort()) "实时视频流已停止"
+            else {
+                AppLog.swallowed("PcRelay.screenStream", e)
+                "视频流断开：${e.message ?: "网络不可达"}"
+            }
+        } finally {
+            unregisterStop()
+        }
+    }
     /** 存电脑端能力清单+版本（心跳/capabilities/打洞回包共用）。 */
     fun saveCapabilities(store: Store, caps: JSONArray?, version: String,
                           protocol: Int? = null) {
