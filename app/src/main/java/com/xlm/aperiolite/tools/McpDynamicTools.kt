@@ -48,8 +48,7 @@ internal object McpDynamicTools {
         }.forEach { server ->
             val tools = McpManager.cachedTools(ctx, server.name)
             if (tools.isEmpty()) return@forEach
-            val packId = PREFIX + slug(server.name, 28) + "_" +
-                stableSuffix(server.name)
+            val packId = packIdFor(server.name)
             val plugin = object : Plugin {
                 override val name: String = "MCP · " + server.name.take(40)
                 override fun tools(): List<Tool> = tools.map { remote ->
@@ -81,6 +80,16 @@ internal object McpDynamicTools {
         // 失败的远端包也进入声明目录，self_manifest 才能显示失败原因。
         PluginRegistry.replaceDeclaredMcpManifests(declaredMcp)
     }
+
+    /** MCP 包 ID 由服务器名称稳定生成；改名时用于迁移用户开关。 */
+    internal fun packIdFor(serverName: String): String =
+        PREFIX + slug(serverName, 28) + "_" + stableSuffix(serverName)
+
+    internal fun carryManualDisableOnRename(
+        oldPackId: String,
+        newPackId: String,
+        disabledIds: Set<String>
+    ): Boolean = oldPackId != newPackId && oldPackId in disabledIds
 
     /** 首次发现的服务器按原默认启用；后续目录刷新严格保留用户开关。 */
     internal fun enabledAfterRefresh(
