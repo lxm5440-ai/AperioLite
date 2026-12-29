@@ -12,7 +12,7 @@ from pathlib import Path
 
 OWNER = "lxm5440-ai"
 REPO = "AperioLite"
-MANIFEST_URL = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main/pc/update.json"
+MANIFEST_URL = f"https://github.com/{OWNER}/{REPO}/releases/download/pc-latest/pc-update.json"
 MAX_MANIFEST = 256 * 1024
 USER_AGENT = "AP-PC-Updater/1"
 
