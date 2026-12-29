@@ -1605,6 +1605,7 @@ object NodeServer {
                             replyError(out, 400,
                                 "命令正文不对：要 JSON 且 kind 非空，未执行")
                         } else if (
+                            !legacyOk &&
                             DeviceDialogController.requiresScreenControlPermission(kind) &&
                             !DeviceDialogController.isScreenControlAllowed(
                                 ctx, hostDevice?.id ?: "legacy")
