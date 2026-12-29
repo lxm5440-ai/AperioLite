@@ -1550,6 +1550,7 @@ class WakeService : Service() {
                     }
                 }
             } catch (e: Exception) {
+                AppLog.swallowed("WakeService.standbyRead", e)
                 if (readFailed) wakeLog("standby_record_not_recording",
                     "error=${e.javaClass.simpleName}", warn = true)
             } finally {
