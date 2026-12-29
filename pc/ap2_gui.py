@@ -1418,7 +1418,7 @@ def gui_main():
             else:
                 ok_st, status_text = mgr.status()
                 c = card(pad)
-                status_lines = status_text.split("\\n")
+                status_lines = status_text.split("\n")
                 for i, line in enumerate(status_lines):
                     if line.startswith("系统代理："):
                         continue
