@@ -239,13 +239,13 @@ for f in fails:
     print("FAIL", f)
 assert not fails, "%d/%d 映射不对" % (len(fails), len(CASES))
 
-# agent-chat 是手机 PC 页的自由对话专用路由，直接交电脑端模型代理，
-# 不经过 shell 自然语言解析器；其真实执行链路由 test_remote_desktop 覆盖。
-covered.add("agent-chat")
+# agent-chat 是自由对话路由；confirm/cancel 是绑定 requestId 的内部控制路由，
+# 都不经过自然语言解析器，分别由设备对话与确认/停止链路测试覆盖。
+covered.update({"agent-chat", "agent-chat-confirm", "agent-chat-cancel"})
 
-# 76 kind 全覆盖断言：少一个就挂；agent-chat 单独按模型代理链路验收。
+# 78 kind 全覆盖断言：自然语言命令全覆盖，内部路由有独立链路测试。
 all_kinds = set(ap2_protocol.KIND_NAMES)
-assert len(all_kinds) == 76
+assert len(all_kinds) == 78
 missing = all_kinds - covered
 assert not missing, "没中文说法的 kind: %s" % sorted(missing)
 print("natural table ok: %d 说法覆盖 %d/%d kind"
