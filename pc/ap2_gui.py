@@ -39,6 +39,7 @@ DEVICE_CHATS = DATA_DIR / "ap_pc_device_chats.json"
 _DEVICE_CHAT_LOCK = threading.Lock()
 _DEVICE_CHAT_CANCEL_LOCK = threading.Lock()
 _DEVICE_CHAT_ACTIVE = {}
+_DEVICE_CHAT_FINISHED = {}
 _DEVICE_CHAT_CANCELLED = {}
 _DEVICE_CHAT_PENDING = {}
 _DEVICE_CHAT_CONFIRM_PREFIX = "AP2_CONFIRM_REQUIRED:"
@@ -756,6 +757,10 @@ def execute_device_chat(text, request_id=None):
     finally:
         with _DEVICE_CHAT_CANCEL_LOCK:
             _DEVICE_CHAT_ACTIVE.pop(task_id, None)
+            _DEVICE_CHAT_FINISHED[task_id] = time.time()
+            for old_id, at in list(_DEVICE_CHAT_FINISHED.items()):
+                if time.time() - at > 600:
+                    _DEVICE_CHAT_FINISHED.pop(old_id, None)
 
 
 def cancel_device_chat(request_id):
@@ -764,11 +769,17 @@ def cancel_device_chat(request_id):
     if not task_id:
         return False, "缺少任务编号，无法停止"
     with _DEVICE_CHAT_CANCEL_LOCK:
+        now = time.time()
+        for old_id, at in list(_DEVICE_CHAT_FINISHED.items()):
+            if now - at > 600:
+                _DEVICE_CHAT_FINISHED.pop(old_id, None)
+        if task_id in _DEVICE_CHAT_FINISHED:
+            return False, "电脑端这条对话任务已经结束，停止请求没有改变已完成结果"
         event = _DEVICE_CHAT_ACTIVE.get(task_id)
         if event is not None:
             event.set()
             return True, "已向电脑这条对话任务发出停止信号；正在运行的单个外部工具可能无法强制中断"
-        _DEVICE_CHAT_CANCELLED[task_id] = time.time()
+        _DEVICE_CHAT_CANCELLED[task_id] = now
         if len(_DEVICE_CHAT_CANCELLED) > 200:
             oldest = min(_DEVICE_CHAT_CANCELLED, key=_DEVICE_CHAT_CANCELLED.get)
             _DEVICE_CHAT_CANCELLED.pop(oldest, None)
