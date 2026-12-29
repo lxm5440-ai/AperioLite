@@ -383,11 +383,14 @@ def chat_api(cfg, messages, use_tools=True, tools_override=None):
     with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, False, tools_override), timeout=120) as r:
         return json.loads(r.read().decode())["choices"][0]["message"]
 
-def chat_api_stream(cfg, messages, on_delta, use_tools=True, tools_override=None):
+def chat_api_stream(cfg, messages, on_delta, use_tools=True, tools_override=None,
+                    cancel_event=None):
     """SSE 流式：逐字回调 on_delta，工具调用分片拼回完整消息。"""
     content, calls = "", {}
     with urllib.request.urlopen(_chat_request(cfg, messages, use_tools, True, tools_override), timeout=180) as r:
         for raw in r:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             line = raw.decode("utf-8", "ignore").strip()
             if not line.startswith("data:"):
                 continue
@@ -487,7 +490,9 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
         if cancel_event is not None and cancel_event.is_set():
             return "电脑端任务已停止；未继续后续模型步骤。"
         try:
-            m = chat_api_stream(cfg, msgs, delta, tools_override=active_tools)
+            m = chat_api_stream(
+                cfg, msgs, delta, tools_override=active_tools,
+                cancel_event=cancel_event)
         except Exception:
             if streamed[0]:
                 raise
