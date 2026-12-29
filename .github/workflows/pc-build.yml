@@ -49,6 +49,7 @@ jobs:
           python test_lan_auth.py
           python test_clash_pc.py
           python test_protocol.py
+          python test_queue_push.py
           python test_natural.py
           python test_gui_tools.py
           python test_launcher.py
