@@ -232,7 +232,11 @@ fun DeviceChatDialog(
             )
             mainHandler.post {
                 online = if (ok) true else online
-                statusTip = if (ok) "附件已送达对方" else err.ifBlank { "附件发送失败" }
+                // 成功但未导出下载目录时，保留接收端给出的部分完成提示，
+                // 不把“已收到但未导出”压成普通成功而让用户误判。
+                statusTip = err.ifBlank {
+                    if (ok) "附件已送达对方" else "附件发送失败"
+                }
                 refreshMessages()
             }
         }
