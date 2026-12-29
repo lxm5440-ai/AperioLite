@@ -232,4 +232,19 @@ class McpDynamicToolsTest {
         ))
     }
 
+    @Test fun serverRenameCarriesManualDisableToNewDynamicPackageId() {
+        val oldId = McpDynamicTools.packIdFor("primary-server")
+        val newId = McpDynamicTools.packIdFor("renamed-server")
+        assertNotEquals(oldId, newId)
+        assertTrue(McpDynamicTools.carryManualDisableOnRename(
+            oldId, newId, setOf(oldId)
+        ))
+        assertFalse(McpDynamicTools.carryManualDisableOnRename(
+            oldId, newId, emptySet()
+        ))
+        assertFalse(McpDynamicTools.carryManualDisableOnRename(
+            oldId, oldId, setOf(oldId)
+        ))
+    }
+
 }
