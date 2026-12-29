@@ -64,6 +64,7 @@ import com.xlm.aperiolite.core.DeviceLink
 import com.xlm.aperiolite.data.DeviceChatMessage
 import com.xlm.aperiolite.data.DeviceChatStore
 import com.xlm.aperiolite.data.DeviceMsgStatus
+import com.xlm.aperiolite.data.HostDevice
 import com.xlm.aperiolite.data.PeerDevice
 import com.xlm.aperiolite.data.Store
 import kotlinx.coroutines.delay
@@ -866,3 +867,179 @@ private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? = runCatchin
     }
     BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
+
+
+/**
+ * 被控端会话：从「连过我的设备」进入，查看主控发来的消息、
+ * 指令与本机执行回执，并直接管理该设备的看屏/操控授权。
+ * 单向配对不持有对方令牌，因此此页不伪装成可主动回发的双向聊天。
+ */
+@Composable
+fun HostDeviceChatDialog(
+    host: HostDevice,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var messages by remember(host.id) {
+        mutableStateOf(DeviceChatStore.load(ctx, host.id))
+    }
+    var lastVersion by remember(host.id) {
+        mutableLongStateOf(DeviceChatStore.version())
+    }
+    var allowScreen by remember(host.id) {
+        mutableStateOf(
+            com.xlm.aperiolite.core.DeviceDialogController
+                .isScreenControlAllowed(ctx, host.id)
+        )
+    }
+    var previewImagePath by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    fun refresh() {
+        messages = DeviceChatStore.load(ctx, host.id)
+        DeviceChatStore.markRead(ctx, host.id)
+        lastVersion = DeviceChatStore.version()
+    }
+
+    LaunchedEffect(host.id) {
+        refresh()
+        while (true) {
+            delay(900L)
+            val version = DeviceChatStore.version()
+            if (version != lastVersion) refresh()
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize()
+                .statusBarsPadding().navigationBarsPadding(),
+            color = Color(0xFFF4F6FA)
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().background(Color.White)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) { Text("返回") }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            host.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1A1F2C),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "被控端会话 · 收到的消息与执行回执",
+                            fontSize = 11.sp,
+                            color = Color(0xFF6B7280)
+                        )
+                    }
+                    TextButton(onClick = { refresh() }) { Text("刷新") }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().background(Color.White)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "允许此设备看屏/操控本机",
+                            fontSize = 13.sp,
+                            color = Color(0xFF1F2937),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            if (allowScreen)
+                                "已允许；截屏和触控仍要求本机 Shizuku 已授权"
+                            else "默认关闭；主控的截屏、点击、滑动和输入请求会被拒绝",
+                            fontSize = 10.sp,
+                            color = Color(0xFF6B7280)
+                        )
+                    }
+                    Switch(
+                        checked = allowScreen,
+                        onCheckedChange = { enabled ->
+                            allowScreen = enabled
+                            com.xlm.aperiolite.core.DeviceDialogController
+                                .setScreenControlAllowed(ctx, host.id, enabled)
+                        }
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (messages.isEmpty()) {
+                        item {
+                            Box(
+                                Modifier.fillMaxWidth().padding(top = 64.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "这里会显示主控发来的文字、设备指令，以及本机实际执行结果。",
+                                    color = Color(0xFF6B7280),
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                    items(messages, key = { it.id }) { msg ->
+                        DeviceChatBubble(
+                            msg = msg,
+                            onRetry = {},
+                            onPreviewImage = { previewImagePath = it },
+                            onOpenFile = {}
+                        )
+                    }
+                }
+                Text(
+                    "此设备通过单向配对连接；如需从本机主动回复，请让双方互相配对。",
+                    Modifier.fillMaxWidth().background(Color.White)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    color = Color(0xFF6B7280),
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+
+    previewImagePath?.let { path ->
+        val bmp = remember(path) { decodeSampledBitmap(path, 1600) }
+        Dialog(
+            onDismissRequest = { previewImagePath = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { previewImagePath = null },
+                contentAlignment = Alignment.Center
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "图片预览",
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Text("无法预览该图片", color = Color.White)
+                }
+            }
+        }
+    }
+}
