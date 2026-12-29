@@ -523,10 +523,16 @@ object DeviceLink {
                 .build()).execute().use { resp ->
                 val (ok, o) = parse(resp, signed)
                 if (ok) touchPeer(store, peer)
-                ok to if (ok) "已传到「" + peer.name + "」：" +
-                    o.optString("name").ifEmpty { name } +
-                    "（对方在下载/Aperio互连）"
-                else o.optString("error").ifEmpty { "对方拒收，未传到" }
+                ok to if (ok) {
+                    val receivedName = o.optString("name").ifEmpty { name }
+                    val exported = o.optBoolean("exported", true)
+                    "已传到「" + peer.name + "」：" + receivedName +
+                        if (exported) "（对方下载/Aperio互连均可用）"
+                        else "（对方已收到；" +
+                            o.optString("warning").ifBlank {
+                                "暂未导出到下载目录，可在设备会话查看"
+                            } + "）"
+                } else o.optString("error").ifEmpty { "对方拒收，未传到" }
             }
         } catch (apErr: Exception) { AppLog.swallowed("DeviceLink", apErr);
             return false to "传文件失败：连不上「" + peer.name + "」，文件未传到"
