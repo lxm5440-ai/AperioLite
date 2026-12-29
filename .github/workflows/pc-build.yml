@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install deps
-        run: pip install cryptography Pillow qrcode pystray pyinstaller bsdiff4
+        run: pip install cryptography Pillow qrcode pystray pyinstaller bsdiff4 mss
       - name: Check phone-PC protocol contract
         run: python tools/check_pc_protocol.py
       # 核心包是 22MB 二进制不进仓库；CI 构建机有网，在这里下载官方
@@ -50,12 +50,13 @@ jobs:
           python test_gui_tools.py
           python test_launcher.py
           python test_remote_desktop.py
+          python test_screen_capture.py
           python test_power_management.py
       - name: Package exe
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
         # 缺任意一项都会导致 exe 离线运行时无法加载协议或对应能力。
-        run: pyinstaller --noconsole --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import ap2_updater --hidden-import bsdiff4 --hidden-import PIL.ImageGrab --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
+        run: pyinstaller --noconsole --onefile --name AP2-PC --hidden-import qrcode --hidden-import pystray --hidden-import pystray._win32 --hidden-import ap2_updater --hidden-import bsdiff4 --hidden-import PIL.ImageGrab --collect-all mss --hidden-import ap2_screen_capture --hidden-import clash_pc --hidden-import ap2_protocol --hidden-import ap2_handlers --hidden-import ap2_transport --add-data "ap2_natural.py;." --add-data "protocol.json;." --add-data "clash-core/mihomo-windows-amd64.zip;clash-core" --add-data "clash-core/NOTICE.md;clash-core" --add-data "clash-core/LICENSE-mihomo-GPL-3.0.txt;clash-core" ap2_pc.py
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -94,7 +95,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包'; $global:LASTEXITCODE = 0 }
           gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分'; $global:LASTEXITCODE = 0 }
-          $version = '2.5'
+          $version = '2.6'
           $patchArgs = @()
           if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
             $previous = Get-Content 'pc/previous/pc-update.json' -Raw | ConvertFrom-Json
