@@ -10012,26 +10012,33 @@ class MainActivity : ComponentActivity() {
             var showScreenFullscreen by remember(kind) {
                 mutableStateOf(false)
             }
+            var showPcDisconnectConfirm by remember(kind) {
+                mutableStateOf(false)
+            }
             var screenKeyboardText by remember(kind) { mutableStateOf("") }
             var showScreenToolbar by remember(kind) { mutableStateOf(false) }
             var screenKeyCombo by remember(kind) { mutableStateOf("") }
             var screenClickButton by remember(kind) { mutableStateOf("left") }
             var screenGestureMode by remember(kind) { mutableStateOf("scroll") }
-            // 全屏远控自动切到横屏，退出时恢复用户原来的屏幕方向设置。
+            // 横屏只属于桌面全屏预览：页面进入时记住原方向，
+            // 关闭预览立即恢复；离开电脑控制页时再兜底恢复一次。
             val screenActivity = androidx.compose.ui.platform.LocalContext.current
                 as? android.app.Activity
-            DisposableEffect(showScreenFullscreen) {
-                val activity = screenActivity
-                val previousOrientation = activity?.requestedOrientation
+            val originalScreenOrientation = remember(screenActivity) {
+                screenActivity?.requestedOrientation
                     ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            androidx.compose.runtime.SideEffect {
                 if (showScreenFullscreen) {
-                    activity?.requestedOrientation =
+                    screenActivity?.requestedOrientation =
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    screenActivity?.requestedOrientation = originalScreenOrientation
                 }
+            }
+            DisposableEffect(screenActivity) {
                 onDispose {
-                    if (showScreenFullscreen && activity != null) {
-                        activity.requestedOrientation = previousOrientation
-                    }
+                    screenActivity?.requestedOrientation = originalScreenOrientation
                 }
             }
             // 桌面预览与队列回执共用一个后台轮询者，避免两个
@@ -10144,6 +10151,42 @@ class MainActivity : ComponentActivity() {
                                 runOnUiThread { nodeInboxTick++ }
                             }
                         }.padding(8.dp))
+                    Text("断开", color = Coral, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.clickable {
+                            showPcDisconnectConfirm = true
+                        }.padding(8.dp))
+                }
+                if (showPcDisconnectConfirm) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showPcDisconnectConfirm = false },
+                        title = { Text("断开电脑连接？") },
+                        text = {
+                            Text("这会清除手机保存的电脑配对密钥和地址，退出电脑控制页。之后需要重新配对才能控制这台电脑。")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showPcDisconnectConfirm = false
+                                showScreenFullscreen = false
+                                store.pcRelaySecret = ""
+                                store.pcAddress = ""
+                                store.pcPairCode = ""
+                                store.pcRoute = "none"
+                                store.pcRouteLatencyMs = -1L
+                                store.pcCapabilities = ""
+                                store.pcRemoteOnlineAt = 0L
+                                peerChat = null
+                            }) {
+                                Text("断开并解除配对", color = Coral)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                showPcDisconnectConfirm = false
+                            }) { Text("取消") }
+                        }
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Column(
