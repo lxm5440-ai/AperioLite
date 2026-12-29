@@ -49,6 +49,8 @@ jobs:
           python test_natural.py
           python test_gui_tools.py
           python test_launcher.py
+          python test_remote_desktop.py
+          python test_power_management.py
       - name: Package exe
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
@@ -92,7 +94,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包'; $global:LASTEXITCODE = 0 }
           gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分'; $global:LASTEXITCODE = 0 }
-          $version = '2.4'
+          $version = '2.5'
           $patchArgs = @()
           if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
             $previous = Get-Content 'pc/previous/pc-update.json' -Raw | ConvertFrom-Json

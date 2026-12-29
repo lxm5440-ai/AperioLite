@@ -14,6 +14,9 @@ assert "pyinstaller --noconsole --onefile --name AP2-PC" in workflow
 assert 'Filename: "{app}\\{#MyAppExeName}"' in installer
 assert 'Name: "{userstartup}\\AP电脑端"; Filename: "{app}\\{#MyAppExeName}"' in installer
 assert 'getattr(subprocess, "CREATE_NO_WINDOW", 0)' in core
+assert "SetThreadExecutionState" in core
+assert "_ES_SYSTEM_REQUIRED" in core
+assert "_ES_DISPLAY_REQUIRED" not in core
 assert 'subprocess.CREATE_NO_WINDOW' in handlers
 assert 'pythonw.exe' in source_launcher and 'pyw.exe' in source_launcher
 assert 'wscript.exe //B //Nologo' in batch_launcher

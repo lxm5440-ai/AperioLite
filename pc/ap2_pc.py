@@ -22,7 +22,7 @@ try:
 except Exception:
     clash_pc = None
 
-VERSION = "2.4"
+VERSION = "2.5"
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 
 PC_VERSION = VERSION
