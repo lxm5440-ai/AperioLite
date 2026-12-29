@@ -83,7 +83,12 @@ private data class PendingDeviceAttachment(
     val name: String,
     val path: String,
     val size: Long
-)
+) {
+    companion object {
+        const val MAX_COUNT = 10
+        const val MAX_TOTAL_BYTES = 200L * 1024 * 1024
+    }
+}
 
 @Composable
 fun DeviceChatDialog(
@@ -259,7 +264,7 @@ fun DeviceChatDialog(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val uniqueUris = uris.distinct()
-        val availableSlots = (10 - pendingAttachments.size).coerceAtLeast(0)
+        val availableSlots = (PendingDeviceAttachment.MAX_COUNT - pendingAttachments.size).coerceAtLeast(0)
         val selectedUris = uniqueUris.take(availableSlots)
         if (selectedUris.isEmpty()) {
             statusTip = "待发送区最多暂存 10 个附件；先发送或移除已有附件"
@@ -268,11 +273,18 @@ fun DeviceChatDialog(
         AppExecutors.launch {
             val copiedItems = mutableListOf<PendingDeviceAttachment>()
             var rejected = 0
+            var queuedBytes = pendingAttachments.sumOf { it.size }
             selectedUris.forEach { uri ->
                 val copied = DeviceChatStore.copyOutgoingAttachment(ctx, uri)
                 if (copied == null) rejected++ else {
                     val (name, path, size) = copied
-                    copiedItems.add(PendingDeviceAttachment(name, path, size))
+                    if (queuedBytes + size > PendingDeviceAttachment.MAX_TOTAL_BYTES) {
+                        File(path).delete()
+                        rejected++
+                    } else {
+                        copiedItems.add(PendingDeviceAttachment(name, path, size))
+                        queuedBytes += size
+                    }
                 }
             }
             mainHandler.post {
@@ -283,8 +295,8 @@ fun DeviceChatDialog(
                 val added = pendingAttachments.size - beforeCount
                 val omitted = (uniqueUris.size - selectedUris.size) + rejected
                 statusTip = when {
-                    added == 0 -> "没有新附件加入（可能重复或文件无法读取）"
-                    omitted > 0 -> "已加入 $added 个附件；另有 $omitted 个未加入"
+                    added == 0 -> "没有新附件加入（可能重复、文件无法读取或待发送总量超过 200MB）"
+                    omitted > 0 -> "已加入 $added 个附件；另有 $omitted 个未加入（单个不超过 50MB，待发送总量不超过 200MB）"
                     else -> "已加入 $added 个附件；确认后点发送"
                 }
             }
@@ -578,11 +590,14 @@ fun DeviceChatDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("待发送 ${pendingAttachments.size}/10 个附件",
+                            Text("待发送 ${pendingAttachments.size}/${PendingDeviceAttachment.MAX_COUNT} 个附件",
                                 color = Color(0xFF1A1F2C), fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { pendingAttachments = emptyList() }) {
+                            TextButton(onClick = {
+                                pendingAttachments.forEach { File(it.path).delete() }
+                                pendingAttachments = emptyList()
+                            }) {
                                 Text("全部移除", color = Color(0xFFDC2626), fontSize = 12.sp)
                             }
                         }
@@ -605,6 +620,7 @@ fun DeviceChatDialog(
                                         color = Color(0xFF6B7280), fontSize = 10.sp)
                                 }
                                 TextButton(onClick = {
+                                    File(attachment.path).delete()
                                     pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
                                 }) { Text("移除", color = Color(0xFFDC2626), fontSize = 11.sp) }
                             }
