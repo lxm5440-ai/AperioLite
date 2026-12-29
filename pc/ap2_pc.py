@@ -1373,7 +1373,6 @@ def _cloud_loop():
                         item["at"] = int(time.time() * 1000)
                         with _cloud_agent_tasks_lock:
                             if iid not in _cloud_agent_tasks:
-                                _cloud_agent_tasks[iid] = True
                                 launch_agent_tasks.append((iid, text))
                         done.add(iid)
                         changed, acted = True, True
@@ -1405,7 +1404,7 @@ def _cloud_loop():
                     args=(request_id, prompt), daemon=True,
                     name="ap2-cloud-chat-" + str(request_id)[:8])
                 with _cloud_agent_tasks_lock:
-                    if request_id in _cloud_agent_tasks:
+                    if request_id not in _cloud_agent_tasks:
                         _cloud_agent_tasks[request_id] = worker
                         worker.start()
             live_ids = {i.get("id") for i in queue}
