@@ -11,13 +11,12 @@ from typing import Tuple
 
 
 def capture_desktop():
-    # Keep Pillow optional at module-import time for protocol-only tooling.
-    from PIL import Image, ImageGrab
-
+    # MSS must remain independently usable even when Pillow is unavailable.
     errors = []
     if os.name == "nt":
         try:
             import mss
+            from PIL import Image
             with mss.mss() as capture:
                 monitors = capture.monitors
                 if not monitors:
@@ -30,6 +29,7 @@ def capture_desktop():
         except Exception as exc:
             errors.append("MSS: " + str(exc)[:180])
     try:
+        from PIL import ImageGrab
         image = ImageGrab.grab(all_screens=True).convert("RGB")
         if image.width <= 0 or image.height <= 0:
             raise RuntimeError("Pillow 返回了空桌面")
