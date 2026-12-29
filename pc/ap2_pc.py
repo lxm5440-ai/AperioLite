@@ -1328,6 +1328,12 @@ def _cloud_loop():
                         from ap2_gui import execute_device_chat
                         ok, result = execute_device_chat(text)
                         item["status"] = "已执行" if ok else "执行失败"
+                    elif kind == "agent-chat":
+                        # Use the same natural-language AP agent as LAN device chat.
+                        # This path is used when direct LAN/P2P is unavailable.
+                        from ap2_gui import execute_device_chat
+                        ok, result = execute_device_chat(text)
+                        item["status"] = "已执行" if ok else "执行失败"
                     else:
                         ok, result = execute(kind, text, bool(item.get("confirmed")))
                         item["status"] = "已执行" if ok else "执行失败"
