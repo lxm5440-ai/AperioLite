@@ -239,7 +239,11 @@ for f in fails:
     print("FAIL", f)
 assert not fails, "%d/%d 映射不对" % (len(fails), len(CASES))
 
-# 76 kind 全覆盖断言：少一个就挂，防以后加 kind 漏自然语言
+# agent-chat 是手机 PC 页的自由对话专用路由，直接交电脑端模型代理，
+# 不经过 shell 自然语言解析器；其真实执行链路由 test_remote_desktop 覆盖。
+covered.add("agent-chat")
+
+# 76 kind 全覆盖断言：少一个就挂；agent-chat 单独按模型代理链路验收。
 all_kinds = set(ap2_protocol.KIND_NAMES)
 assert len(all_kinds) == 76
 missing = all_kinds - covered
