@@ -10201,7 +10201,11 @@ class MainActivity : ComponentActivity() {
                         val mine = t.optString("text").ifBlank {
                             if (k == "status") "电脑状态" else "列文件"
                         }
-                        out.add(PeerMsg(mine, t.optString("result"),
+                        val rawReply = t.optString("result")
+                        val displayReply = if (rawReply.startsWith("AP2_CONFIRM_REQUIRED:"))
+                            "电脑已暂停在确认点，尚未执行；请在手机弹窗中选择确认或取消。"
+                        else rawReply
+                        out.add(PeerMsg(mine, displayReply,
                             t.optString("status"), t.optLong("at")))
                     }
                 out.sortedBy { it.at }.takeLast(200)
@@ -10460,7 +10464,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Button(onClick = { sendPeerChat() },
-                        enabled = !peerBusy && peerInput.isNotBlank(),
+                        enabled = !peerBusy && peerActiveRequestId.isBlank() &&
+                            peerInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent),
                         shape = RoundedCornerShape(999.dp),
