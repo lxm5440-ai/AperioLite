@@ -193,6 +193,8 @@ class OperitDecoupleBoundaryRecoveryTest {
         }
         assertFalse(TaskRecovery.isAcked(
             TaskRecovery.PENDING_AP))
+        assertTrue(TaskRecovery.isTerminal(TaskRecovery.STOPPED))
+        assertTrue(TaskRecovery.isAcked(TaskRecovery.STOPPED))
         assertTrue(TaskRecovery.isPending(
             TaskRecovery.PENDING_PC))
         assertTrue(TaskRecovery.isPending(
