@@ -2240,7 +2240,8 @@ class FloatingDotService : Service() {
                         wakeAnswer?.text = if (FakeToolCallGuard
                                 .looksLike(snapshot, clean))
                             FakeToolCallGuard.replacementFor(snapshot)
-                        else snapshot
+                        else com.xlm.aperiolite.core.AssistantDecision
+                            .visibleStreamingBody(snapshot)
                     }
                 },
                 onDone = {
