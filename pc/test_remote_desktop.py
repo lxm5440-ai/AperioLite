@@ -211,6 +211,23 @@ try:
                 "这条不应执行", request_id=queued_id)
         assert skipped[0] is False and "停止请求" in skipped[1], skipped
 
+        # Streaming model requests close their response at the next chunk
+        # boundary when the phone sends a stop signal.
+        stream_event = threading.Event()
+        class FakeStreamResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def __iter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"first"}}]}\\n'
+                yield b'data: {"choices":[{"delta":{"content":"second"}}]}\\n'
+        with mock.patch.object(ap2_gui, "_chat_request", return_value=object()):
+            with mock.patch.object(ap2_gui.urllib.request, "urlopen",
+                                   return_value=FakeStreamResponse()):
+                streamed = ap2_gui.chat_api_stream(
+                    {}, [], lambda _text: stream_event.set(),
+                    cancel_event=stream_event)
+        assert streamed["content"] == "first", streamed
+
         # Approval tokens are one-time and execute only their stored tool call.
         token = "pc-one-time-confirm-test"
         called = []
