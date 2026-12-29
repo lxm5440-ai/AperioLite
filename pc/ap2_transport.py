@@ -743,6 +743,8 @@ class LanHandler(BaseHTTPRequestHandler):
                     _lan_upload_reserved[0] += length
                 tmp = os.path.join(dest_dir, ".upload-%s.tmp"
                                    % secrets.token_hex(8))
+                dest = None
+                placeholder_created = False
                 written = 0
                 digest = hashlib.sha256()
                 try:
@@ -770,7 +772,9 @@ class LanHandler(BaseHTTPRequestHandler):
                         fd = os.open(dest, os.O_CREAT | os.O_EXCL
                                      | os.O_WRONLY)
                         os.close(fd)
+                        placeholder_created = True
                         os.replace(tmp, dest)
+                        placeholder_created = False
                     self._send(200, "已收到 %s（%s）" % (
                         os.path.basename(dest), core.human_size(written)))
                     return
@@ -781,6 +785,15 @@ class LanHandler(BaseHTTPRequestHandler):
                     if os.path.exists(tmp):
                         try:
                             os.remove(tmp)
+                        except OSError:
+                            pass
+                    # If atomic replacement failed after reserving the final
+                    # name, remove only our own empty placeholder; never leave
+                    # a zero-byte file that looks like a completed upload.
+                    if placeholder_created and dest and os.path.exists(dest):
+                        try:
+                            if os.path.getsize(dest) == 0:
+                                os.remove(dest)
                         except OSError:
                             pass
             raw = self.rfile.read(length) if length > 0 else b""
