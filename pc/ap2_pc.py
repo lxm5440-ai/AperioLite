@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""AP 电脑端入口+遥控执行核心：75 种 kind 分发、局域网/打洞/云端队列、
+"""AP 电脑端入口+遥控执行核心：76 种 kind 分发、局域网/打洞/云端队列、
 Clash 管理入口。界面在 ap2_gui.py，具体实现在 ap2_handlers.py，
 传输层在 ap2_transport.py，协议真源 protocol.json。"""
 import atexit, base64, csv, getpass, hashlib, hmac, ipaddress, json, os, platform
