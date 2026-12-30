@@ -127,6 +127,8 @@ object McpManager {
         requested.isNotBlank() && requested in discovered
 
     fun call(ctx: Context, name: String, method: String, params: JSONObject? = null): JSONObject {
+        // Refresh only the optional Muse MCP credential; AP model routing is untouched.
+        if (name == MuseMcpOAuth.SERVER_NAME) MuseMcpOAuth.refreshIfNeeded(ctx)
         val server = McpClient.servers(ctx).firstOrNull { it.name == name && it.enabled }
             ?: throw IllegalStateException("未找到已启用的 MCP 服务器「$name」")
         if (method == "tools/call") {
