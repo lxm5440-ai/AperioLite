@@ -759,22 +759,33 @@ object MailConnectorFacade {
 
     /** 使用已加密保存的 refresh_token 向 OAuth 端点刷新 Access Token（真实 HTTP POST）。 */
     @Synchronized
-    @Synchronized
     fun refreshAccessToken(ctx: Context, provider: Provider): Pair<Boolean, String> {
-        val config = getConfig(ctx, provider)
-            ?: return false to "${provider.displayName} 未配置 OAuth Client ID，无法刷新令牌"
         val record = loadRecord(ctx, provider)
+        fun requireReauthorization(message: String): Pair<Boolean, String> {
+            record.put("lastError", message)
+                .remove("refreshRetryAfterMs")
+            saveRecord(ctx, provider, record)
+            return false to message
+        }
+        val config = getConfig(ctx, provider)
+            ?: return requireReauthorization(
+                "${provider.displayName} 未配置 OAuth Client ID，请重新配置并授权"
+            )
         val now = System.currentTimeMillis()
         val retryAfter = record.optLong("refreshRetryAfterMs", 0L)
         if (retryAfter > now) {
-            return false to "${provider.displayName} 刚刚刷新失败，暂缓重复请求；请稍后重试或重新授权"
+            return false to "${provider.displayName} 刚刚刷新失败，暂缓重复请求；请稍后重试"
         }
         val refreshEnc = record.optString("refreshTokenEnc").trim()
         if (refreshEnc.isBlank()) {
-            return false to "${provider.displayName} 未保存 Refresh Token，请重新授权"
+            return requireReauthorization(
+                "${provider.displayName} 未保存 Refresh Token，请重新授权"
+            )
         }
         val refreshToken = SecretStore.decrypt(refreshEnc)?.takeIf { it.isNotBlank() }
-            ?: return false to "${provider.displayName} Refresh Token 解密失败，请重新授权"
+            ?: return requireReauthorization(
+                "${provider.displayName} Refresh Token 解密失败，请重新授权"
+            )
         val endpoint = if (provider == Provider.OUTLOOK) {
             val tenant = config.tenantId.trim().ifBlank { "common" }
             "https://login.microsoftonline.com/${encode(tenant)}/oauth2/v2.0/token"
