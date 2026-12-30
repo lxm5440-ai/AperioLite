@@ -59,6 +59,7 @@ jobs:
           python test_hidden_mode.py
           python test_power_management.py
           python test_cloud_config.py
+          python test_updater.py
       - name: Package exe
         working-directory: pc
         # protocol.json 与拆分模块是运行必需文件，Clash 核心/许可证也必须内置；
@@ -102,7 +103,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版 EXE，使用完整包'; $global:LASTEXITCODE = 0 }
           gh release download pc-latest --repo ${{ github.repository }} --pattern pc-update.json --dir pc/previous 2>$null
           if ($LASTEXITCODE -ne 0) { Write-Host '首次发布：没有旧版更新清单，跳过差分'; $global:LASTEXITCODE = 0 }
-          $version = '2.7'
+          $sourceVersion = (Select-String -Path 'pc/ap2_pc.py' -Pattern '^VERSION = "([^"]+)"').Matches.Groups[1].Value
+          if (-not $sourceVersion) { throw '无法从 PC 程序读取版本号' }
+          $build = '${{ github.run_number }}'
+          $version = "$sourceVersion.$build"
           $patchArgs = @()
           if ((Test-Path 'pc/previous/AP2-PC.exe') -and (Test-Path 'pc/previous/pc-update.json')) {
             $previous = Get-Content 'pc/previous/pc-update.json' -Raw | ConvertFrom-Json
@@ -113,7 +117,7 @@ jobs:
           } else {
             $exe = Get-Item 'pc/dist/AP2-PC.exe'
             $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-            $manifest = @{ schema = 1; version = $version; url = 'https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/AP2-PC.exe'; size = $exe.Length; sha256 = $hash }
+            $manifest = @{ schema = 1; version = $version; build = $build; url = 'https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/AP2-PC.exe'; size = $exe.Length; sha256 = $hash }
             $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'pc/dist/pc-update.json'
           }
       - name: Publish rolling PC update channel
