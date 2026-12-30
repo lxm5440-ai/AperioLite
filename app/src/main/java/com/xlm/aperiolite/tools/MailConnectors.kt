@@ -855,7 +855,7 @@ object MailConnectorFacade {
                 return false
             }
             if (token.isBlank()) {
-                record.put("silentRefreshError", "Google 静默授权没有返回访问令牌，需要重新检查账号授权")
+                record.put("silentRefreshError", "Google 静默授权没有返回访问令牌，需要重新授权")
                 saveRecord(ctx, Provider.GMAIL, record)
                 return false
             }
