@@ -13,10 +13,38 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
+	_ "tailscale.com/feature/acme"
 )
 
 const forbiddenNodeServerPort = 8765
+// setupInterfaces replaces Android's denied netlink interface enumeration with a UDP-route fallback.
+func setupInterfaces() {
+	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+		ifs, err := net.Interfaces()
+		if err == nil && len(ifs) > 0 {
+			out := make([]netmon.Interface, 0, len(ifs))
+			for i := range ifs { out = append(out, netmon.Interface{Interface: &ifs[i]}) }
+			return out, nil
+		}
+		var addrs []net.Addr
+		if ip, ok := outboundIP("udp4", "8.8.8.8:53"); ok { addrs = append(addrs, &net.IPNet{IP: ip, Mask: net.CIDRMask(32, 32)}) }
+		if ip, ok := outboundIP("udp6", "[2001:4860:4860::8888]:53"); ok { addrs = append(addrs, &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)}) }
+		if len(addrs) == 0 { return nil, fmt.Errorf("Android-safe interface discovery failed: %v", err) }
+		return []netmon.Interface{{Interface: &net.Interface{MTU: 1500, Name: "android", Flags: net.FlagUp | net.FlagRunning}, AltAddrs: addrs}}, nil
+	})
+}
+func outboundIP(network, addr string) (net.IP, bool) {
+	d := net.Dialer{Timeout: 2 * time.Second}
+	c, err := d.Dial(network, addr)
+	if err != nil { return nil, false }
+	defer c.Close()
+	ua, ok := c.LocalAddr().(*net.UDPAddr)
+	if !ok || ua.IP == nil || ua.IP.IsLoopback() || ua.IP.IsUnspecified() { return nil, false }
+	return ua.IP, true
+}
+
 
 // StartResult JSON payload returned to Kotlin (ApTsnetBackend).
 type StartResult struct {
@@ -56,6 +84,7 @@ func startInternal(localPort int, hostname string, stateDir string) StartResult 
 		return StartResult{Ok: false, Error: "stateDir is required"}
 	}
 
+	setupInterfaces()
 	// Ensure any previous instance is torn down cleanly before starting a new one.
 	Stop()
 
