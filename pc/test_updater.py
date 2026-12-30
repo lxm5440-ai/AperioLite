@@ -79,3 +79,35 @@ _valid_delta = bsdiff4.diff(_valid_delta_old, _valid_delta_new)
 _exercise_staging(_valid_delta, ["update.bsdiff"])
 _exercise_staging(b"not-a-valid-bsdiff-patch", ["update.bsdiff", "AP2-PC.exe"])
 print("stage_update delta and full fallback ok")
+
+
+# The replacement script must validate the process it launched, not any
+# unrelated AP2-PC.exe instance, and must retain a rollback path.
+def _test_replacement_script():
+    with tempfile.TemporaryDirectory(prefix="ap updater script ") as root:
+        base = Path(root) / "O'Neil"
+        base.mkdir()
+        exe = base / "AP2-PC.exe"
+        exe.write_bytes(b"old executable")
+        temp_dir = base / "staging"
+        temp_dir.mkdir()
+        staged = temp_dir / exe.name
+        staged.write_bytes(b"N" * 2048)
+        with patch.object(u.subprocess, "Popen") as popen:
+            u.launch_replacement(exe, staged, temp_dir, pid=12345)
+        script = temp_dir / "apply-update.ps1"
+        source = script.read_text(encoding="utf-8")
+        assert "$oldProcessId = 12345" in source
+        assert "Get-Process -Id $oldProcessId" in source
+        assert "$newProcess = Start-Process -FilePath $exe -PassThru" in source
+        assert "$newProcess.HasExited" in source
+        assert "Move-Item -LiteralPath $backup -Destination $exe -Force" in source
+        assert "tasklist" not in source.lower()
+        assert "O''Neil" in source
+        args = popen.call_args.args[0]
+        assert args[0].lower().endswith("powershell.exe")
+        assert args[-2] == "-File" and args[-1] == str(script)
+
+
+_test_replacement_script()
+print("test_updater replacement health-check script ok")
