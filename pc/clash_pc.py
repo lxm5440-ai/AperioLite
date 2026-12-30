@@ -107,40 +107,74 @@ def validate_subscription_text(text):
     return True, count
 
 
+# 内置国内域名直连（离线打底）：规则集没下下来时常用国内站也不绕代理
+CN_DIRECT_SUFFIXES = tuple(
+    'cn local lan home.arpa baidu.com hao123.com qq.com tencent.com wechat.com taobao.com tmall.com alipay.com aliyun.com alibabacloud.com jd.com bilibili.com douyin.com toutiao.com 163.com 126.com weibo.com zhihu.com csdn.net gitee.com 360.com so.com sogou.com 2345.com iqiyi.com youku.com kuaishou.com xiaohongshu.com pinduoduo.com meituan.com dianping.com amap.com mi.com xiaomi.com huawei.com honor.com vivo.com oppo.com lenovo.com ctrip.com 12306.com jsdelivr.net'.split())
+DIRECT_EXACT = ("www.msftconnecttest.com", "www.msftncsi.com",
+                "captive.apple.com")
+RULESET_BASE = "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release"
+
+
 def build_config_text(port, controller_port, secret):
-    """生成最小运行配置：只用订阅里的节点，自动测速选最快，
-    局域网直连，其余走代理。不用订阅自带分组/规则，
-    免得 GEO 规则首次启动还要联网下数据、离线起不来。"""
-    return """mixed-port: %d
-allow-lan: false
-bind-address: 127.0.0.1
-mode: rule
-log-level: info
-ipv6: false
-external-controller: 127.0.0.1:%d
-secret: '%s'
-proxy-providers:
-  ap-sub:
-    type: file
-    path: ./subscription.yaml
-    health-check:
-      enable: true
-      url: https://www.gstatic.com/generate_204
-      interval: 300
-proxy-groups:
-  - name: AP上网
-    type: url-test
-    use: [ap-sub]
-    url: https://www.gstatic.com/generate_204
-    interval: 300
-    tolerance: 100
-rules:
-  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-  - MATCH,AP上网
-""" % (port, controller_port, secret)
+    """真规则模式：国内直连、国外走代理。局域网段 + 内置国内域名
+    （离线打底）+ 在线规则集（direct 域名/cncidr 国内 IP，每天
+    更新）。不用 GEOIP/GEOSITE，免得首次启动下 geo 数据离线
+    起不来；规则集下不动时内置域名先顶着。"""
+    cn = "\n".join("  - DOMAIN-SUFFIX,%s,DIRECT" % x
+                    for x in CN_DIRECT_SUFFIXES)
+    exact = "\n".join("  - DOMAIN,%s,DIRECT" % x
+                       for x in DIRECT_EXACT)
+    head = [
+        'mixed-port: %d',
+        'allow-lan: false',
+        'bind-address: 127.0.0.1',
+        'mode: rule',
+        'log-level: info',
+        'ipv6: false',
+        'external-controller: 127.0.0.1:%d',
+        "secret: '%s'",
+        'proxy-providers:',
+        '  ap-sub:',
+        '    type: file',
+        '    path: ./subscription.yaml',
+        '    health-check:',
+        '      enable: true',
+        '      url: https://www.gstatic.com/generate_204',
+        '      interval: 300',
+        'rule-providers:',
+        '  ap-direct:',
+        '    type: http',
+        '    behavior: domain',
+        '    format: yaml',
+        '    url: "%s/direct.txt"',
+        '    path: ./ruleset/direct.yaml',
+        '    interval: 86400',
+        '  ap-cncidr:',
+        '    type: http',
+        '    behavior: ipcidr',
+        '    format: yaml',
+        '    url: "%s/cncidr.txt"',
+        '    path: ./ruleset/cncidr.yaml',
+        '    interval: 86400',
+        'proxy-groups:',
+        '  - name: AP上网',
+        '    type: url-test',
+        '    use: [ap-sub]',
+        '    url: https://www.gstatic.com/generate_204',
+        '    interval: 300',
+        '    tolerance: 100',
+        'rules:',
+        '  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+        '  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+        '  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+        '  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+        '  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve',
+    ]
+    text = "\n".join(head) % (port, controller_port, secret,
+                              RULESET_BASE, RULESET_BASE)
+    tail = [exact, cn, "  - RULE-SET,ap-direct,DIRECT",
+            "  - RULE-SET,ap-cncidr,DIRECT", "  - MATCH,AP上网", ""]
+    return text + "\n" + "\n".join(tail)
 
 
 def pick_core_asset(assets, system=None, machine=None):
@@ -676,6 +710,7 @@ class ClashManager:
                     "%m-%d %H:%M", time.localtime(when)) if when else ""))
         else:
             lines.append("订阅配置：还没下载/导入")
+        lines.append("模式：规则（国内直连、国外走代理）")
         running = self.is_running() and self._port_open()
         lines.append("运行：%s" % (
             "正在运行，本地代理 127.0.0.1:%d" % self.port

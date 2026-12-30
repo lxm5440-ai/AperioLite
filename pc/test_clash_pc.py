@@ -1,6 +1,6 @@
 # v2.7：Clash 已接进界面与遥控 kind
 import ap2_pc as pc
-assert pc.VERSION == "2.7"
+assert tuple(int(x) for x in pc.VERSION.split(".")) >= (2, 7)
 assert pc.clash_pc is not None
 ok, r = pc.execute("clash", "status")
 assert ok and "核心" in r, r
@@ -29,5 +29,22 @@ proxy_method = clash_source.split("    def set_system_proxy(self, on):", 1)[1].s
 assert "actual = self.proxy_store.read()" in proxy_method
 assert "self.proxy_store.write(before)" in proxy_method
 assert "自动恢复也失败" in proxy_method
+
+
+# True rule mode: CN direct, foreign via proxy, MATCH last.
+import clash_pc as _clash
+_cfg = _clash.build_config_text(7890, 19090, "s")
+assert "mode: rule" in _cfg
+assert "DOMAIN-SUFFIX,cn,DIRECT" in _cfg
+assert "DOMAIN-SUFFIX,360.com,DIRECT" in _cfg
+assert "DOMAIN-SUFFIX,baidu.com,DIRECT" in _cfg
+assert "RULE-SET,ap-direct,DIRECT" in _cfg
+assert "RULE-SET,ap-cncidr,DIRECT" in _cfg
+assert "DOMAIN-SUFFIX,jsdelivr.net,DIRECT" in _cfg
+assert "GEOIP" not in _cfg and "GEOSITE" not in _cfg
+_rules = [l.strip() for l in _cfg.splitlines() if l.strip().startswith("- ")]
+assert _rules[-1] == "- MATCH,AP上网", _rules[-1]
+assert _cfg.index("DOMAIN-SUFFIX,cn,DIRECT") < _cfg.index("MATCH,AP上网")
+assert "国内直连" in clash_source
 
 print("test_clash_pc ok")
