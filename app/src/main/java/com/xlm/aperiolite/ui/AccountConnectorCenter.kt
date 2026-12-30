@@ -59,6 +59,7 @@ fun AccountConnectorCenter(
     }
 
     var refreshTick by remember { mutableIntStateOf(0) }
+    var connectorStatusTick by remember { mutableIntStateOf(0) }
     val mcpServers = remember(refreshTick) { McpManager.listServers(ctx) }
 
     // GitHub 状态
@@ -351,7 +352,7 @@ fun AccountConnectorCenter(
                     ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK, "false"
                 ) == "true"
             }
-            refreshTick++
+            connectorStatusTick++
         }
     }
 
@@ -401,7 +402,7 @@ fun AccountConnectorCenter(
         val ghHasCredentials = store.accountConfigured("github")
         val ghConnected = ghVerified
         val ghHasClient = ghClientId.trim().isNotBlank()
-        val gmailSt = remember(refreshTick) {
+        val gmailSt = remember(refreshTick, connectorStatusTick) {
             MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
         }
         Column(
@@ -904,7 +905,9 @@ fun AccountConnectorCenter(
             fontWeight = FontWeight.SemiBold
         )
         listOf(MailConnectorFacade.Provider.GMAIL).forEachIndexed { idx, provider ->
-            val st = remember(refreshTick, provider) { MailConnectorFacade.status(ctx, provider) }
+            val st = remember(refreshTick, connectorStatusTick, provider) {
+                MailConnectorFacade.status(ctx, provider)
+            }
             val isBusy = mailBusyId == provider.id
             val expanded = expandedMailProvider == provider
             val statusColor = when {
