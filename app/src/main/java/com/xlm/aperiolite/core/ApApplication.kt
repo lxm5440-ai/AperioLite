@@ -25,6 +25,11 @@ class ApApplication : Application() {
         // Schedule connector health/renewal independently of opening the connector screen.
         if (android.app.Application.getProcessName() == packageName) {
             runCatching {
+                com.xlm.aperiolite.tools.MuseMcpTsnetBridge.registerBackend(
+                    com.xlm.aperiolite.tools.ApTsnetBackend()
+                )
+            }.onFailure { AppLog.swallowed("ApTsnetBackendRegister", it) }
+            runCatching {
                 com.xlm.aperiolite.tools.ConnectorMaintenanceWorker.schedule(this)
             }.onFailure { AppLog.swallowed("ConnectorMaintenanceSchedule", it) }
         }

@@ -142,6 +142,8 @@ dependencies{
  // 固定版本不跟 latest：升级须单独一版真机验唤醒，
  // AAR 校验值记 docs/wake-word-research.md
  implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
+ // 内置 Tailscale tsnet Funnel AAR（由 tools/build_tsnet_aar.sh / CI 自动产出至 app/libs/ap_tsnet.aar）
+ implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
  testImplementation("junit:junit:4.13.2")
  // 本地单测（testDebugUnitTest）在普通 JVM 上跑，android.jar 里的
  // org.json 只是桩、调用即报 not mocked；真机/APK 里 org.json 是
