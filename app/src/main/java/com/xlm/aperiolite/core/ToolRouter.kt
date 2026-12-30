@@ -597,6 +597,64 @@ object AutoToolRouter {
         toolsJson(tools, compact = true)
 
     /**
+     * 兼容模型把严格 JSON function-call 放进正文的情况。
+     * 不把自然语言描述猜成命令；提取结果仍走工具队列的清单、
+     * 参数、权限与风险确认闸门。
+     */
+    private fun parseTextualCalls(content: String): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        var i = 0
+        while (i < content.length && out.size < 64) {
+            val start = content.indexOf('{', i)
+            if (start < 0) break
+            var depth = 0
+            var quoted = false
+            var escaped = false
+            var end = -1
+            for (j in start until content.length) {
+                val c = content[j]
+                if (quoted) {
+                    if (escaped) escaped = false
+                    else if (c == '\\\\') escaped = true
+                    else if (c == '"') quoted = false
+                } else when (c) {
+                    '"' -> quoted = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) { end = j + 1; break }
+                    }
+                }
+            }
+            if (end < 0) { i = start + 1; continue }
+            i = end
+            val obj = runCatching {
+                JSONObject(content.substring(start, end))
+            }.getOrNull() ?: continue
+            val nested = obj.optJSONArray("tool_calls")
+            val entries = if (nested != null)
+                (0 until nested.length()).mapNotNull { nested.optJSONObject(it) }
+            else listOf(obj)
+            for (entry in entries) {
+                val fn = entry.optJSONObject("function") ?: entry
+                val name = fn.optString("name").trim()
+                val args = fn.opt("arguments")
+                val argsJson = when (args) {
+                    is JSONObject -> args.toString()
+                    is String -> args
+                    else -> ""
+                }
+                if (name.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) &&
+                    argsJson.isNotBlank() &&
+                    runCatching { JSONObject(argsJson) }.isSuccess)
+                    out += name to argsJson
+                if (out.size >= 64) break
+            }
+        }
+        return out.distinct().take(64)
+    }
+
+    /**
      * 解析选工具模型的整段 JSON 回复。认不出/选了不用工具都按
      * NoTool 处理（直接聊天），绝不把解析失败冒充成已执行。
      * arguments 可能是 JSON 字符串，也可能是直接的对象，两种都认。
@@ -608,18 +666,21 @@ object AutoToolRouter {
                 .getJSONObject(0).getJSONObject("message")
         }.getOrNull() ?: return Pick.Failed("选工具模型返回看不懂，已直接聊天")
         val arr = message.optJSONArray("tool_calls")
-            ?: return Pick.NoTool
         val calls = mutableListOf<Pair<String, String>>()
-        for (i in 0 until arr.length()) {
-            val (name, argsRaw) = arr.optJSONObject(i).toolCallParts()
-            if (name.isEmpty() || name == NO_TOOL) continue
-            // 同一工具同参数重复选只执行一次（模型复读
-            // 不是两件事）；同工具不同参数是真多件，保留
-            val call = name to argsRaw.ifBlank { "{}" }
-            if (call !in calls) calls += call
-            // 解析层封顶 64 只防异常回复撑爆，不限正常多件
-            if (calls.size >= 64) break
+        if (arr == null || arr.length() == 0) {
+            // 有些兼容接口忽略 tools，把 function-call JSON 放在 content。
+            calls += parseTextualCalls(message.optString("content"))
+        } else {
+            for (i in 0 until arr.length()) {
+                val (name, argsRaw) = arr.optJSONObject(i).toolCallParts()
+                if (name.isEmpty() || name == NO_TOOL) continue
+                // 同一工具同参数重复选只执行一次；不同参数保留
+                val call = name to argsRaw.ifBlank { "{}" }
+                if (call !in calls) calls += call
+                if (calls.size >= 64) break
+            }
         }
+        calls.removeAll { it.first == NO_TOOL }
         if (calls.isEmpty()) return Pick.NoTool
         return Pick.Tools(calls)
     }
