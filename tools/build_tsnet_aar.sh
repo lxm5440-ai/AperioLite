@@ -40,6 +40,10 @@ if ! GOOS=android GOARCH=arm64 go list -deps . | grep -qx 'tailscale.com/feature
   echo "ERROR: missing tailscale.com/feature/acme" >&2
   exit 1
 fi
+if ! GOOS=android GOARCH=arm64 go list -deps . | grep -qx 'tailscale.com/feature/androidbin'; then
+  echo "ERROR: missing official Android userspace networking fallback" >&2
+  exit 1
+fi
 
 gomobile bind -target=android/arm64 -androidapi=28 -ldflags="-s -w" -o "$OUT_AAR" .
 
