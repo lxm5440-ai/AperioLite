@@ -53,6 +53,26 @@ object DeviceChatStore {
         return ext in IMAGE_EXTS
     }
 
+    /** 以文件头兜底识别图片，避免远端文件名缺扩展名/退化为数字时被当成普通文件。 */
+    private fun detectImageExtension(file: File): String? = runCatching {
+        val h = ByteArray(16)
+        val n = file.inputStream().use { it.read(h) }
+        fun ascii(offset: Int, value: String): Boolean =
+            n >= offset + value.length && value.indices.all {
+                h[offset + it].toInt().toChar() == value[it]
+            }
+        when {
+            n >= 8 && h[0] == 0x89.toByte() && ascii(1, "PNG") -> "png"
+            n >= 3 && h[0] == 0xFF.toByte() && h[1] == 0xD8.toByte() && h[2] == 0xFF.toByte() -> "jpg"
+            ascii(0, "GIF87a") || ascii(0, "GIF89a") -> "gif"
+            ascii(0, "RIFF") && ascii(8, "WEBP") -> "webp"
+            ascii(0, "BM") -> "bmp"
+            n >= 12 && ascii(4, "ftyp") &&
+                (ascii(8, "heic") || ascii(8, "heix") || ascii(8, "heif") || ascii(8, "mif1")) -> "heic"
+            else -> null
+        }
+    }.getOrNull()
+
     private fun dir(ctx: Context): File = File(ctx.filesDir, "device_chats").apply { mkdirs() }
 
     private fun safeFileName(peerId: String): String {
@@ -269,7 +289,12 @@ object DeviceChatStore {
         file: File,
         messageId: String = UUID.randomUUID().toString()
     ): Boolean {
-        val cleanName = file.name.ifBlank { "收到文件" }
+        val rawName = file.name.ifBlank { "收到文件" }
+        val detectedExt = detectImageExtension(file)
+        val image = isImageName(rawName) || detectedExt != null
+        val cleanName = if (image && !isImageName(rawName)) {
+            "远程画面_${System.currentTimeMillis()}.${detectedExt ?: "jpg"}"
+        } else rawName
         val inserted = append(
             ctx,
             DeviceChatMessage(
@@ -282,7 +307,7 @@ object DeviceChatStore {
                 attachmentName = cleanName,
                 attachmentPath = file.absolutePath,
                 attachmentSize = file.length().coerceAtLeast(0L),
-                attachmentIsImage = isImageName(cleanName)
+                attachmentIsImage = image
             )
         )
         if (inserted) incrementUnread(ctx, peerId)
