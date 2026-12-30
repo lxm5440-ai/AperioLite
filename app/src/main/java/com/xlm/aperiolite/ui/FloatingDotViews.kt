@@ -470,6 +470,76 @@ internal fun parseWakeChatAnswer(code: Int, successful: Boolean,
     }
 }
 
+/**
+ * 兼容忽略 tools 的模型把明确 JSON function-call 写进 content 的情况。
+ * 只解析完整 JSON 对象，不从自然语言猜命令；结果仍进入原工具队列，
+ * 由工具清单、参数校验、风险确认和权限闸门决定是否执行。
+ */
+private fun extractTextualWakeToolCalls(content: String): List<Pair<String, String>> {
+    val out = mutableListOf<Pair<String, String>>()
+    var i = 0
+    while (i < content.length && out.size < 8) {
+        val start = content.indexOf('{', i)
+        if (start < 0) break
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        var end = -1
+        for (j in start until content.length) {
+            val c = content[j]
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (c == '\\\\') escaped = true
+                else if (c == '"') quoted = false
+            } else when (c) {
+                '"' -> quoted = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) { end = j + 1; break }
+                }
+            }
+        }
+        if (end < 0) { i = start + 1; continue }
+        i = end
+        val obj = runCatching {
+            JSONObject(content.substring(start, end))
+        }.getOrNull() ?: continue
+        val nested = obj.optJSONArray("tool_calls")
+        if (nested != null) {
+            for (k in 0 until nested.length()) {
+                val fn = nested.optJSONObject(k)?.optJSONObject("function")
+                    ?: nested.optJSONObject(k) ?: continue
+                val name = fn.optString("name").trim()
+                val args = fn.opt("arguments")
+                val argsJson = when (args) {
+                    is JSONObject -> args.toString()
+                    is String -> args
+                    else -> ""
+                }
+                if (name.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) &&
+                    argsJson.isNotBlank() &&
+                    runCatching { JSONObject(argsJson) }.isSuccess)
+                    out += name to argsJson
+                if (out.size >= 8) break
+            }
+        } else {
+            val name = obj.optString("name").trim()
+            val args = obj.opt("arguments")
+            val argsJson = when (args) {
+                is JSONObject -> args.toString()
+                is String -> args
+                else -> ""
+            }
+            if (name.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) &&
+                argsJson.isNotBlank() &&
+                runCatching { JSONObject(argsJson) }.isSuccess)
+                out += name to argsJson
+        }
+    }
+    return out.distinct().take(8)
+}
+
 /** 唤醒窗模型 tool_calls 解析：OpenAI choices 与原生
  *  两家统一成 (工具名, 参数JSON) 列表，调用方真执行。 */
 internal fun parseWakeToolCalls(raw: String?,
@@ -487,7 +557,17 @@ internal fun parseWakeToolCalls(raw: String?,
         .getJSONObject(0).getJSONObject("message") }
         .getOrNull() ?: return emptyList()
     val calls = msg.optJSONArray("tool_calls")
-        ?: return emptyList()
+    if (calls == null || calls.length() == 0) {
+        val content = when (val c = msg.opt("content")) {
+            is String -> c
+            is JSONArray -> buildString {
+                for (i in 0 until c.length())
+                    append(c.optJSONObject(i)?.optString("text").orEmpty())
+            }
+            else -> ""
+        }
+        return extractTextualWakeToolCalls(content)
+    }
     val out = mutableListOf<Pair<String, String>>()
     for (i in 0 until calls.length()) {
         val fn = calls.optJSONObject(i)
