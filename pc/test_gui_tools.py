@@ -69,3 +69,11 @@ finally:
     ap2_gui.run_agent = _old_run_agent
     ap2_gui.DEVICE_CHATS = _old_device_chats
 
+
+
+# 聊天气泡宽度必须随视口变化，并对异常/极窄视口保持安全下限。
+assert ap2_gui.chat_bubble_max_width(900) == 560
+assert ap2_gui.chat_bubble_max_width(508) == 398
+assert ap2_gui.chat_bubble_max_width(200) == 240
+assert ap2_gui.chat_bubble_max_width(None) == 240
+
