@@ -615,7 +615,7 @@ object AutoToolRouter {
                 val c = content[j]
                 if (quoted) {
                     if (escaped) escaped = false
-                    else if (c == '\\\\') escaped = true
+                    else if (c == '\\') escaped = true
                     else if (c == '"') quoted = false
                 } else when (c) {
                     '"' -> quoted = true
