@@ -111,3 +111,49 @@ def _test_replacement_script():
 
 _test_replacement_script()
 print("test_updater replacement health-check script ok")
+
+
+# Manifest metadata is part of the trust boundary, not just download metadata.
+import io
+import json
+
+
+def _test_manifest_validation():
+    digest = "a" * 64
+    trusted = "https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/"
+    valid = {
+        "schema": 1,
+        "version": "2.8.298",
+        "url": trusted + "AP2-PC.exe",
+        "size": 4096,
+        "sha256": digest,
+        "patch": {
+            "from_sha256": "b" * 64,
+            "url": trusted + "AP2-PC.bsdiff",
+            "size": 1024,
+            "sha256": "c" * 64,
+        },
+    }
+
+    def read_manifest(data):
+        raw = json.dumps(data).encode("utf-8")
+        with patch.object(u.urllib.request, "urlopen", return_value=io.BytesIO(raw)):
+            return u.fetch_manifest()
+
+    assert read_manifest(valid)["version"] == "2.8.298"
+    invalid_cases = []
+    bad = dict(valid); bad["size"] = 0; invalid_cases.append(bad)
+    bad = dict(valid); bad["sha256"] = "not-a-hash"; invalid_cases.append(bad)
+    bad = dict(valid); bad["url"] = "https://example.com/AP2-PC.exe"; invalid_cases.append(bad)
+    bad = dict(valid); bad["patch"] = dict(valid["patch"], from_sha256="bad"); invalid_cases.append(bad)
+    bad = dict(valid); bad["patch"] = dict(valid["patch"], url="https://example.com/update.bsdiff"); invalid_cases.append(bad)
+    for data in invalid_cases:
+        try:
+            read_manifest(data)
+        except ValueError:
+            continue
+        raise AssertionError("invalid update manifest was accepted")
+
+
+_test_manifest_validation()
+print("test_updater manifest validation ok")
