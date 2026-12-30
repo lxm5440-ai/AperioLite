@@ -393,7 +393,7 @@ object MailConnectorFacade {
 
         val url = when (provider) {
             Provider.GMAIL -> "https://gmail.googleapis.com/gmail/v1/users/me/profile"
-            Provider.OUTLOOK -> "https://graph.microsoft.com/v1.0/me?\$select=id,mail,userPrincipalName"
+            Provider.OUTLOOK -> "https://graph.microsoft.com/v1.0/me/messages?\$top=1&\$select=id"
         }
         if (!HostGuard.requireHttpsForKey(url, token)) {
             return ToolResult(false, "${provider.displayName} API 地址安全校验失败。")
@@ -423,7 +423,7 @@ object MailConnectorFacade {
                         }
                         Provider.OUTLOOK -> when (resp.code) {
                             401 -> "Outlook 访问令牌无效或已撤销，请重新连接"
-                            403 -> "Microsoft Graph 权限不足，请检查 Mail.Read / User.Read 授权范围及管理员许可"
+                            403 -> "Microsoft Graph 邮件读取权限不足，请检查 Mail.Read 授权范围及管理员许可"
                             429 -> "Microsoft Graph 请求过于频繁，请稍后重试"
                             in 500..599 -> "Microsoft Graph 服务暂时异常（HTTP ${resp.code}）"
                             else -> "Outlook API 返回 HTTP ${resp.code}"
@@ -435,10 +435,10 @@ object MailConnectorFacade {
                     return ToolResult(false, reason)
                 }
                 val profile = JSONObject(raw)
-                val email = when (provider) {
-                    Provider.GMAIL -> profile.optString("emailAddress").trim()
-                    Provider.OUTLOOK -> profile.optString("mail").trim()
-                        .ifBlank { profile.optString("userPrincipalName").trim() }
+                val email = if (provider == Provider.GMAIL) {
+                    profile.optString("emailAddress").trim()
+                } else {
+                    ""
                 }
                 if (email.isNotBlank()) record.put("accountEmail", email)
                 record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
