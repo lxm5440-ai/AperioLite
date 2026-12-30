@@ -278,5 +278,12 @@ class InstructionUnderstandingTest {
         assertTrue(parseWakeToolCalls(
             "{\"choices\":[{\"message\":{\"content\":\"{\\\"name\\\":\\\"open_app\\\",\\\"arguments\\\":\\\"bad\\\"}\"}}]}",
             false, false).isEmpty())
+        val legacy = parseWakeToolCalls(
+            "{\"choices\":[{\"message\":{\"function_call\":{" +
+                "\"name\":\"open_app\",\"arguments\":\"{\\\"app\\\":\\\"微信\\\"}\"}}}]}",
+            false, false)
+        assertEquals(1, legacy.size)
+        assertEquals("open_app", legacy[0].first)
+        assertTrue(legacy[0].second.contains("微信"))
     }
 }
