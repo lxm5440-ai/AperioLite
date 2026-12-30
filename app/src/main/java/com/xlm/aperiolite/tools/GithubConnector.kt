@@ -134,7 +134,25 @@ internal object GithubConnector {
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("Authorization", "Bearer $tk")
                 .get().build()
-            executeGetWithRetry(req).use { resp ->
+            var response = executeGetWithRetry(req)
+            if (response.code == 401) {
+                response.close()
+                // A server-rejected OAuth access token may be invalidated before
+                // its local expiry timestamp. Force one refresh attempt, then retry
+                // this read-only identity request once with the rotated token.
+                val refreshedToken = refreshOAuthTokenIfNeeded(ctx, tk, force = true)
+                if (refreshedToken.isBlank() || refreshedToken == tk) {
+                    return ConnectionStatus(
+                        ok = false,
+                        error = "GitHub 令牌已失效，后台自动续期未能恢复；请检查 OAuth 授权"
+                    )
+                }
+                val retryRequest = req.newBuilder()
+                    .header("Authorization", "Bearer $refreshedToken")
+                    .build()
+                response = executeGetWithRetry(retryRequest)
+            }
+            response.use { resp ->
                     val raw = SharedHttp.limitedTruncate(resp, 128 * 1024)
                     val remain = resp.header("X-RateLimit-Remaining")?.toIntOrNull()
                     val total = resp.header("X-RateLimit-Limit")?.toIntOrNull()
@@ -267,10 +285,14 @@ internal object GithubConnector {
     }
 
     @Synchronized
-    private fun refreshOAuthTokenIfNeeded(ctx: Context, currentToken: String): String {
+    private fun refreshOAuthTokenIfNeeded(
+        ctx: Context,
+        currentToken: String,
+        force: Boolean = false
+    ): String {
         val expiresAt = Store.liteString(ctx, "github_oauth_access_expires_at", "")
             ?.toLongOrNull() ?: return currentToken
-        if (expiresAt > System.currentTimeMillis() + 180_000L) return currentToken
+        if (!force && expiresAt > System.currentTimeMillis() + 180_000L) return currentToken
         val retryAfter = Store.liteString(ctx, "github_oauth_refresh_retry_after", "")
             ?.toLongOrNull() ?: 0L
         if (retryAfter > System.currentTimeMillis()) return currentToken
