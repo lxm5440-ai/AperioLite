@@ -54,21 +54,34 @@ def fetch_manifest():
     return data
 
 
+def is_latest(manifest, current_version, current_hash):
+    """Latest only when the published exe is byte-identical to ours.
+
+    Version strings alone lied: every build shipped as "2.7", so a newer
+    package with the same version was reported as already up to date and
+    the delta was never reached. Hash decides; version is display only.
+    """
+    published = str(manifest.get("sha256", "")).strip().lower()
+    if published and current_hash and published == str(current_hash).lower():
+        return True
+    if not published and str(manifest.get("version")) == str(current_version):
+        return True
+    return False
+
+
 def stage_update(current_version, current_exe):
     manifest = fetch_manifest()
-    if str(manifest["version"]) == str(current_version):
-        return None, manifest
     exe = Path(current_exe).resolve()
     if not exe.is_file():
         raise FileNotFoundError("无法定位当前 AP 程序")
-    expected_base = manifest.get("base", {})
     current_hash = hashlib.sha256(exe.read_bytes()).hexdigest()
+    if is_latest(manifest, current_version, current_hash):
+        return None, manifest
     temp_dir = Path(tempfile.mkdtemp(prefix="ap-pc-update-"))
     staged = temp_dir / exe.name
     patch = manifest.get("patch") or {}
     patched = False
-    if (patch.get("from_version") == str(current_version)
-            and patch.get("from_sha256") == current_hash):
+    if patch.get("from_sha256") == current_hash:
         patch_file = temp_dir / "update.bsdiff"
         try:
             _download(patch["url"], patch_file, patch.get("size"), patch.get("sha256"))

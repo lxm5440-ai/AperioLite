@@ -24,6 +24,7 @@ def main():
     p.add_argument("--patch", required=True)
     p.add_argument("--manifest", required=True)
     p.add_argument("--base-version", required=True)
+    p.add_argument("--build", default="")
     a = p.parse_args()
     old, new, patch = Path(a.old), Path(a.new), Path(a.patch)
     old_bytes, new_bytes = old.read_bytes(), new.read_bytes()
@@ -36,6 +37,7 @@ def main():
     data = {
         "schema": 1,
         "version": a.version,
+        "build": a.build,
         "url": "https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/AP2-PC.exe",
         "size": len(new_bytes),
         "sha256": hashlib.sha256(new_bytes).hexdigest(),
