@@ -114,7 +114,10 @@ object MuseMcpOAuth {
         val state = b64(ByteArray(24).also(random::nextBytes))
         val pending = JSONObject().put("state", state).put("verifier", verifier)
             .put("createdAt", System.currentTimeMillis())
-        if (!Store.putStringSync(ctx, PENDING_KEY, pending.toString()))
+            .put("configFingerprint", configFingerprint(c))
+        val encryptedPending = SecretStore.encrypt(pending.toString())
+            ?: return Result(false, "OAuth PKCE 状态加密失败")
+        if (!Store.putStringSync(ctx, PENDING_KEY, encryptedPending))
             return Result(false, "无法安全保存 OAuth 授权状态")
         val params = linkedMapOf(
             "client_id" to c.clientId.trim(),
@@ -133,8 +136,10 @@ object MuseMcpOAuth {
     @Synchronized
     fun completeAuthorization(ctx: Context, code: String, returnedState: String): Result {
         if (code.isBlank() || returnedState.isBlank()) return Result(false, "OAuth 回调缺少 code/state")
-        val pending = runCatching { JSONObject(Store.liteString(ctx, PENDING_KEY, "{}").orEmpty()) }
-            .getOrDefault(JSONObject())
+        val pending = runCatching {
+            val encrypted = Store.liteString(ctx, PENDING_KEY, "").orEmpty()
+            JSONObject(SecretStore.decrypt(encrypted).orEmpty())
+        }.getOrDefault(JSONObject())
         val state = pending.optString("state")
         val verifier = pending.optString("verifier")
         val created = pending.optLong("createdAt", 0L)
@@ -146,6 +151,8 @@ object MuseMcpOAuth {
         Store.putStringSync(ctx, PENDING_KEY, "{}")
         if (!valid) return Result(false, "OAuth state 无效、已过期或已被使用，请重新授权")
         val c = loadConfig(ctx) ?: return Result(false, "OAuth 配置已不存在，请重新配置")
+        if (pending.optString("configFingerprint") != configFingerprint(c))
+            return Result(false, "授权期间 OAuth/MCP 配置发生变化，请重新发起授权")
         validate(c)?.let { return Result(false, it) }
         return exchangeAndConnect(ctx, c, "authorization_code", code, verifier)
     }
@@ -249,6 +256,15 @@ object MuseMcpOAuth {
             c != null -> "配置已保存 · 尚未授权连接"
             else -> "未配置 · AP 正常使用自身模型"
         }
+    }
+
+    private fun configFingerprint(c: Config): String {
+        val raw = listOf(c.serverUrl.trim(), c.authorizationEndpoint.trim(),
+            c.tokenEndpoint.trim(), c.clientId.trim(), c.scopes.trim(), REDIRECT_URI)
+            .joinToString("\u0000")
+        return Base64.encodeToString(MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8)),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
     private fun b64(bytes: ByteArray) = Base64.encodeToString(
