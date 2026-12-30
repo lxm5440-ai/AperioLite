@@ -28,6 +28,20 @@ args, missing, error = ap2_gui.normalize_tool_args("web_search", "天气预报")
 assert not error and not missing and args["q"] == "天气预报", (args, missing, error)
 
 
+# 兼容模型把结构化工具调用误放进正文时，恢复为同一条真实执行管线。
+_text_calls = ap2_gui.parse_textual_tool_calls(
+    '准备执行：{"name":"github_trending","arguments":{"range":"daily"}}',
+    {"github_trending"})
+assert len(_text_calls) == 1, _text_calls
+assert _text_calls[0]["function"]["name"] == "github_trending"
+assert _text_calls[0]["function"]["arguments"] == '{"range": "daily"}'
+assert ap2_gui.parse_textual_tool_calls(
+    '{"name":"powershell","arguments":{"command":"whoami"}}',
+    {"github_trending"}) == []
+assert ap2_gui.parse_textual_tool_calls(
+    '{"name":"github_trending","arguments":"not-json"}',
+    {"github_trending"}) == []
+
 # PC 原生能力必须同时出现在模型工具表与真实分发器中，避免“模型会调用但电脑不执行”。
 for name in ("process_list", "process_info", "window_list", "browser_open",
              "clipboard_get", "screenshot", "file_search"):
