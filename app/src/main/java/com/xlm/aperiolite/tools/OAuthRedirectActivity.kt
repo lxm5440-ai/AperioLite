@@ -24,7 +24,23 @@ class OAuthRedirectActivity : Activity() {
             uri.scheme != "com.xlm.aperiolite" || uri.host != "oauth2redirect" -> null
             uri.path == "/gmail" -> MailConnectorFacade.Provider.GMAIL
             uri.path == "/outlook" -> MailConnectorFacade.Provider.OUTLOOK
+            uri.path == "/mcp" -> null
             else -> null
+        }
+        if (uri.scheme == "com.xlm.aperiolite" && uri.host == "oauth2redirect" && uri.path == "/mcp") {
+            val error = uri.getQueryParameter("error")
+            if (!error.isNullOrBlank()) {
+                finishWithMessage("Muse OAuth 授权未完成：" + error.take(100))
+                return
+            }
+            val code = uri.getQueryParameter("code").orEmpty()
+            val state = uri.getQueryParameter("state").orEmpty()
+            finish()
+            AppExecutors.launch {
+                val result = MuseMcpOAuth.completeAuthorization(applicationContext, code, state)
+                runOnUiThread { Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show() }
+            }
+            return
         }
         if (provider == null) {
             finishWithMessage("OAuth 回调地址无效")
