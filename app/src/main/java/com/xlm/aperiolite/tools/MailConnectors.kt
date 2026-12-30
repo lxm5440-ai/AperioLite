@@ -349,7 +349,7 @@ object MailConnectorFacade {
                 clientConfigured = clientId.isNotBlank(),
                 accountEmail = email,
                 expiresAtMs = expiresAt,
-                lastError = lastErr,
+                lastError = onlineError.ifBlank { lastErr },
                 summary = if (provider == Provider.GMAIL)
                     "Gmail 访问令牌即将到期；AP 会在后台提前静默续期，只有授权被撤销或要求交互时才需要重新授权"
                 else "令牌已过期，需要刷新或重新授权"
