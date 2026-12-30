@@ -2,6 +2,7 @@ package com.xlm.aperiolite.tools
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import com.xlm.aperiolite.core.AppLog
 import com.xlm.aperiolite.core.SharedHttp
 import okhttp3.Request
@@ -40,10 +41,12 @@ internal object GitHubTrending {
     }
 
     fun render(repos: List<Repo>, range: String,
-               excludedPreviouslyShown: Boolean = false): String {
+               excludedPreviouslyShown: Boolean = false,
+               sourceLabel: String = "GitHub 官方"): String {
         if (repos.isEmpty()) return "GitHub Trending 暂时没有可解析的公开项目，请稍后再试。"
         return buildString {
             append("GitHub Trending · ").append(range)
+            append(" · 来源：").append(sourceLabel)
             if (excludedPreviouslyShown) append("（已排除此前推荐项目）")
             append("\n")
             repos.forEachIndexed { i, repo ->
@@ -90,10 +93,48 @@ internal object GitHubTrending {
             if (it in setOf("daily", "weekly", "monthly")) it else "daily"
         }
         val effectiveLanguage = language.ifBlank {
-            if (excludePreviouslyShown) previousLanguage else ""
-        }.trim().lowercase(Locale.ROOT)
-        return QueryFilter(effectiveRange, effectiveLanguage)
+            if (excludePreviouslyShown) previous    /** JSON Feed 备用网页源：数据由第三方定时采集 GitHub Trending，非官方 API。 */
+    fun parseFallbackFeed(json: String, limit: Int = 30): List<Repo> {
+        if (json.isBlank() || limit !in 1..30) return emptyList()
+        val items = runCatching {
+            JSONObject(json).optJSONArray("items")
+        }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<Repo>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until minOf(items.length(), 100)) {
+            val item = items.optJSONObject(i) ?: continue
+            val title = item.optString("title").trim()
+            val rawUrl = item.optString("url").trim()
+            val fullName = Regex("""(?:^|\\s)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:$|\\s)""")
+                .find(title)?.groupValues?.get(1)
+                ?: Regex("""github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""")
+                    .find(rawUrl)?.groupValues?.get(1)
+                ?: continue
+            if (!seen.add(fullName.lowercase(Locale.ROOT))) continue
+            val url = "https://github.com/$fullName"
+            val body = listOf(
+                item.optString("content_text"),
+                item.optString("summary"),
+                item.optString("content_html")
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val desc = clean(body).take(240)
+            val today = Regex("""([0-9,]+)\\s+stars?\\s+today""", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.get(1).orEmpty()
+            out += Repo(fullName, desc, "", "", today, url)
+            if (out.size >= limit) break
+        }
+        return out
     }
+
+    private fun fetchText(url: String): String =
+        SharedHttp.client(connectSec = 8, readSec = 15, writeSec = 10, callSec = 22)
+            .newCall(Request.Builder().url(url)
+                .header("User-Agent", "Mozilla/5.0 (compatible; AperioLite/1.0)")
+                .header("Accept", "text/html, application/feed+json, application/json")
+                .get().build()).execute().use { response ->
+                if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+                SharedHttp.limitedTruncate(response, 1024 * 1024)
+            }
 
     fun fetch(ctx: Context, range: String = "",
               language: String = "",
@@ -104,46 +145,72 @@ internal object GitHubTrending {
             prefs.getString("last_range", "daily") ?: "daily",
             prefs.getString("last_language", "") ?: "",
             excludePreviouslyShown)
-        SharedHttp.client(connectSec = 10, readSec = 20, writeSec = 10, callSec = 30)
-            .newCall(request(filter.range, filter.language)).execute().use { response ->
-                if (!response.isSuccessful) ToolResult(false,
-                    "GitHub Trending 请求失败（HTTP ${response.code}），稍后重试。")
-                else {
-                    val html = SharedHttp.limitedTruncate(response, 1024 * 1024)
-                    val allRepos = parse(html, limit = 30)
-                    if (allRepos.isEmpty()) ToolResult(false,
-                        "GitHub Trending 页面结构暂时无法识别，未编造榜单。")
-                    else {
-                        val key = historyKey(filter.range, filter.language)
-                        prefs.edit()
-                            .putString("last_range", filter.range)
-                            .putString("last_language", filter.language)
-                            .commit()
-                        val seen = runCatching {
-                            val array = JSONArray(prefs.getString(key, "[]"))
-                            (0 until array.length()).mapNotNull {
-                                array.optString(it).takeIf(String::isNotBlank)
-                            }.toSet()
-                        }.getOrDefault(emptySet())
-                        val selected = if (excludePreviouslyShown)
-                            filterUnseen(allRepos, seen)
-                        else allRepos.take(15)
-                        if (selected.isEmpty()) ToolResult(true,
-                            "当前 GitHub Trending 榜单可见项目都已推荐过了；没有编造新项目。")
-                        else {
-                            // 记录真正展示的项目，按周期/语言分桶，最多保留150个。
-                            val updated = (seen + selected.map { it.url })
-                                .toList().takeLast(150)
-                            prefs.edit().putString(key,
-                                JSONArray(updated).toString()).commit()
-                            ToolResult(true, render(selected, when (filter.range) {
-                                "weekly" -> "本周"; "monthly" -> "本月"; else -> "今日"
-                            }, excludePreviouslyShown))
-                        }
-                    }
-                }
+        var repos = emptyList<Repo>()
+        var sourceLabel = "GitHub 官方"
+        var officialError = ""
+        try {
+            repos = parse(fetchText(request(filter.range, filter.language).url.toString()), 30)
+            if (repos.isEmpty()) officialError = "官方页面返回内容无法解析"
+        } catch (e: Exception) {
+            officialError = e.message ?: e.javaClass.simpleName
+        }
+
+        // 备用源只提供日榜；不把日榜冒充周榜/月榜，也不静默丢弃语言筛选。
+        if (repos.isEmpty() && filter.range == "daily") {
+            val fallbackUrl = if (filter.language.isBlank())
+                "https://githubtrending.today/feed.json"
+            else "https://githubtrending.today/feed/language/${filter.language}.json"
+            try {
+                repos = parseFallbackFeed(fetchText(fallbackUrl), 30)
+                if (repos.isNotEmpty()) sourceLabel =
+                    "备用网页源 githubtrending.today（日榜，非官方）"
+            } catch (e: Exception) {
+                officialError += "；备用网页源：" +
+                    (e.message ?: e.javaClass.simpleName)
             }
+        }
+        if (repos.isEmpty()) {
+            val scopeNote = if (filter.range != "daily")
+                "；备用网页源目前只提供日榜，未擅自替换周榜/月榜" else ""
+            return ToolResult(false,
+                "GitHub Trending 暂时获取失败。官方源：" +
+                    officialError + scopeNote + "。稍后可重试。")
+        }
+
+        val key = historyKey(filter.range, filter.language)
+        prefs.edit()
+            .putString("last_range", filter.range)
+            .putString("last_language", filter.language)
+            .commit()
+        val seen = runCatching {
+            val array = JSONArray(prefs.getString(key, "[]"))
+            (0 until array.length()).mapNotNull {
+                array.optString(it).takeIf(String::isNotBlank)
+            }.toSet()
+        }.getOrDefault(emptySet())
+        val selected = if (excludePreviouslyShown)
+            filterUnseen(repos, seen)
+        else repos.take(15)
+        if (selected.isEmpty()) ToolResult(true,
+            "当前 GitHub Trending 榜单可见项目都已推荐过了；没有编造新项目。")
+        else {
+            val updated = (seen + selected.map { it.url })
+                .toList().takeLast(150)
+            prefs.edit().putString(key, JSONArray(updated).toString()).commit()
+            val rangeLabel = when (filter.range) {
+                "weekly" -> "本周"; "monthly" -> "本月"; else -> "今日"
+            }
+            val attribution = if (sourceLabel.startsWith("备用网页源"))
+                "；备用榜单数据按 githubtrending.today 的 CC BY 4.0 条款注明来源" else ""
+            ToolResult(true, render(selected, rangeLabel,
+                excludePreviouslyShown, sourceLabel) + attribution)
+        }
     } catch (e: Exception) {
+        AppLog.swallowed("GitHubTrendingFetch", e)
+        ToolResult(false, "GitHub Trending 暂时无法访问；官方源和备用网页源均未取得可验证榜单。")
+    }
+
+ption) {
         AppLog.swallowed("GitHubTrendingFetch", e)
         ToolResult(false, "GitHub Trending 暂时无法访问，请检查网络。")
     }
