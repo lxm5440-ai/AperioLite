@@ -24,6 +24,12 @@ echo "Tidying tsnet_bridge Go module..."
 cd "$BRIDGE_DIR"
 go mod tidy
 
+# Newer Go releases require gomobile's gobind tool to be declared in the
+# module tool graph; otherwise gomobile bind exits with "missing
+# golang.org/x/mobile dependency" even when gomobile itself is installed.
+echo "Registering gomobile gobind tool dependency..."
+go get -tool golang.org/x/mobile/cmd/gobind
+
 echo "Binding arm64 AAR -> $OUT_AAR"
 gomobile bind -target=android/arm64 -androidapi=28 -ldflags="-s -w" -o "$OUT_AAR" .
 
