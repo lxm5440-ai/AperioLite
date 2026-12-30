@@ -1678,14 +1678,22 @@ object NodeServer {
                                             val callerPeer = store.loadPeerDevices()
                                                 .firstOrNull { it.id == callerId }
                                             if (callerPeer != null) {
-                                                AppExecutors.launch {
-                                                    DeviceLink.uploadFile(
-                                                        ctx, store, callerPeer,
-                                                        android.net.Uri.fromFile(replyFile)
-                                                    )
+                                                // 必须等待图片实际上传完成再返回命令回执。
+                                                // 以前 fire-and-forget 会先显示成功，图片可能稍后失败，
+                                                // 用户只看到文件名/数字，无法判断画面是否真的到达。
+                                                val (imageSent, imageReceipt) = DeviceLink.uploadFile(
+                                                    ctx, store, callerPeer,
+                                                    android.net.Uri.fromFile(replyFile)
+                                                )
+                                                finalResult = if (imageSent) {
+                                                    "$result（画面原图已回传到本设备会话）"
+                                                } else {
+                                                    "$result（截屏已生成，但图片回传失败：$imageReceipt）"
                                                 }
-                                                finalResult = "$result（正在回传原图到对方会话）"
+                                            } else {
+                                                finalResult = "$result（截屏已生成，但找不到发起设备的有效连接，图片未回传）"
                                             }
+                                            replyFile.delete()
                                         }
                                         val code = if (ok) 200 else 400
                                         val respBody = JSONObject()
