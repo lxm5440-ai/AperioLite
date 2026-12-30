@@ -62,9 +62,7 @@ object MuseMcpTsnetBridge {
     private val BACKOFF_SECONDS = longArrayOf(2L, 4L, 8L, 16L, 30L)
 
     private val lock = Any()
-    private val scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "ap-muse-tsnet-retry").apply { isDaemon = true }
-    }
+    private val scheduler = AppExecutors.newScheduled("ap-muse-tsnet-retry")
     @Volatile private var backend: Backend? = null
     @Volatile private var state: TunnelState = TunnelState()
     @Volatile private var onStateChanged: ((TunnelState) -> Unit)? = null
