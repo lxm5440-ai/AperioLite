@@ -382,7 +382,7 @@ class ReviewFixTest {
     @Test fun ap1AntiLoopFailureHintAndFakeClaim() {
         // 防绕圈封锁已删，只留失败恢复提示分类 + 禁止假报成功
         assertTrue("权限" in ToolAntiLoop.failureHint("没权限删"))
-        assertTrue("禁止声称已完成" in
+        assertTrue("声称未验证的操作已完成" in
             ToolAntiLoop.failureHint("没找到文件"))
         // 无工具调用却声称已办成（带数字）拦；老实说没删不拦；
         // 真结果汇总豁免标记不拦
