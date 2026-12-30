@@ -422,15 +422,8 @@ object MuseRelay {
 
 
     /** 粘贴文字配对码连接：与扫码走同一校验写入，坏码不冲已有配对。 */
-    fun applyPairingText(store: Store, raw: String): Pair<Boolean, String> {
-        if (raw.isBlank()) {
-            return false to "先粘贴 Muse 给的配对码文字，再点连接"
-        }
-        val o = parsePairingText(raw)
-            ?: return false to "这串文字不是配对码：把 Muse 给的整串配对码" +
-                "原样粘贴进来，不要只粘一部分"
-        return applyPairing(store, o)
-    }
+    fun applyPairingText(store: Store, raw: String): Pair<Boolean, String> =
+        false to "旧版 Muse 配对码已作废；请改用设备空间中的 OAuth / MCP 授权。"
 
     /**
      * 本机生成配对码文字（复制发给 Muse 的方向）：仓库+本机密钥。
@@ -438,13 +431,7 @@ object MuseRelay {
      * 界面必须把这句说清，不假装复制完就连好。
      */
     fun pairingText(store: Store, repo: String): String =
-        JSONObject()
-            .put("app", "AP2")
-            .put("v", PROTOCOL_VERSION)
-            .put("kind", "muse-connect")
-            .put("repo", repo.trim().trim('/').ifBlank { "ap2-muse-relay" })
-            .put("secret", ensureSecret(store))
-            .toString()
+        "旧版 Muse 配对码已停用；请在设备空间配置 OAuth / MCP。"
 
     /**
      * 对话页发给 Muse：进同一任务队列，同步后轮询结果。
