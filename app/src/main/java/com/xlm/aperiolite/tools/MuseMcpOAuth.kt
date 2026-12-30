@@ -54,7 +54,7 @@ object MuseMcpOAuth {
         store.museRelayLastSync = 0L
         store.museRelayLastProbe = 0L
         store.museRelayStatus = "旧版配对已作废"
-        Store.putStringSync(ctx, "ap1_muse_legacy_pairing_invalidated", "true")
+        Store.editSync(ctx) { it.putBoolean("ap1_muse_legacy_pairing_invalidated", true) }
     }
 
     fun loadConfig(ctx: Context): Config? {
