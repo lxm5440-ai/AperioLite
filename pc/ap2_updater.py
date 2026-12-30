@@ -181,7 +181,12 @@ def launch_replacement(exe, staged, temp_dir, pid=None):
     ]
     script.write_text("\r\n".join(lines), encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        creationflags=flags,
-    )
+    try:
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            creationflags=flags,
+        )
+    except Exception:
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
