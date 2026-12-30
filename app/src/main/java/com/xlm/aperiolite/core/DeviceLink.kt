@@ -473,15 +473,21 @@ object DeviceLink {
         if (!isValidPeerAddress(peer.address))
             return false to "对方地址不对，未传：重新配对再试"
         if (peerExpired(peer)) return false to expiredText(peer)
-        var name = "ap2-file"
+        // file:// 回传（截屏/最新照片）没有 OpenableColumns，原来会退化成
+        // ap2-file，接收端因此丢失 .png/.jpg 扩展名，聊天把图片当普通文件/数字显示。
+        var name = uri.path?.let { runCatching { File(it).name }.getOrNull() }
+            ?.takeIf { it.isNotBlank() } ?: "ap2-file"
         runCatching {
             ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (ni >= 0) name = c.getString(ni) ?: name
+                    if (ni >= 0) name = c.getString(ni)?.takeIf { it.isNotBlank() } ?: name
                 }
             }
         }.onFailure { AppLog.swallowed("DeviceLink", it) }
+        name = name.substringAfterLast('/').substringAfterLast('\\\\')
+            .replace(Regex("[\\\\\\\\/:*?\\\"<>|]"), "_").take(100)
+            .ifBlank { "ap2-file" }
         // 临时文件名带随机后缀：并发传两个文件不互相踩
         val tmp = File(ctx.cacheDir, "device-upload-" +
             System.nanoTime() + ".tmp")
