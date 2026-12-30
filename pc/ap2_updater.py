@@ -6,7 +6,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.request
 from pathlib import Path
 
@@ -80,79 +79,85 @@ def stage_update(current_version, current_exe):
     temp_dir = Path(tempfile.mkdtemp(prefix="ap-pc-update-"))
     staged = temp_dir / exe.name
     patch = manifest.get("patch") or {}
-    patched = False
-    if patch.get("from_sha256") == current_hash:
-        patch_file = temp_dir / "update.bsdiff"
-        try:
-            _download(patch["url"], patch_file, patch.get("size"), patch.get("sha256"))
-            import bsdiff4
-            old = exe.read_bytes()
-            result = bsdiff4.patch(old, patch_file.read_bytes())
-            staged.write_bytes(result)
-            if hashlib.sha256(result).hexdigest() != manifest["sha256"]:
-                raise ValueError("差分结果 SHA-256 不匹配")
-            patched = True
-        except Exception:
+    try:
+        patched = False
+        if patch.get("from_sha256") == current_hash:
+            patch_file = temp_dir / "update.bsdiff"
             try:
-                patch_file.unlink(missing_ok=True)
+                _download(patch["url"], patch_file, patch.get("size"), patch.get("sha256"))
+                import bsdiff4
+                old = exe.read_bytes()
+                result = bsdiff4.patch(old, patch_file.read_bytes())
+                staged.write_bytes(result)
+                if hashlib.sha256(result).hexdigest() != manifest["sha256"]:
+                    raise ValueError("差分结果 SHA-256 不匹配")
+                patched = True
             except Exception:
-                pass
-            staged.unlink(missing_ok=True)
-    if not patched:
-        _download(manifest["url"], staged, manifest.get("size"), manifest["sha256"])
-    return (exe, staged, temp_dir), manifest
-
+                patch_file.unlink(missing_ok=True)
+                staged.unlink(missing_ok=True)
+        if not patched:
+            _download(manifest["url"], staged, manifest.get("size"), manifest["sha256"])
+        return (exe, staged, temp_dir), manifest
+    except Exception:
+        # A failed full-package fallback must not leave orphaned temp files.
+        import shutil
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
 def launch_replacement(exe, staged, temp_dir, pid=None):
     exe, staged, temp_dir = map(lambda p: Path(p).resolve(), (exe, staged, temp_dir))
     if not staged.is_file() or staged.stat().st_size < 1024:
         raise ValueError("更新文件无效")
-    pid = int(pid or os.getpid())
-    script = temp_dir / "apply-update.cmd"
+    old_pid = int(pid or os.getpid())
     backup = exe.with_suffix(exe.suffix + ".ap-backup")
-    image_name = exe.name
+    script = temp_dir / "apply-update.ps1"
+
+    def ps_quote(value):
+        return "'" + str(value).replace("'", "''") + "'"
+
+    # Track the exact process started by this update. Checking only the image
+    # name can falsely pass when another AP2-PC.exe instance is already open.
     lines = [
-        "@echo off", "setlocal", "set /a tries=0",
-        ":waitproc",
-        f'tasklist /FI "PID eq {pid}" 2>NUL | find "{pid}" >NUL',
-        "if errorlevel 1 goto replace",
-        "set /a tries+=1",
-        "if %tries% GEQ 120 goto abort",
-        "timeout /t 1 /nobreak >NUL",
-        "goto waitproc",
-        ":replace",
-        f'if exist "{backup}" del /f /q "{backup}"',
-        f'move /y "{exe}" "{backup}" >NUL',
-        "if errorlevel 1 goto abort",
-        f'move /y "{staged}" "{exe}" >NUL',
-        "if errorlevel 1 goto rollback",
-        f'start "" "{exe}"',
-        "set /a health=0",
-        ":healthcheck",
-        f'tasklist /FI "IMAGENAME eq {image_name}" 2>NUL | find /I "{image_name}" >NUL',
-        "if not errorlevel 1 goto healthy",
-        "set /a health+=1",
-        "if %health% GEQ 20 goto rollback",
-        "timeout /t 1 /nobreak >NUL",
-        "goto healthcheck",
-        ":healthy",
-        f'del /f /q "{backup}"',
-        f'rmdir /s /q "{temp_dir}"',
-        "endlocal",
-        "exit /b 0",
-        ":rollback",
-        f'if exist "{exe}" del /f /q "{exe}"',
-        f'if exist "{backup}" move /y "{backup}" "{exe}" >NUL',
-        f'if exist "{exe}" start "" "{exe}"',
-        f'rmdir /s /q "{temp_dir}"',
-        "endlocal",
-        "exit /b 1",
-        ":abort",
-        # Old executable is untouched when it never exited or could not be backed up.
-        f'rmdir /s /q "{temp_dir}"',
-        "endlocal",
-        "exit /b 2"
+        "$ErrorActionPreference = 'Stop'",
+        f"$exe = {ps_quote(exe)}",
+        f"$staged = {ps_quote(staged)}",
+        f"$backup = {ps_quote(backup)}",
+        f"$tempDir = {ps_quote(temp_dir)}",
+        f"$oldProcessId = {old_pid}",
+        "$deadline = (Get-Date).AddSeconds(120)",
+        "while (Get-Process -Id $oldProcessId -ErrorAction SilentlyContinue) {",
+        "  if ((Get-Date) -ge $deadline) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue; exit 2 }",
+        "  Start-Sleep -Seconds 1",
+        "}",
+        "$newProcess = $null",
+        "try {",
+        "  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }",
+        "  Move-Item -LiteralPath $exe -Destination $backup -Force",
+        "  Move-Item -LiteralPath $staged -Destination $exe -Force",
+        "  $newProcess = Start-Process -FilePath $exe -PassThru",
+        "  Start-Sleep -Seconds 15",
+        "  $newProcess.Refresh()",
+        "  if ($newProcess.HasExited) { throw '新版本启动后立即退出，准备回滚' }",
+        "  Remove-Item -LiteralPath $backup -Force",
+        "  Remove-Item -LiteralPath $tempDir -Recurse -Force",
+        "  exit 0",
+        "} catch {",
+        "  if ($null -ne $newProcess) {",
+        "    $newProcess.Refresh()",
+        "    if (-not $newProcess.HasExited) { Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue }",
+        "  }",
+        "  if (Test-Path -LiteralPath $backup) {",
+        "    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue }",
+        "    Move-Item -LiteralPath $backup -Destination $exe -Force",
+        "    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe }",
+        "  }",
+        "  Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue",
+        "  exit 1",
+        "}",
     ]
-    script.write_text("\r\n".join(lines), encoding="utf-8")
-    subprocess.Popen(["cmd.exe", "/c", "start", "", str(script)],
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    script.write_text("\\r\\n".join(lines), encoding="utf-8")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        creationflags=flags,
+    )
