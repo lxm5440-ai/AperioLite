@@ -2,6 +2,7 @@ package com.xlm.aperiolite
 
 import com.xlm.aperiolite.core.NodeServer
 import com.xlm.aperiolite.tools.MuseMcpServer
+import com.xlm.aperiolite.tools.findBridgeMethod
 import com.xlm.aperiolite.tools.MuseMcpTsnetBridge
 import com.xlm.aperiolite.tools.MuseMcpTunnel
 import com.xlm.aperiolite.tools.Risk
@@ -16,6 +17,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MuseMcpServerTest {
+
+    private class UppercaseTsnetBridgeFixture {
+        companion object {
+            @JvmStatic fun Start(port: Long, hostname: String, stateDir: String): String = "ok"
+            @JvmStatic fun Stop() = Unit
+        }
+    }
+
+    @Test fun tsnetReflectionFindsExportedStartStopRegardlessOfCapitalization() {
+        val bridge = UppercaseTsnetBridgeFixture::class.java
+        assertNotNull(
+            findBridgeMethod(
+                bridge,
+                "start",
+                arrayOf(Long::class.javaPrimitiveType!!, String::class.java, String::class.java)
+            )
+        )
+        assertNotNull(findBridgeMethod(bridge, "stop", emptyArray()))
+    }
 
     private fun stubTool(nameEn: String, name: String, risk: Risk) = object : Tool {
         override val name = name
