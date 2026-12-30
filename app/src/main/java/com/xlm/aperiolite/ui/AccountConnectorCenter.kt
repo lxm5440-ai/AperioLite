@@ -355,9 +355,18 @@ fun AccountConnectorCenter(
         while (true) {
             delay(15_000L)
             if (store.accountConfigured("github") && !ghCheckBusy && !ghBusy && !ghOAuthBusy) {
-                ghVerified = Store.liteString(
+                val latestOk = Store.liteString(
                     ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK, "false"
                 ) == "true"
+                val latestError = Store.liteString(
+                    ctx, ConnectorMaintenanceWorker.KEY_GITHUB_ERROR, ""
+                ).orEmpty()
+                ghVerified = latestOk
+                ghDetail = if (latestOk) {
+                    "连接正常：@${store.accountId("github")}"
+                } else {
+                    "连接暂不可用：${latestError.ifBlank { "等待后台检查" }}"
+                }
             }
             connectorStatusTick++
         }
