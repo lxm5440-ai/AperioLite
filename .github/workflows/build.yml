@@ -68,7 +68,6 @@ jobs:
    - name: Build embedded Tailscale tsnet AAR
      run: bash tools/build_tsnet_aar.sh
    - uses: actions/upload-artifact@v4
-     name: ap-tsnet-aar
      with:
       name: ap-tsnet-aar
       path: app/libs/ap_tsnet.aar
