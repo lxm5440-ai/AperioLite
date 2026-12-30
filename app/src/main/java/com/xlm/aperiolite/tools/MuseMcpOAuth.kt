@@ -176,21 +176,21 @@ object MuseMcpOAuth {
                 val encryptedRefresh = json.optString("refresh_token").trim().takeIf { it.isNotBlank() }
                     ?.let { SecretStore.encrypt(it) ?: return Result(false, "刷新令牌加密失败") }
                 if (encryptedRefresh != null) Store.putStringSync(ctx, REFRESH_KEY, encryptedRefresh)
+                else Store.removeAsync(ctx, REFRESH_KEY)
                 val expiry = System.currentTimeMillis() +
                     (json.optLong("expires_in", 3600L).coerceAtLeast(60L) * 1000L)
                 Store.putStringSync(ctx, EXPIRY_KEY, expiry.toString())
                 val existing = McpManager.listServers(ctx).any { it.name == SERVER_NAME }
-                val saved = if (existing) {
-                    McpManager.updateServer(ctx, SERVER_NAME, SERVER_NAME, c.serverUrl,
-                        newToken = access, enabled = true, verifyConnection = true)
-                } else {
-                    McpManager.addServer(ctx, SERVER_NAME, c.serverUrl, access,
-                        enabled = true, verifyConnection = true)
+                if (existing) {
+                    val removed = McpManager.removeServer(ctx, SERVER_NAME)
+                    if (!removed.ok) return Result(false, "新 OAuth 令牌已取得，但旧 MCP 配置无法安全替换：" + removed.message)
                 }
-                if (!saved.ok) return Result(false, "OAuth 已获令牌，但 MCP 接入失败：${saved.message}")
-                val tested = McpManager.testConnection(ctx, SERVER_NAME)
-                if (!tested.ok) return Result(false, "OAuth 令牌已保存，但 MCP 尚未验证成功：${tested.error}")
-                Result(true, "Muse MCP 已连接并验证，发现 ${tested.toolCount} 个工具。普通聊天和光点仍使用 AP 自身模型。")
+                // addServer persists the encrypted credential even when the first remote handshake
+                // fails, leaving a visible retryable MCP entry instead of silently losing the token.
+                val saved = McpManager.addServer(ctx, SERVER_NAME, c.serverUrl, access,
+                    enabled = true, verifyConnection = true)
+                if (!saved.ok) return Result(false, "OAuth 已获令牌，但 MCP 接入尚未验证成功：" + saved.message)
+                Result(true, saved.message + "。普通聊天和光点仍使用 AP 自身模型。")
             }
     } catch (e: Exception) {
         Result(false, "OAuth/MCP 连接失败：" + (e.message ?: e.javaClass.simpleName).take(180))
@@ -226,6 +226,8 @@ object MuseMcpOAuth {
                     c.serverUrl, newToken = access, enabled = true, verifyConnection = false)
                 if (!updated.ok) throw IllegalStateException(updated.message)
                 Store.putStringSync(ctx, EXPIRY_KEY, nextExpiry.toString())
+                val verified = McpManager.testConnection(ctx, SERVER_NAME)
+                if (!verified.ok) throw IllegalStateException("令牌已续期，但 MCP 工具目录刷新失败：" + verified.error)
             }
     }
 
