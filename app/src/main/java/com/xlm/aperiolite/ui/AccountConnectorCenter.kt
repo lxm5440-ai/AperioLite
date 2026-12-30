@@ -971,8 +971,16 @@ fun AccountConnectorCenter(
                         } else {
                             Text(
                                 when {
+                                    st.state == MailConnectorFacade.HealthState.EXPIRED &&
+                                        (st.lastError.contains("重新授权") ||
+                                            st.lastError.contains("需要重新获取授权") ||
+                                            st.lastError.contains("被撤销")) ->
+                                        "Google 静默续期未能恢复授权：${st.lastError}。请重新授权一次。"
+                                    st.state == MailConnectorFacade.HealthState.EXPIRED &&
+                                        st.lastError.isNotBlank() ->
+                                        "后台静默续期遇到暂时问题：${st.lastError}。AP 会稍后自动重试，不会清除已保存的账号。"
                                     st.state == MailConnectorFacade.HealthState.EXPIRED ->
-                                        "Gmail 访问令牌已过期，AP 会先尝试 Google 系统授权缓存静默续期；只有授权被撤销或要求重新同意时才需要重新授权。"
+                                        "访问令牌进入提前续期窗口，AP 正在后台静默刷新；不需要手动操作。"
                                     st.state == MailConnectorFacade.HealthState.CONNECTED &&
                                         st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank() ->
                                         "授权凭据仍保存在本机，但 Gmail 服务暂时无法访问：${st.lastError}。AP 会在后台继续重试；只有明确提示授权已撤销或需要交互时才重新授权。"
