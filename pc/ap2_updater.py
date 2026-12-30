@@ -50,6 +50,30 @@ def fetch_manifest():
         raise ValueError("不支持的更新清单格式")
     if not str(data.get("version", "")).strip():
         raise ValueError("更新清单缺少版本号")
+    size = data.get("size")
+    if not isinstance(size, int) or size <= 0:
+        raise ValueError("更新清单文件大小无效")
+    digest = str(data.get("sha256", "")).strip().lower()
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise ValueError("更新清单 SHA-256 无效")
+    trusted = f"https://github.com/{OWNER}/{REPO}/releases/download/pc-latest/"
+    if data.get("url") != trusted + "AP2-PC.exe":
+        raise ValueError("更新清单 EXE 地址不受信任")
+    patch = data.get("patch")
+    if patch is not None:
+        if not isinstance(patch, dict):
+            raise ValueError("更新清单差分信息无效")
+        base = str(patch.get("from_sha256", "")).strip().lower()
+        patch_hash = str(patch.get("sha256", "")).strip().lower()
+        patch_size = patch.get("size")
+        if len(base) != 64 or any(ch not in "0123456789abcdef" for ch in base):
+            raise ValueError("差分基线 SHA-256 无效")
+        if len(patch_hash) != 64 or any(ch not in "0123456789abcdef" for ch in patch_hash):
+            raise ValueError("差分包 SHA-256 无效")
+        if not isinstance(patch_size, int) or patch_size <= 0:
+            raise ValueError("差分包大小无效")
+        if patch.get("url") != trusted + "AP2-PC.bsdiff":
+            raise ValueError("差分包地址不受信任")
     return data
 
 
