@@ -12,6 +12,14 @@ autostart = Path(__file__).with_name("设置开机自启.bat").read_text(encodin
 
 assert "pyinstaller --noconsole --onefile --name AP2-PC" in workflow
 assert 'Filename: "{app}\\{#MyAppExeName}"' in installer
+assert 'AppId={{8C6F6C9A-7D21-4D34-A8C5-AB2C22000000}' in installer
+assert 'DefaultDirName={localappdata}\\Programs\\AP电脑端' in installer
+assert 'PrivilegesRequired=lowest' in installer
+assert 'OutputBaseFilename=AP-PC-Setup' in installer
+assert '[UninstallDelete]' not in installer
+assert 'DATA_DIR = Path(pc_core.DATA_DIR)' in (Path(__file__).with_name("ap2_gui.py")).read_text(encoding="utf-8")
+assert '"ap_pc_device_chats.json"' in (Path(__file__).with_name("ap2_gui.py")).read_text(encoding="utf-8")
+assert "AP-PC-Setup.exe" in workflow
 assert 'Name: "{userstartup}\\AP电脑端"; Filename: "{app}\\{#MyAppExeName}"' in installer
 assert 'getattr(subprocess, "CREATE_NO_WINDOW", 0)' in core
 assert "SetThreadExecutionState" in core
