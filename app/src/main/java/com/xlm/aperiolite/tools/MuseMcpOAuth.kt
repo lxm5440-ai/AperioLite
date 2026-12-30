@@ -124,7 +124,7 @@ object MuseMcpOAuth {
             state.isNotBlank() && verifier.isNotBlank() &&
             MessageDigest.isEqual(state.toByteArray(), returnedState.toByteArray())
         // Consume before network exchange: callback replay cannot exchange the same code twice.
-        Store.removeAsync(ctx, PENDING_KEY)
+        Store.putStringSync(ctx, PENDING_KEY, "{}")
         if (!valid) return Result(false, "OAuth state 无效、已过期或已被使用，请重新授权")
         val c = loadConfig(ctx) ?: return Result(false, "OAuth 配置已不存在，请重新配置")
         validate(c)?.let { return Result(false, it) }
@@ -150,7 +150,7 @@ object MuseMcpOAuth {
             .newCall(request).execute().use { response ->
                 val raw = SharedHttp.limitedTruncate(response, 128 * 1024)
                 if (!response.isSuccessful) return Result(false,
-                    "OAuth 令牌交换失败（HTTP ${response.code}）：${raw.take(180)}")
+                    "OAuth 令牌交换失败（HTTP ${response.code}）；请检查端点、Client ID、Scope 与服务端日志")
                 val json = JSONObject(raw)
                 val access = json.optString("access_token").trim()
                 if (access.isBlank()) return Result(false, "OAuth 响应没有 access_token")
