@@ -266,6 +266,13 @@ class HarnessLearnATest {
         val plain = AutoToolRouter.parsePick(
             """{"choices":[{"message":{"content":"我会使用 ledger 工具"}}]}""")
         assertEquals(AutoToolRouter.Pick.NoTool, plain)
+        val legacy = AutoToolRouter.parsePick(
+            """{"choices":[{"message":{"content":
+                "{\\"function_call\\":{\\"name\\":\\"ledger\\",\\"arguments\\":\\"{\\\\\\"amount\\\\\\":50}\\"}}"
+            }}]}""")
+        assertTrue(legacy is AutoToolRouter.Pick.Tools)
+        assertEquals("ledger",
+            (legacy as AutoToolRouter.Pick.Tools).calls.single().first)
     }
 
     @Test fun routerBodyCarriesStateSummaryLine() {
