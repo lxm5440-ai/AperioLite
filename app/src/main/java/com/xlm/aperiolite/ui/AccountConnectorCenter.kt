@@ -199,6 +199,7 @@ fun AccountConnectorCenter(
                             ghOAuthBusy = false
                             if (saved.first) {
                                 ghVerified = true
+                                persistGithubHealth(true, "")
                                 store.markAccountVerified("github")
                                 ghUser = status.login
                                 ghVerified = true
@@ -353,7 +354,7 @@ fun AccountConnectorCenter(
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000L)
-            if (store.accountConfigured("github")) {
+            if (store.accountConfigured("github") && !ghCheckBusy && !ghBusy && !ghOAuthBusy) {
                 ghVerified = Store.liteString(
                     ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK, "false"
                 ) == "true"
@@ -653,6 +654,8 @@ fun AccountConnectorCenter(
                     if (ok) {
                         ghToken = ""
                         ghVerified = false
+                        ghCheckBusy = true
+                        persistGithubHealth(false, "正在验证新凭据")
                         ghDetail = "凭据已保存，正在自动验证连接…"
                         refreshTick++
                         onChanged()
@@ -660,6 +663,7 @@ fun AccountConnectorCenter(
                             val checked = GithubConnector.verifyConnection(ctx)
                             runUi {
                                 ghVerified = checked.ok
+                                ghCheckBusy = false
                                 persistGithubHealth(checked.ok, checked.error)
                                 ghDetail = if (checked.ok) {
                                     "连接正常：@${checked.login}（${checked.tokenType}）"
@@ -679,6 +683,7 @@ fun AccountConnectorCenter(
                 onClick = {
                     if (ghBusy) return@OutlinedButton
                     ghBusy = true
+                    ghCheckBusy = true
                     onNotice("正在验证 GitHub 连接与权限…")
                     val overrideToken = ghToken.trim().takeIf { it.isNotBlank() }
                     AppExecutors.launch {
@@ -689,8 +694,9 @@ fun AccountConnectorCenter(
                         }
                         runUi {
                             ghBusy = false
+                            ghCheckBusy = false
                             ghVerified = st.ok
-                            persistGithubHealth(st.ok, st.error)
+                            if (overrideToken == null) persistGithubHealth(st.ok, st.error)
                             if (st.ok && overrideToken == null) {
                                 store.markAccountVerified("github")
                             }
