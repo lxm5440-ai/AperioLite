@@ -79,6 +79,23 @@ internal class ConnectorMaintenanceWorker(
                 transientFailure = true
                 AppLog.swallowed("ConnectorMaintenanceOutlook", it)
             }
+        } else if (
+            outlook.clientConfigured &&
+            outlook.state == MailConnectorFacade.HealthState.CONNECTED &&
+            (outlook.onlineCheckedAtMs <= 0L ||
+                System.currentTimeMillis() - outlook.onlineCheckedAtMs >= 6L * 60L * 60L * 1000L)
+        ) {
+            // Periodically verify the actual Graph mailbox permission, not just
+            // the local token expiry timestamp. The request reads at most one ID.
+            runCatching {
+                val result = MailConnectorFacade.checkConnection(
+                    ctx, MailConnectorFacade.Provider.OUTLOOK
+                )
+                if (!result.ok && isTransient(result.text)) transientFailure = true
+            }.onFailure {
+                transientFailure = true
+                AppLog.swallowed("ConnectorMaintenanceOutlookHealth", it)
+            }
         }
 
         // A failed check is never recorded as connected. WorkManager retries
