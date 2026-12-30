@@ -450,7 +450,7 @@ fun AccountConnectorCenter(
                     statusLabel = when {
                         gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() -> "检测失败"
                         gmailSt.onlineCheckedAtMs > 0L -> "在线正常"
-                        gmailSt.state == MailConnectorFacade.HealthState.EXPIRED -> "需要续权"
+                        gmailSt.state == MailConnectorFacade.HealthState.EXPIRED -> "后台续期中"
                         gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已授权"
                         gmailReady -> "一键授权"
                         else -> "去配置"
