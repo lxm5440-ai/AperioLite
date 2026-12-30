@@ -99,17 +99,50 @@ func startInternal(localPort int, hostname string, stateDir string) StartResult 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	status, err := s.Up(ctx)
+	if err := s.Start(); err != nil {
+		Stop()
+		return StartResult{Ok: false, Error: fmt.Sprintf("tsnet Start failed: %v", err)}
+	}
+	lc, err := s.LocalClient()
 	if err != nil {
-		if status != nil && strings.TrimSpace(status.AuthURL) != "" {
+		Stop()
+		return StartResult{Ok: false, Error: fmt.Sprintf("tsnet LocalClient failed: %v", err)}
+	}
+
+	// Do not use Server.Up here: Up waits for ipn.Running and, on NeedsLogin,
+	// blocks until the context expires without returning the login URL. Start
+	// the node and poll LocalAPI so the app can display AuthURL immediately.
+	for {
+		st, statusErr := lc.Status(ctx)
+		if statusErr != nil {
+			Stop()
+			return StartResult{Ok: false, Error: fmt.Sprintf("tsnet status failed: %v", statusErr)}
+		}
+		if strings.TrimSpace(st.AuthURL) != "" && st.BackendState != "Running" {
 			return StartResult{
 				Ok:      false,
-				AuthURL: strings.TrimSpace(status.AuthURL),
+				AuthURL: strings.TrimSpace(st.AuthURL),
 				Error:   "Tailscale login required",
 			}
 		}
+		if st.BackendState == "Running" && len(st.TailscaleIPs) > 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			reason := fmt.Sprintf("timed out waiting for Tailscale login/readiness (state=%s)", st.BackendState)
+			if len(st.Health) > 0 {
+				reason += ": " + strings.Join(st.Health, "; ")
+			}
+			Stop()
+			return StartResult{Ok: false, Error: reason}
+		case <-time.After(750 * time.Millisecond):
+		}
+	}
+	status, err := lc.Status(ctx)
+	if err != nil {
 		Stop()
-		return StartResult{Ok: false, Error: fmt.Sprintf("tsnet Up failed: %v", err)}
+		return StartResult{Ok: false, Error: fmt.Sprintf("tsnet final status failed: %v", err)}
 	}
 
 	dnsName := ""
