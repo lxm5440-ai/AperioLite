@@ -282,6 +282,11 @@ object MuseMcpOAuth {
             }
     }
 
+    /** Drop a pending PKCE transaction when the authorization server returns an OAuth error. */
+    fun cancelPendingAuthorization(ctx: Context) {
+        Store.putStringSync(ctx, PENDING_KEY, "{}")
+    }
+
     fun disconnect(ctx: Context): Result {
         val result = McpManager.removeServer(ctx, SERVER_NAME)
         Store.removeAsync(ctx, REFRESH_KEY)
@@ -294,6 +299,9 @@ object MuseMcpOAuth {
     fun retryVerification(ctx: Context): Result {
         val server = McpManager.listServers(ctx).firstOrNull { it.name == SERVER_NAME }
             ?: return Result(false, "Muse 尚未取得 OAuth 令牌，请先完成浏览器授权")
+        runCatching { refreshIfNeeded(ctx) }.getOrElse {
+            return Result(false, "Muse 令牌续期失败：${it.message ?: "请重新授权"}")
+        }
         val result = McpManager.testConnection(ctx, server.name)
         return Result(result.ok, if (result.ok) {
             "Muse 已重新验证，发现 ${result.toolCount} 个工具"
