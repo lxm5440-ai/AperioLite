@@ -26,10 +26,15 @@ internal object McpDynamicTools {
         request: String,
         allowExplicitDelegation: Boolean = true
     ): List<Tool> {
+        // 主聊天入口实际填入的是“请将以下任务明确委派给 Muse 执行：”；
+        // 必须按完整入口文案识别，否则入口看起来可点，实际却拿不到远程工具。
+        val normalized = request.replace(" ", "").replace("：", ":")
         val explicit = allowExplicitDelegation && listOf(
-            "委派给 Muse", "委托给 Muse", "交给 Muse 执行",
-            "让 Muse 执行", "请 Muse 执行", "Muse 任务代理"
-        ).any { it in request }
+            "委派给Muse", "委托给Muse", "交给Muse执行",
+            "让Muse执行", "请Muse执行", "Muse任务代理",
+            "请将以下任务明确委派给Muse执行",
+            "请将接下来的任务明确委派给Muse执行"
+        ).any { it in normalized }
         return tools.filterNot { tool ->
             tool.name.contains(MuseMcpOAuth.SERVER_NAME) && !explicit
         }
