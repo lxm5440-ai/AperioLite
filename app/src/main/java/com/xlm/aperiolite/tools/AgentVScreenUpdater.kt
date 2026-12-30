@@ -23,9 +23,9 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 /** On-demand Agent-VScreen update. Certificate pin comes from the VScreen release process. */
 internal object AgentVScreenUpdater {
     const val PACKAGE = "com.kilon.agentvscreen"
-    const val RELEASE_PAGE = "https://github.com/lxm5440-ai/agent-vscreen/releases/latest"
-    private const val RELEASE_MANIFEST = "https://github.com/lxm5440-ai/agent-vscreen/releases/latest/download/update.json"
-    private const val RAW_MANIFEST = "https://raw.githubusercontent.com/lxm5440-ai/agent-vscreen/main/update.json"
+    const val RELEASE_PAGE = "https://github.com/lxm5440-ai/agent-vscreen-clean/releases/latest"
+    private const val RELEASE_MANIFEST = "https://github.com/lxm5440-ai/agent-vscreen-clean/releases/latest/download/update.json"
+    private const val RAW_MANIFEST = "https://raw.githubusercontent.com/lxm5440-ai/agent-vscreen-clean/main/update.json"
     private const val CERT_SHA256 = "e282e4fc82909a4e4fa493e6d5ef02c77d6783734cb5c560076ceb2fb1e795e8"
     private const val MAGIC = "AP2PATCH1"
     private val hosts = setOf("github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")

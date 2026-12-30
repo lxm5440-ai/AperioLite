@@ -162,11 +162,11 @@ internal fun AgentVScreenCard() {
     }
     LaunchedEffect(Unit) { refresh() }
 
+    DeviceCard("副屏 Agent-VScreen",
+        listOf(Color(0xFFFFFFFF), Color(0xFFF1F7FF)),
+        subtitle = status, connected = running) {
     Column(
-        Modifier.fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp))
-            .border(1.dp, Color(0xFFE7ECF2), RoundedCornerShape(20.dp))
-            .padding(16.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,7 +174,7 @@ internal fun AgentVScreenCard() {
                 Text("Agent-VScreen 副屏", color = Color(0xFF172334),
                     fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(status, color = if (running) Color(0xFF218653) else Color(0xFF687789),
-                    fontSize = 12.sp)
+                    fontSize = 12.sp, maxLines = 2)
                 if (installed != null) {
                     Text("安装版本：" + installed!!.version + " (" + installed!!.code + ")",
                         color = Color(0xFF687789), fontSize = 11.sp)
@@ -195,13 +195,13 @@ internal fun AgentVScreenCard() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.onFailure { status = "无法打开副屏 Release 页面：" + it.message }
                 },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
             ) { Text("下载最新副屏 APK") }
             OutlinedButton(
                 onClick = { beginDownloadInstall() },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text(if (busy) "正在校验并下载…" else "安全校验后下载并安装") }
             Text("从你的 Agent-VScreen 最新 Release 获取 APK；下载后先校验固定签名，再交给系统安装器确认。APK 不会打进 AP 安装包。",
                 color = Color(0xFF687789), fontSize = 11.sp)
@@ -210,12 +210,12 @@ internal fun AgentVScreenCard() {
                 OutlinedButton(
                     onClick = { openVScreen() },
                     enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text(if (busy) "正在打开…" else "打开副屏") }
                 OutlinedButton(
                     onClick = { beginDownloadInstall() },
                     enabled = !busy,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) { Text(if (busy) "处理中…" else "检查更新") }
             }
             OutlinedButton(
@@ -228,9 +228,10 @@ internal fun AgentVScreenCard() {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("刷新状态") }
         }
+    }
     }
     MuseMcpCard()
 }
@@ -303,11 +304,11 @@ private fun MuseMcpCard() {
         else -> tokenValue.take(6) + "••••••••••••" + tokenValue.takeLast(4)
     }
 
+    DeviceCard("Muse 直连",
+        listOf(Color(0xFFFFFFFF), Color(0xFFF4F1FF)),
+        subtitle = badgeText + " · " + status, connected = running) {
     Column(
-        Modifier.fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp))
-            .border(1.dp, Color(0xFFE7ECF2), RoundedCornerShape(20.dp))
-            .padding(16.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -381,7 +382,7 @@ private fun MuseMcpCard() {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
             ) { Text("保存地址") }
             OutlinedButton(
@@ -390,7 +391,7 @@ private fun MuseMcpCard() {
                     copyText("公网 MCP 地址", urlToCopy)
                 },
                 enabled = !busy && (publicMcpUrl.isNotBlank() || publicUrlInput.isNotBlank()),
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("复制地址") }
         }
 
@@ -409,12 +410,12 @@ private fun MuseMcpCard() {
             OutlinedButton(
                 onClick = { showToken = !showToken },
                 enabled = !busy && tokenValue.isNotBlank(),
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text(if (showToken) "隐藏令牌" else "显示令牌") }
             OutlinedButton(
                 onClick = { copyText("访问令牌", tokenValue) },
                 enabled = !busy && tokenValue.isNotBlank(),
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("复制令牌") }
         }
 
@@ -438,7 +439,7 @@ private fun MuseMcpCard() {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("重置令牌") }
             OutlinedButton(
                 onClick = {
@@ -457,7 +458,7 @@ private fun MuseMcpCard() {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("关闭并撤销") }
         }
 
@@ -465,7 +466,7 @@ private fun MuseMcpCard() {
             OutlinedButton(
                 onClick = { copyText("Tailscale Funnel 命令", MuseMcpTunnel.funnelCommand()) },
                 enabled = !busy,
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("复制隧道命令") }
             OutlinedButton(
                 onClick = {
@@ -481,10 +482,11 @@ private fun MuseMcpCard() {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) { Text("检测连通性") }
         }
         Text("隧道命令：${MuseMcpTunnel.funnelCommand()}。如需检测公网连通性，请先在 Tailscale 中启用 HTTPS Funnel。",
             color = Color(0xFF687789), fontSize = 11.sp)
     }
+}
 }

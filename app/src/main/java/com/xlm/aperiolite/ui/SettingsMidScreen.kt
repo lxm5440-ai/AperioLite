@@ -1129,7 +1129,9 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
             if (settingsSection == "device") {
                 DeviceCard("已连接的设备", listOf(
                     Color(0xFFFFFFFF), Color(0xFFF8FAFC), Color(0xFFF1F4F8)
-                )) {
+                ), subtitle = if (peerDevices.isEmpty()) "还没有已配对设备"
+                    else peerDevices.size.toString() + " 台已配对，点开对话",
+                    connected = peerDevices.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("设备互连会话", color = Ink, fontSize = 15.sp,
@@ -1172,7 +1174,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                                     onClick = { activePeerChat = peer },
                                     shape = RoundedCornerShape(999.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier.heightIn(min = 40.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) { Text("对话") }
                             }
                         }
@@ -1184,12 +1186,13 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         // 设备空间：只负责配对；配对成功后进入电脑控制界面。
         val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
             if (settingsSection == "device") {
+                DeviceCard("连接电脑", listOf(
+                    Color(0xFFFFFFFF), Color(0xFFF1F7FF), Color(0xFFF8FAFC)
+                ), subtitle = if (pcStatus.contains("已连通电脑端"))
+                        "电脑端已连通" else "未连接 · 扫码或配对码连接",
+                    connected = pcStatus.contains("已连通电脑端")) {
                 Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color.White.copy(alpha = 0.82f))
-                        .border(1.dp, Color.White, RoundedCornerShape(22.dp))
-                        .padding(16.dp),
+                    Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1245,6 +1248,7 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                     Text("连接成功后进入电脑控制界面，可发送指令；实时桌面查看正在接入。",
                         color = SubInk, fontSize = 12.sp)
                 }
+                }
             }
         }
 
@@ -1253,7 +1257,25 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
         with(scope) {
             settingsPermissionsPart(scope, s)
             settingsTerminal()
-            if (settingsSection == "device") AgentVScreenCard()
+            if (settingsSection == "device") {
+                val vscreenInstalled = remember(settingsSection, resumeTick) {
+                    AgentVScreenUpdater.installed(androidx.compose.ui.platform.LocalContext.current) != null
+                }
+                val connectedCount = listOf(
+                    vscreenInstalled,
+                    MuseMcpService.isRunning(),
+                    pcStatus.contains("已连通电脑端"),
+                    nodeServerOn,
+                    peerDevices.isNotEmpty()
+                ).count { it }
+                Text("连接总览：已连接 " + connectedCount +
+                    " 项 · 未连接 " + (5 - connectedCount) +
+                    " 项，点卡片展开详情",
+                    color = SubInk, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                AgentVScreenCard()
+            }
             settingsDevicePeers()
             settingsDevicePc()
             activePeerChat?.let { peer ->

@@ -140,6 +140,8 @@ internal fun exportCrashLog(ctx: Context): String {
 internal fun DeviceCard(
     title: String,
     tint: List<Color>,
+    subtitle: String = "",
+    connected: Boolean? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -152,26 +154,35 @@ internal fun DeviceCard(
     ) {
         val cardCtx = LocalContext.current
         var deviceExpanded by remember(title) {
+            // 设备空间总览：默认全收起，只看状态点+一句话，点开才看详情
             mutableStateOf(Store.liteBool(cardCtx,
-                "section_expanded_device_" + title, true)) }
+                "section_expanded_device2_" + title, false)) }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .clickable {
                     deviceExpanded = !deviceExpanded
                     Store.putBoolAsync(cardCtx,
-                        "section_expanded_device_" + title, deviceExpanded)
+                        "section_expanded_device2_" + title, deviceExpanded)
                 }
                 .heightIn(min = 48.dp).padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(8.dp).clip(CircleShape)
-                    .background(Accent)
+                Modifier.size(10.dp).clip(CircleShape)
+                    .background(when (connected) {
+                        true -> Color(0xFF2FA866)
+                        false -> Color(0xFFB6C0CC)
+                        null -> Accent
+                    })
             )
             Spacer(Modifier.width(10.dp))
-            Text(title, color = Ink, fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Ink, fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) Text(subtitle,
+                    color = SubInk, fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
             Spacer(Modifier.width(8.dp))
             Text(if (deviceExpanded) "收起 ⌄" else "展开 ›",
                 color = Accent, fontSize = 13.sp,

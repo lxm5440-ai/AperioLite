@@ -8358,7 +8358,7 @@ class MainActivity : ComponentActivity() {
                 { label, enabled, onClick ->
                     OutlinedButton(onClick = onClick, enabled = enabled,
                         shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.heightIn(min = 40.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(
                             horizontal = 12.dp, vertical = 4.dp)) {
                         Text(label, color = Accent, fontSize = 13.sp)
@@ -8366,7 +8366,10 @@ class MainActivity : ComponentActivity() {
                 }
             DeviceCard("连接其他 AP 设备",
                 listOf(Color(0xFFF4FAFF), Color(0xFFD6EBFF),
-                    Color(0xFFFFE3EC))) {
+                    Color(0xFFFFE3EC)),
+                subtitle = if (nodeServerOn) "互连已开启 · 已连 " +
+                    peers.size + " 台" else "互连未开启",
+                connected = nodeServerOn) {
                 Text("手机/平板同一 WiFi 直连。陌生人也能连：给对方临时邀请码，" +
                     "连上后按设备管权限，可随时撤销。只在可信 WiFi 开，" +
                     "局域网明文传输，用完关闭。",
