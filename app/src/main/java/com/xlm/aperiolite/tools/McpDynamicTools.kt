@@ -17,6 +17,28 @@ import org.json.JSONObject
 internal object McpDynamicTools {
     private const val PREFIX = "mcp_server_"
 
+    /**
+     * Muse 不是全局默认工具：仅当本轮用户明确点了 Muse 委派入口/明确说委派给 Muse，
+     * 才把它的 MCP 工具暴露给本轮 Agent。普通聊天、浮点、唤醒、工作流不会误触发。
+     */
+    internal fun filterMuseForRequest(
+        tools: List<Tool>,
+        request: String,
+        allowExplicitDelegation: Boolean = true
+    ): List<Tool> {
+        val explicit = allowExplicitDelegation && listOf(
+            "委派给 Muse", "委托给 Muse", "交给 Muse 执行",
+            "让 Muse 执行", "请 Muse 执行", "Muse 任务代理"
+        ).any { it in request }
+        return tools.filterNot { tool ->
+            tool.name.contains(MuseMcpOAuth.SERVER_NAME) && !explicit
+        }
+    }
+
+    /** 非主聊天入口（光点/唤醒）始终不暴露 Muse，保证 AP 自身模型默认行为。 */
+    internal fun withoutMuse(tools: List<Tool>): List<Tool> =
+        tools.filterNot { it.name.contains(MuseMcpOAuth.SERVER_NAME) }
+
     @Synchronized
     fun clear() {
         PluginRegistry.manifests()
