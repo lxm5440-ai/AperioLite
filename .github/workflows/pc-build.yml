@@ -120,6 +120,26 @@ jobs:
             $manifest = @{ schema = 1; version = $version; build = $build; url = 'https://github.com/lxm5440-ai/AperioLite/releases/download/pc-latest/AP2-PC.exe'; size = $exe.Length; sha256 = $hash }
             $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'pc/dist/pc-update.json'
           }
+      - name: Verify PC update manifest and assets
+        shell: pwsh
+        run: |
+          $manifest = Get-Content 'pc/dist/pc-update.json' -Raw | ConvertFrom-Json
+          $exe = Get-Item 'pc/dist/AP2-PC.exe'
+          $exeHash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($manifest.schema -ne 1) { throw 'Unsupported PC update manifest schema' }
+          if ([int64]$manifest.size -ne [int64]$exe.Length) { throw 'Manifest EXE size mismatch' }
+          if ([string]$manifest.sha256 -ne $exeHash) { throw 'Manifest EXE SHA-256 mismatch' }
+          if (-not [string]$manifest.version) { throw 'Manifest version is empty' }
+          if ($manifest.patch) {
+            if (-not (Test-Path 'pc/dist/AP2-PC.bsdiff')) { throw 'Manifest references a missing delta' }
+            $patch = Get-Item 'pc/dist/AP2-PC.bsdiff'
+            $patchHash = (Get-FileHash $patch.FullName -Algorithm SHA256).Hash.ToLower()
+            if ([int64]$manifest.patch.size -ne [int64]$patch.Length) { throw 'Manifest delta size mismatch' }
+            if ([string]$manifest.patch.sha256 -ne $patchHash) { throw 'Manifest delta SHA-256 mismatch' }
+            if (-not [string]$manifest.patch.from_sha256) { throw 'Manifest delta base hash is empty' }
+          } elseif (Test-Path 'pc/dist/AP2-PC.bsdiff') {
+            Remove-Item 'pc/dist/AP2-PC.bsdiff' -Force
+          }
       - name: Publish rolling PC update channel
         shell: pwsh
         env:
@@ -131,7 +151,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '无法创建 PC 更新通道' }
           }
           $assets = @('pc/dist/AP2-PC.exe', 'pc/dist/pc-update.json')
-          if (Test-Path 'pc/dist/AP2-PC.bsdiff') { $assets += 'pc/dist/AP2-PC.bsdiff' }
+          if (Test-Path 'pc/dist/AP2-PC.bsdiff') {
+            $assets += 'pc/dist/AP2-PC.bsdiff'
+          } else {
+            gh release delete-asset pc-latest AP2-PC.bsdiff --repo ${{ github.repository }} --yes 2>$null
+            $global:LASTEXITCODE = 0
+          }
           gh release upload pc-latest @assets --repo ${{ github.repository }} --clobber
           if ($LASTEXITCODE -ne 0) { throw '上传 PC 更新资产失败' }
       - name: Publish permanent PC release
