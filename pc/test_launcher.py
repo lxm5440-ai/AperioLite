@@ -23,10 +23,13 @@ assert 'wscript.exe //B //Nologo' in batch_launcher
 assert '启动电脑端.vbs' in autostart
 assert '启动电脑端.bat' not in autostart
 updater = (Path(__file__).with_name("ap2_updater.py")).read_text(encoding="utf-8")
-assert '":healthcheck"' in updater
-assert '":rollback"' in updater
-assert '":abort"' in updater
-assert 'if %health% GEQ 20 goto rollback' in updater
-assert 'if %tries% GEQ 120 goto abort' in updater
-assert 'tasklist /FI "IMAGENAME eq {image_name}"' in updater
+assert 'apply-update.ps1' in updater
+assert 'Get-Process -Id $oldProcessId' in updater
+assert '$newProcess = Start-Process -FilePath $exe -PassThru' in updater
+assert 'Start-Sleep -Seconds 15' in updater
+assert '$newProcess.HasExited' in updater
+assert 'Move-Item -LiteralPath $backup -Destination $exe -Force' in updater
+assert 'Stop-Process -Id $newProcess.Id' in updater
+assert 'powershell.exe' in updater
+assert 'tasklist /FI "IMAGENAME eq {image_name}"' not in updater
 print("test_launcher ok")
