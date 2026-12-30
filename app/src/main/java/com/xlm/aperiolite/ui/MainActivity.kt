@@ -12025,6 +12025,35 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(8.dp))
                     }
+                    // 明确的 Muse 任务委派入口：默认聊天仍由 AP 模型处理；
+                    // 用户点此入口才在消息中表达明确委派意图，远端未配置时由工具状态如实反馈。
+                    if (zone == MainZone.CHAT) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "✦ 委派任务给 Muse",
+                                color = Color(0xFF536B91),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFFEAF0FA))
+                                    .clickable {
+                                        val current = input.trim()
+                                        input = if (current.isEmpty()) {
+                                            "请将接下来的任务明确委派给 Muse 执行：\\n"
+                                        } else {
+                                            "请将以下任务明确委派给 Muse 执行：\\n" + current
+                                        }
+                                        notice = "已切换为 Muse 任务委派；发送后由 AP 判断并调用已连接的 Muse MCP 工具"
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
                     // 底部悬浮浮岛：停止圆钮+输入+语音/发送圆钮
                     Row(
                         Modifier.fillMaxWidth()
