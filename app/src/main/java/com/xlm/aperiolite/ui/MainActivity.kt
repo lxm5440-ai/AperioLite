@@ -5256,7 +5256,7 @@ class MainActivity : ComponentActivity() {
                     val effTools = com.xlm.aperiolite.tools.McpDynamicTools
                         .filterMuseForRequest(
                             toolsOverride ?: tools,
-                            taskContextQuery
+                            text
                         )
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
