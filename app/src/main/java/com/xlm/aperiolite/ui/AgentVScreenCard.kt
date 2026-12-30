@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import com.xlm.aperiolite.tools.AgentVScreenIntegration
 import com.xlm.aperiolite.tools.AgentVScreenUpdater
 import com.xlm.aperiolite.tools.McpManager
+import com.xlm.aperiolite.tools.MuseMcpOAuth
+import androidx.browser.customtabs.CustomTabsIntent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -222,5 +225,107 @@ internal fun AgentVScreenCard() {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
             ) { Text("刷新状态") }
         }
+    }
+    MuseMcpCard()
+}
+
+
+@Composable
+private fun MuseMcpCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val saved = remember { MuseMcpOAuth.loadConfig(context) }
+    var serverUrl by remember { mutableStateOf(saved?.serverUrl.orEmpty()) }
+    var authUrl by remember { mutableStateOf(saved?.authorizationEndpoint.orEmpty()) }
+    var tokenUrl by remember { mutableStateOf(saved?.tokenEndpoint.orEmpty()) }
+    var clientId by remember { mutableStateOf(saved?.clientId.orEmpty()) }
+    var scopes by remember { mutableStateOf(saved?.scopes.orEmpty()) }
+    var status by remember { mutableStateOf(MuseMcpOAuth.status(context)) }
+    var busy by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth()
+            .background(Color.White.copy(alpha = 0.88f), RoundedCornerShape(20.dp))
+            .border(1.dp, Color(0xFFE7ECF2), RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Text("Muse 任务代理（可选）", color = Color(0xFF172334),
+            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(status, color = Color(0xFF687789), fontSize = 12.sp)
+        Text("只在你明确委派任务时使用远程 MCP。普通聊天、消息发送和悬浮光点始终使用 AP 自身模型；未配置或断开时不影响 AP。",
+            color = Color(0xFF687789), fontSize = 12.sp)
+        OutlinedTextField(serverUrl, { serverUrl = it }, label = { Text("远程 MCP 地址（HTTPS）") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(authUrl, { authUrl = it }, label = { Text("OAuth Authorization Endpoint（HTTPS）") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(tokenUrl, { tokenUrl = it }, label = { Text("OAuth Token Endpoint（HTTPS）") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(clientId, { clientId = it }, label = { Text("OAuth Client ID（公开客户端，不填 Client Secret）") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(scopes, { scopes = it }, label = { Text("OAuth Scopes（空格分隔）") },
+            modifier = Modifier.fillMaxWidth(), minLines = 1)
+        Text("回调地址固定为：${MuseMcpOAuth.REDIRECT_URI}。请在 OAuth 服务端登记此 Public Client 回调，并启用 Authorization Code + PKCE（S256）。",
+            color = Color(0xFF687789), fontSize = 11.sp)
+        Button(
+            onClick = {
+                val result = MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
+                    serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim()))
+                status = result.message
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+        ) { Text("保存 OAuth / MCP 配置") }
+        Button(
+            onClick = {
+                if (busy) return@Button
+                busy = true
+                scope.launch {
+                    try {
+                        val savedResult = withContext(Dispatchers.IO) {
+                            MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
+                                serverUrl.trim(), authUrl.trim(), tokenUrl.trim(),
+                                clientId.trim(), scopes.trim()))
+                        }
+                        if (!savedResult.ok) {
+                            status = savedResult.message
+                            return@launch
+                        }
+                        val auth = withContext(Dispatchers.IO) {
+                            MuseMcpOAuth.beginAuthorization(context)
+                        }
+                        if (!auth.ok) status = auth.message
+                        else {
+                            status = "正在打开 OAuth 授权页面…"
+                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(auth.message))
+                        }
+                    } catch (e: Exception) {
+                        status = "无法启动授权：" + (e.message ?: e.javaClass.simpleName).take(120)
+                    } finally { busy = false }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+        ) { Text(if (busy) "处理中…" else "连接 Muse（浏览器 OAuth 授权）") }
+        OutlinedButton(
+            onClick = {
+                if (busy) return@OutlinedButton
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { MuseMcpOAuth.disconnect(context) }
+                    status = result.message
+                    busy = false
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+        ) { Text("断开 Muse 授权") }
+        OutlinedButton(
+            onClick = { status = MuseMcpOAuth.status(context) },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+        ) { Text("刷新连接状态") }
     }
 }
