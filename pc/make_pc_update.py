@@ -4,6 +4,8 @@
 import argparse
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import bsdiff4
 
@@ -26,6 +28,16 @@ def main():
     p.add_argument("--base-version", required=True)
     p.add_argument("--build", default="")
     a = p.parse_args()
+    # Unique version per build without touching the workflow file:
+    # source VERSION (e.g. 2.8) + Actions run number (e.g. 2.8.175).
+    # Old clients compare version strings, so this is what lets a 2.7
+    # install see the update at all; new clients decide by exe hash.
+    src = Path(__file__).with_name("ap2_pc.py")
+    m = re.search(r'^VERSION = "([^"]+)"', src.read_text(encoding="utf-8"), re.M) if src.is_file() else None
+    run = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+    if m and run:
+        a.version = "%s.%s" % (m.group(1), run)
+        a.build = run
     old, new, patch = Path(a.old), Path(a.new), Path(a.patch)
     old_bytes, new_bytes = old.read_bytes(), new.read_bytes()
     delta = bsdiff4.diff(old_bytes, new_bytes)
