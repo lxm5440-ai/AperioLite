@@ -113,7 +113,7 @@ object MailConnectorFacade {
     )
 
     private const val STORE_KEY = "ap1_mail_oauth_records"
-    private const val TOKEN_SKEW_MS = 60_000L
+    private const val TOKEN_SKEW_MS = 30L * 60L * 1000L
     private const val PENDING_AUTH_TTL_MS = 10 * 60 * 1000L
 
     data class PendingAuthorization(val config: OAuthConfig, val codeVerifier: String)
