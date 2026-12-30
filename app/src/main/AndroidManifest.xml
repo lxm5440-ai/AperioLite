@@ -137,6 +137,12 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="com.xlm.aperiolite" android:host="oauth2redirect" android:path="/outlook"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="com.xlm.aperiolite" android:host="oauth2redirect" android:path="/mcp"/>
+            </intent-filter>
         </activity>
         <!-- Gmail 原生授权：Google Play 服务按包名+签名校验 Android OAuth 客户端，
              无浏览器重定向；令牌经 SecretStore 加密保存。 -->
