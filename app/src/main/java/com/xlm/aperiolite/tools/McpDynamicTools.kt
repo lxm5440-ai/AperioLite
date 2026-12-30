@@ -323,7 +323,7 @@ private class McpDynamicTool(
                             val text = resource.optString("text")
                             val uri = resource.optString("uri")
                             when {
-                                text.isNotBlank() -> "资源「" + uri.take(180) + "」：\\n" + text
+                                text.isNotBlank() -> "资源「" + uri.take(180) + "」：\n" + text
                                 uri.isNotBlank() -> "远端返回资源引用：" + uri.take(300) + "（" + resource.optString("mimeType").take(80) + "）"
                                 else -> null
                             }
