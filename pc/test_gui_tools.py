@@ -36,7 +36,30 @@ for name in ("process_list", "process_info", "window_list", "browser_open",
 assert ap2_gui.TOOL_GROUP["process_list"] == "system"
 assert ap2_gui.TOOL_GROUP["file_search"] == "file"
 
-print("test_gui_tools ok")
+
+# GitHub Trending 官方网页失败时自动回退公开 JSON Feed，不再只报连接器/网络错误。
+_old_http_get = ap2_gui.http_get
+try:
+    _calls = []
+    def _fake_trending_http(url, timeout=20):
+        _calls.append(url)
+        if "github.com/trending" in url:
+            raise OSError("simulated official page network failure")
+        return json.dumps({"items": [{
+            "title": "owner/project",
+            "url": "https://github.com/owner/project",
+            "content_text": "A useful project"
+        }]})
+    ap2_gui.http_get = _fake_trending_http
+    _trending = ap2_gui.tool_github_trending()
+    assert "owner/project" in _trending, _trending
+    assert "githubtrending.today" in _trending, _trending
+    assert len(_calls) == 2, _calls
+finally:
+    ap2_gui.http_get = _old_http_get
+
+assert ap2_gui._parse_github_trending_feed('{"items":[]}') == []
+\nprint("test_gui_tools ok")
 
 
 # 手机 PC 对话必须走电脑端模型代理，并独立持久化上下文；测试不触发真实模型请求。
