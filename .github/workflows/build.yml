@@ -12,6 +12,8 @@ on:
       - 'tools/check_pc_protocol.py'
       - 'tools/check_stability.py'
       - 'tools/gen_pc_protocol.py'
+      - 'tsnet_bridge/**'
+      - 'tools/build_tsnet_aar.sh'
       - 'pc/**'
       - '.github/workflows/build.yml'
   pull_request:
@@ -48,6 +50,28 @@ jobs:
      with: {distribution: temurin, java-version: '17'}
    - uses: gradle/actions/setup-gradle@v4
      with: {gradle-version: '8.9'}
+   - uses: actions/setup-go@v5
+     with:
+      go-version: '1.24.x'
+      cache: true
+      cache-dependency-path: tsnet_bridge/go.mod
+   - uses: android-actions/setup-android@v3
+   - name: Install Android NDK for gomobile
+     run: |
+      sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+   - name: Build embedded Tailscale tsnet AAR
+     run: bash tools/build_tsnet_aar.sh
+   - name: Verify generated tsnet Java bridge API
+     run: |
+      set -euo pipefail
+      test -s app/libs/ap_tsnet.aar
+      unzip -p app/libs/ap_tsnet.aar classes.jar > "$RUNNER_TEMP/ap_tsnet-classes.jar"
+      javap -classpath "$RUNNER_TEMP/ap_tsnet-classes.jar" tsnet_bridge.Tsnet_bridge | tee "$RUNNER_TEMP/ap_tsnet-api.txt"
+      grep -Eq ' (start|Start)\((long|int), java\.lang\.String, java\.lang\.String\)' "$RUNNER_TEMP/ap_tsnet-api.txt"
+      grep -Eq ' (stop|Stop)\(\)' "$RUNNER_TEMP/ap_tsnet-api.txt"
+      echo "Verified gomobile Start/Stop Java reflection signatures (case-insensitive adapter lookup)."
    - name: Check phone-PC protocol contract
      run: python3 tools/check_pc_protocol.py
    - name: Run AP stability gate
