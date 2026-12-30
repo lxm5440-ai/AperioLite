@@ -200,21 +200,67 @@ def tool_web_fetch(url):
         return "这个地址是云服务器内部地址，没打开"
     return strip_tags(http_get(url))[:6000]
 
-def tool_github_trending():
-    page = http_get("https://github.com/trending")
+def _parse_github_trending_html(page):
     lines, seen = [], set()
-    # 按每个项目卡片切分，标题链接和简介在同一块里，不会串行
-    for block in re.split(r'class="Box-row"', page)[1:]:
-        m = re.search(r'<h2[^>]*>\s*<a[^>]+href="/([\w.-]+/[\w.-]+)"', block)
+    for block in re.split(r'class="Box-row"', page or "")[1:]:
+        m = re.search(r'<h2[^>]*>\\s*<a[^>]+href="/([\\w.-]+/[\\w.-]+)"', block)
         if not m or m.group(1) in seen:
             continue
         seen.add(m.group(1))
-        d = re.search(r'<p class="col-9[^"]*">\s*(.*?)\s*</p>', block, re.S)
+        d = re.search(r'<p class="col-9[^"]*">\\s*(.*?)\\s*</p>', block, re.S)
         desc = strip_tags(d.group(1)) if d else ""
-        lines.append(f"{m.group(1)} {desc}\nhttps://github.com/{m.group(1)}")
+        lines.append(f"{m.group(1)} {desc}\\nhttps://github.com/{m.group(1)}")
         if len(lines) >= 15:
             break
-    return "\n\n".join(lines) or "没拿到榜单"
+    return lines
+
+
+def _parse_github_trending_feed(payload):
+    try:
+        data = json.loads(payload)
+        items = data.get("items", [])
+    except Exception:
+        return []
+    lines, seen = [], set()
+    for item in items[:30]:
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "")
+        match = re.search(r"(?:^|\\s)([\\w.-]+/[\\w.-]+)(?:$|\\s)", title)
+        if not match:
+            match = re.search(r"github\\.com/([\\w.-]+/[\\w.-]+)", url)
+        if not match:
+            continue
+        name = match.group(1)
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        desc = (item.get("content_text") or item.get("summary") or
+                strip_tags(item.get("content_html") or "")).strip()
+        lines.append(f"{name} {desc[:240]}\\nhttps://github.com/{name}")
+        if len(lines) >= 15:
+            break
+    return lines
+
+
+def tool_github_trending():
+    errors = []
+    try:
+        primary = _parse_github_trending_html(http_get("https://github.com/trending", timeout=20))
+        if primary:
+            return "GitHub Trending · 来源：GitHub 官方网页\\n" + "\\n\\n".join(primary)
+        errors.append("官方页面结构无法识别")
+    except Exception as e:
+        errors.append("官方网页：" + str(e))
+    try:
+        backup = _parse_github_trending_feed(
+            http_get("https://githubtrending.today/feed.json", timeout=20))
+        if backup:
+            return ("GitHub Trending · 来源：备用网页 githubtrending.today（日榜，非官方；" 
+                    "数据按 CC BY 4.0 注明来源）\\n" + "\\n\\n".join(backup))
+        errors.append("备用网页源无可解析项目")
+    except Exception as e:
+        errors.append("备用网页：" + str(e))
+    return "GitHub Trending 暂时获取失败：" + "；".join(errors)
 
 def safe_path(p):
     return Path(os.path.expandvars(os.path.expanduser(p or "~"))).resolve()
