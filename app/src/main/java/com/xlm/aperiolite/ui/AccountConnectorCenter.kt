@@ -448,14 +448,17 @@ fun AccountConnectorCenter(
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
-                        gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() -> "检测失败"
-                        gmailSt.onlineCheckedAtMs > 0L -> "在线正常"
                         gmailSt.state == MailConnectorFacade.HealthState.EXPIRED -> "后台续期中"
+                        gmailSt.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
+                            gmailSt.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN -> "需要授权"
+                        gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() -> "服务暂不可用"
+                        gmailSt.onlineCheckedAtMs > 0L -> "在线正常"
                         gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已授权"
                         gmailReady -> "一键授权"
                         else -> "去配置"
                     },
-                    connected = gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isBlank(),
+                    // Local authorization and current API reachability are separate states.
+                    connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED,
                     ready = gmailReady,
                     accentColor = accentColor,
                     inkColor = inkColor,
@@ -463,10 +466,13 @@ fun AccountConnectorCenter(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         when {
-                            gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() ->
+                            gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ||
+                                gmailSt.state == MailConnectorFacade.HealthState.EXPIRED ||
+                                gmailSt.onlineCheckedAtMs > 0L ->
                                 expandedMailProvider = MailConnectorFacade.Provider.GMAIL
-                            gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ->
-                                expandedMailProvider = MailConnectorFacade.Provider.GMAIL
+                            gmailSt.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN ||
+                                gmailSt.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ->
+                                startMailOneTap(MailConnectorFacade.Provider.GMAIL)
                             gmailReady ->
                                 startMailOneTap(MailConnectorFacade.Provider.GMAIL)
                             else -> editingMailProvider = MailConnectorFacade.Provider.GMAIL
@@ -954,7 +960,7 @@ fun AccountConnectorCenter(
                                         "Gmail 访问令牌已过期，AP 会先尝试 Google 系统授权缓存静默续期；只有授权被撤销或要求重新同意时才需要重新授权。"
                                     st.state == MailConnectorFacade.HealthState.CONNECTED &&
                                         st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank() ->
-                                        "在线检测失败：${st.lastError}。这不等于本地授权记录已删除；可重新检测或重新授权。"
+                                        "授权凭据仍保存在本机，但 Gmail 服务暂时无法访问：${st.lastError}。AP 会在后台继续重试；只有明确提示授权已撤销或需要交互时才重新授权。"
                                     st.state == MailConnectorFacade.HealthState.CONNECTED &&
                                         st.onlineCheckedAtMs > 0L ->
                                         "Gmail API 最近检测通过；可再次检测连接，或重新配置 OAuth 应用。"
@@ -974,7 +980,11 @@ fun AccountConnectorCenter(
                                 modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(8.dp)
                             ) { Text(if (st.clientConfigured) "OAuth 配置" else "填写 Client ID", fontSize = 11.sp) }
-                            if (st.clientConfigured && st.state != MailConnectorFacade.HealthState.CONNECTED) {
+                            if (st.clientConfigured &&
+                                st.state in setOf(
+                                    MailConnectorFacade.HealthState.NEEDS_SIGN_IN,
+                                    MailConnectorFacade.HealthState.TOKEN_UNREADABLE
+                                )) {
                                 OutlinedButton(
                                     onClick = {
                                         if (provider == MailConnectorFacade.Provider.GMAIL) {
@@ -1017,8 +1027,10 @@ fun AccountConnectorCenter(
                                 ) { Text(if (isBusy) "检测中…" else "在线检测", fontSize = 11.sp) }
                             }
                             if (st.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
-                                (st.state == MailConnectorFacade.HealthState.CONNECTED &&
-                                    (st.lastError.contains("已撤销") || st.lastError.contains("被撤销")))) {
+                                (st.state == MailConnectorFacade.HealthState.EXPIRED &&
+                                    (st.lastError.contains("重新授权") ||
+                                        st.lastError.contains("需要重新获取授权") ||
+                                        st.lastError.contains("被撤销")))) {
                                 OutlinedButton(
                                     onClick = {
                                         onNotice("正在重新获取 Gmail 访问令牌…")
