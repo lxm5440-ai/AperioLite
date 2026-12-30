@@ -254,6 +254,20 @@ class HarnessLearnATest {
             (pick as AutoToolRouter.Pick.Tools).calls.size)
     }
 
+    @Test fun parsePickRecoversExplicitTextualFunctionCall() {
+        val raw = """{"choices":[{"message":{"content":
+            "准备执行：{\\"name\\":\\"ledger\\",\\"arguments\\":{\\"amount\\":50}}"
+        }}]}"""
+        val pick = AutoToolRouter.parsePick(raw)
+        assertTrue(pick is AutoToolRouter.Pick.Tools)
+        val call = (pick as AutoToolRouter.Pick.Tools).calls.single()
+        assertEquals("ledger", call.first)
+        assertTrue(call.second.contains("50"))
+        val plain = AutoToolRouter.parsePick(
+            """{"choices":[{"message":{"content":"我会使用 ledger 工具"}}]}""")
+        assertEquals(AutoToolRouter.Pick.NoTool, plain)
+    }
+
     @Test fun routerBodyCarriesStateSummaryLine() {
         // 短句指代靠状态摘要：选工具请求系统段带状态行，
         // 不带「不要报工具名」原则行（与选工具职责冲突）
