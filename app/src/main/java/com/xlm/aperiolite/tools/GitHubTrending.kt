@@ -138,7 +138,8 @@ internal object GitHubTrending {
 
     fun fetch(ctx: Context, range: String = "",
               language: String = "",
-              excludePreviouslyShown: Boolean = false): ToolResult {\n        return try {
+              excludePreviouslyShown: Boolean = false): ToolResult {
+        return try {
         val prefs = ctx.getSharedPreferences(
             "github_trending_history", Context.MODE_PRIVATE)
         val filter = resolveFilter(range, language,
