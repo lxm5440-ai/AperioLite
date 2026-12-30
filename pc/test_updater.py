@@ -157,3 +157,28 @@ def _test_manifest_validation():
 
 _test_manifest_validation()
 print("test_updater manifest validation ok")
+
+# If the handoff process cannot be started, staged files must not be orphaned.
+def _test_replacement_launch_failure_cleanup():
+    with tempfile.TemporaryDirectory(prefix="ap updater launch ") as root:
+        base = Path(root)
+        exe = base / "AP2-PC.exe"
+        exe.write_bytes(b"old executable")
+        temp_dir = base / "staging"
+        temp_dir.mkdir()
+        staged = temp_dir / exe.name
+        staged.write_bytes(b"N" * 2048)
+        with patch.object(u.subprocess, "Popen", side_effect=OSError("powershell unavailable")):
+            try:
+                u.launch_replacement(exe, staged, temp_dir, pid=12345)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("replacement launch failure was hidden")
+        assert not temp_dir.exists(), "failed replacement launch left staging directory"
+        assert exe.read_bytes() == b"old executable"
+
+
+_test_replacement_launch_failure_cleanup()
+print("test_updater replacement launch cleanup ok")
+
