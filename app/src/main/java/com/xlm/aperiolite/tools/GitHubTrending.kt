@@ -105,9 +105,9 @@ internal object GitHubTrending {
             val item = items.optJSONObject(i) ?: continue
             val title = item.optString("title").trim()
             val rawUrl = item.optString("url").trim()
-            val fullName = Regex("""(?:^|\\s)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:$|\\s)""")
+            val fullName = Regex("""(?:^|\s)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:$|\s)""")
                 .find(title)?.groupValues?.get(1)
-                ?: Regex("""github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""")
+                ?: Regex("""github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""")
                     .find(rawUrl)?.groupValues?.get(1)
                 ?: continue
             if (!seen.add(fullName.lowercase(Locale.ROOT))) continue
@@ -118,7 +118,7 @@ internal object GitHubTrending {
                 item.optString("content_html")
             ).firstOrNull { it.isNotBlank() }.orEmpty()
             val desc = clean(body).take(240)
-            val today = Regex("""([0-9,]+)\\s+stars?\\s+today""", RegexOption.IGNORE_CASE)
+            val today = Regex("""([0-9,]+)\s+stars?\s+today""", RegexOption.IGNORE_CASE)
                 .find(body)?.groupValues?.get(1).orEmpty()
             out += Repo(fullName, desc, "", "", today, url)
             if (out.size >= limit) break
@@ -209,13 +209,7 @@ internal object GitHubTrending {
         AppLog.swallowed("GitHubTrendingFetch", e)
         ToolResult(false, "GitHub Trending 暂时无法访问；官方源和备用网页源均未取得可验证榜单。")
     }
-
-ption) {
-        AppLog.swallowed("GitHubTrendingFetch", e)
-        ToolResult(false, "GitHub Trending 暂时无法访问，请检查网络。")
-    }
-
-    private fun clean(raw: String): String = raw
+\n    private fun clean(raw: String): String = raw
         .replace(Regex("<[^>]+>"), " ")
         .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
         .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
