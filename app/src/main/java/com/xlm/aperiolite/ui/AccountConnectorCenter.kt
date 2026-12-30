@@ -464,7 +464,7 @@ fun AccountConnectorCenter(
                     onClick = {
                         when {
                             gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() ->
-                                startMailOneTap(MailConnectorFacade.Provider.GMAIL)
+                                expandedMailProvider = MailConnectorFacade.Provider.GMAIL
                             gmailSt.state == MailConnectorFacade.HealthState.CONNECTED ->
                                 expandedMailProvider = MailConnectorFacade.Provider.GMAIL
                             gmailReady ->
@@ -1016,8 +1016,9 @@ fun AccountConnectorCenter(
                                     shape = RoundedCornerShape(8.dp)
                                 ) { Text(if (isBusy) "检测中…" else "在线检测", fontSize = 11.sp) }
                             }
-                            if (st.state == MailConnectorFacade.HealthState.CONNECTED &&
-                                st.onlineCheckedAtMs > 0L && st.lastError.isNotBlank()) {
+                            if (st.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
+                                (st.state == MailConnectorFacade.HealthState.CONNECTED &&
+                                    (st.lastError.contains("已撤销") || st.lastError.contains("被撤销")))) {
                                 OutlinedButton(
                                     onClick = {
                                         onNotice("正在重新获取 Gmail 访问令牌…")
