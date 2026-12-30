@@ -688,6 +688,15 @@ PALETTES = {
 }
 FONT = "Microsoft YaHei"
 
+def chat_bubble_max_width(viewport_width):
+    """聊天气泡随可用内容区收缩，避免小窗口/DPI 缩放时横向溢出。"""
+    try:
+        width = int(viewport_width)
+    except (TypeError, ValueError):
+        width = 0
+    return max(240, min(560, width - 110))
+
+
 def _round_rect(cv, x1, y1, x2, y2, r, **kw):
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
@@ -1318,7 +1327,7 @@ def gui_main():
         cv = tk.Canvas(wrap, bg=P[0]["bg"], highlightthickness=0)
         cv.pack(side="right" if mine else "left", anchor="n")
         font = tkfont.Font(family=FONT, size=FS[0])
-        max_w = 560
+        max_w = chat_bubble_max_width(chat_cv.winfo_width())
         lines = []
         for para in (content or "").split("\n"):
             line = ""
@@ -1339,7 +1348,8 @@ def gui_main():
                        width=w - 36)
         return cv
 
-    def render_chat():
+    def render_chat(keep_position=False):
+        previous_y = chat_cv.yview()[0] if keep_position else 1.0
         for w in chat_inner.winfo_children():
             w.destroy()
         stream_label[0] = None
@@ -1349,7 +1359,21 @@ def gui_main():
                      bg=P[0]["bg"]).pack(pady=40)
         for m in msgs:
             bubble(m["role"], m["content"])
-        root.after(50, lambda: chat_cv.yview_moveto(1.0))
+        root.after(50, lambda: chat_cv.yview_moveto(previous_y))
+
+    chat_resize_job = [None]
+    def _schedule_chat_resize(_event=None):
+        if busy[0]:
+            return
+        if chat_resize_job[0] is not None:
+            try:
+                root.after_cancel(chat_resize_job[0])
+            except Exception:
+                pass
+        chat_resize_job[0] = root.after(
+            120, lambda: (chat_resize_job.__setitem__(0, None),
+                          render_chat(keep_position=True)))
+    chat_cv.bind("<Configure>", _schedule_chat_resize, add="+")
 
     bottom = tk.Frame(chat_v, bg=P[0]["bg"]); bottom.pack(fill="x", padx=22, pady=14)
     bar = tk.Frame(bottom, bg=P[0]["input"], highlightbackground=P[0]["line"],
@@ -1413,8 +1437,9 @@ def gui_main():
             box = tk.Frame(chat_inner, bg=P[0]["card"],
                            highlightbackground=P[0]["line"], highlightthickness=1)
             box.pack(fill="x", padx=28, pady=(4, 10))
+            decision_width = max(300, chat_cv.winfo_width() - 90)
             tk.Label(box, text=dec.title, font=F(11, True), fg=P[0]["ink"],
-                     bg=P[0]["card"], wraplength=620, justify="left").pack(
+                     bg=P[0]["card"], wraplength=decision_width, justify="left").pack(
                          anchor="w", padx=14, pady=(10, 6))
             for opt in dec.options:
                 btn_row = tk.Frame(box, bg=P[0]["card"])
@@ -1428,7 +1453,7 @@ def gui_main():
                 RButton(btn_row, opt.label, _choose, bg=P[0]["soft"],
                         fg=P[0]["primary"], width=180, height=32).pack(side="left")
                 tk.Label(btn_row, text=opt.effect, font=F(9), fg=P[0]["sub"],
-                         bg=P[0]["card"], wraplength=420, justify="left").pack(
+                         bg=P[0]["card"], wraplength=max(220, decision_width - 210), justify="left").pack(
                              side="left", padx=10)
             tk.Frame(box, bg=P[0]["card"], height=8).pack()
             chat_cv.yview_moveto(1.0)
