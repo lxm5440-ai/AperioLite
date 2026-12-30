@@ -485,8 +485,8 @@ object DeviceLink {
                 }
             }
         }.onFailure { AppLog.swallowed("DeviceLink", it) }
-        name = name.substringAfterLast('/').substringAfterLast('\\\\')
-            .replace(Regex("[\\\\\\\\/:*?\\\"<>|]"), "_").take(100)
+        name = name.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""[\\/:*?"<>|]"""), "_").take(100)
             .ifBlank { "ap2-file" }
         // 临时文件名带随机后缀：并发传两个文件不互相踩
         val tmp = File(ctx.cacheDir, "device-upload-" +
