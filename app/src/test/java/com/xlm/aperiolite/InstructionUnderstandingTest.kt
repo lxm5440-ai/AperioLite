@@ -272,5 +272,11 @@ class InstructionUnderstandingTest {
         assertTrue(parseWakeToolCalls(
             "{\"choices\":[{\"message\":{\"content\":\"好\"}}]}",
             false, false).isEmpty())
+        assertTrue(parseWakeToolCalls(
+            "{\"choices\":[{\"message\":{\"content\":\"调用：{\\\"name\\\":\\\"open_app\\\",\\\"arguments\\\":{\\\"app\\\":\\\"微信\\\"}}\"}}]}",
+            false, false).single().second.contains("微信"))
+        assertTrue(parseWakeToolCalls(
+            "{\"choices\":[{\"message\":{\"content\":\"{\\\"name\\\":\\\"open_app\\\",\\\"arguments\\\":\\\"bad\\\"}\"}}]}",
+            false, false).isEmpty())
     }
 }
