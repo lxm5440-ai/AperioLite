@@ -377,65 +377,84 @@ object MailConnectorFacade {
 
     /** 对 Gmail API 执行真实在线检测；本地令牌存在不等于服务端连接正常。 */
     fun checkConnection(ctx: Context, provider: Provider): ToolResult {
-        if (provider != Provider.GMAIL) {
-            return ToolResult(false, "当前仅支持 Gmail 在线检测。")
-        }
         val token = readValidAccessToken(ctx, provider)
             ?: run {
                 val record = loadRecord(ctx, provider)
                 val silentFailure = if (provider == Provider.GMAIL)
                     record.optString("silentRefreshError").trim() else ""
                 val reason = silentFailure.ifBlank {
-                    if (provider == Provider.GMAIL)
-                        "Gmail 当前没有可用访问令牌。Android 原生授权令牌已过期或被撤销时，需要重新获取授权；请在账号与连接器中重新授权。"
-                    else "${provider.displayName} 已无可用访问令牌，请重新授权。"
+                    "${provider.displayName} 当前没有可用访问令牌；请检查授权状态并在必要时重新连接。"
                 }
                 record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
                     .put("lastOnlineError", reason)
                 saveRecord(ctx, provider, record)
                 return ToolResult(false, reason)
             }
-        val url = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+
+        val url = when (provider) {
+            Provider.GMAIL -> "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+            Provider.OUTLOOK -> "https://graph.microsoft.com/v1.0/me?\$select=id,mail,userPrincipalName"
+        }
         if (!HostGuard.requireHttpsForKey(url, token)) {
-            return ToolResult(false, "Gmail API 地址安全校验失败。")
+            return ToolResult(false, "${provider.displayName} API 地址安全校验失败。")
         }
         return try {
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .get().build()
-            executeGmailRequest(ctx, token, req).use { resp ->
-                    val raw = SharedHttp.limitedTruncate(resp, 64 * 1024)
-                    val record = loadRecord(ctx, provider)
-                    if (!resp.isSuccessful) {
-                        val reason = when (resp.code) {
-                            401 -> "访问令牌无效或已撤销，请重新授权"
+            val response = if (provider == Provider.GMAIL) {
+                executeGmailRequest(ctx, token, req)
+            } else {
+                SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 15, callSec = 45)
+                    .newCall(req).execute()
+            }
+            response.use { resp ->
+                val raw = SharedHttp.limitedTruncate(resp, 64 * 1024)
+                val record = loadRecord(ctx, provider)
+                if (!resp.isSuccessful) {
+                    val reason = when (provider) {
+                        Provider.GMAIL -> when (resp.code) {
+                            401 -> "Gmail 访问令牌无效或已撤销，请重新授权"
                             403 -> "Gmail API 未启用或授权范围不足"
                             404 -> "Gmail 用户资料不可用"
                             429 -> "Google API 请求过于频繁，请稍后重试"
                             in 500..599 -> "Google 服务暂时异常（HTTP ${resp.code}）"
                             else -> "Gmail API 返回 HTTP ${resp.code}"
                         }
-                        record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
-                            .put("lastOnlineError", reason)
-                        saveRecord(ctx, provider, record)
-                        return ToolResult(false, reason)
+                        Provider.OUTLOOK -> when (resp.code) {
+                            401 -> "Outlook 访问令牌无效或已撤销，请重新连接"
+                            403 -> "Microsoft Graph 权限不足，请检查 Mail.Read / User.Read 授权范围及管理员许可"
+                            429 -> "Microsoft Graph 请求过于频繁，请稍后重试"
+                            in 500..599 -> "Microsoft Graph 服务暂时异常（HTTP ${resp.code}）"
+                            else -> "Outlook API 返回 HTTP ${resp.code}"
+                        }
                     }
-                    val profile = JSONObject(raw)
-                    val email = profile.optString("emailAddress").trim()
-                    if (email.isNotBlank()) record.put("accountEmail", email)
                     record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
-                        .put("lastOnlineError", "")
+                        .put("lastOnlineError", reason)
                     saveRecord(ctx, provider, record)
-                    ToolResult(true, "Gmail API 在线检测通过" +
-                        if (email.isNotBlank()) "：$email" else "。")
+                    return ToolResult(false, reason)
                 }
+                val profile = JSONObject(raw)
+                val email = when (provider) {
+                    Provider.GMAIL -> profile.optString("emailAddress").trim()
+                    Provider.OUTLOOK -> profile.optString("mail").trim()
+                        .ifBlank { profile.optString("userPrincipalName").trim() }
+                }
+                if (email.isNotBlank()) record.put("accountEmail", email)
+                record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
+                    .put("lastOnlineError", "")
+                    .put("lastError", "")
+                saveRecord(ctx, provider, record)
+                ToolResult(true, "${provider.displayName} API 在线检测通过" +
+                    if (email.isNotBlank()) "：$email" else "。")
+            }
         } catch (e: Exception) {
             val reason = ErrorText.of(e, "网络异常")
             val record = loadRecord(ctx, provider)
             record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
                 .put("lastOnlineError", reason)
             saveRecord(ctx, provider, record)
-            ToolResult(false, "Gmail 在线检测失败：$reason")
+            ToolResult(false, "${provider.displayName} 在线检测失败：$reason")
         }
     }
 
