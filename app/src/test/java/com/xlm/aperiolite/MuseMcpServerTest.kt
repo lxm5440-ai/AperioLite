@@ -105,6 +105,8 @@ class MuseMcpServerTest {
     }
 
     @Test fun tsnetBridgeUsesBoundedExponentialBackoffAndResetsOnStop() {
+        assertEquals(5, MuseMcpTsnetBridge.MAX_RETRIES)
+        assertEquals(6, MuseMcpTsnetBridge.MAX_ATTEMPTS)
         assertEquals(2L, MuseMcpTsnetBridge.backoffSecondsForAttempt(0))
         assertEquals(4L, MuseMcpTsnetBridge.backoffSecondsForAttempt(1))
         assertEquals(8L, MuseMcpTsnetBridge.backoffSecondsForAttempt(2))

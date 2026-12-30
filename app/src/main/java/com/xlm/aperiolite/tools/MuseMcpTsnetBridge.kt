@@ -35,7 +35,7 @@ object MuseMcpTsnetBridge {
         val authUrl: String = "",
         val reason: String = "",
         val attempt: Int = 0,
-        val maxAttempts: Int = MAX_RETRIES
+        val maxAttempts: Int = MAX_ATTEMPTS
     ) {
         val mcpUrl: String get() = MuseMcpTunnel.mcpUrlFor(publicBaseUrl)
         val isPublicReady: Boolean get() = phase == Phase.CONNECTED && mcpUrl.isNotBlank()
@@ -59,6 +59,7 @@ object MuseMcpTsnetBridge {
 
     const val DEFAULT_HOSTNAME = "aperio-mcp"
     const val MAX_RETRIES = 5
+    const val MAX_ATTEMPTS = MAX_RETRIES + 1
     private val BACKOFF_SECONDS = longArrayOf(2L, 4L, 8L, 16L, 30L)
 
     private val lock = Any()
@@ -167,12 +168,12 @@ object MuseMcpTsnetBridge {
                         "未能获取公网 HTTPS 地址"
                     }
                 }
-                if (attempt < MAX_RETRIES) {
+                if (attempt < MAX_ATTEMPTS) {
                     val delaySec = backoffSecondsForAttempt(attempt - 1)
                     updateState(
                         TunnelState(
                             phase = Phase.RETRYING,
-                            reason = "开启失败：$reason（${delaySec} 秒后自动第 ${attempt + 1}/$MAX_RETRIES 次重试）",
+                            reason = "开启失败：$reason（${delaySec} 秒后自动第 ${attempt}/$MAX_RETRIES 次重试）",
                             attempt = attempt
                         )
                     )
@@ -191,7 +192,7 @@ object MuseMcpTsnetBridge {
                     updateState(
                         TunnelState(
                             phase = Phase.FAILED,
-                            reason = "自动重试已达上限（$MAX_RETRIES 次）：$reason",
+                            reason = "初始尝试后已重试 $MAX_RETRIES 次，停止自动重试：$reason",
                             attempt = attempt
                         )
                     )
