@@ -74,7 +74,7 @@ internal class ConnectorMaintenanceWorker(
             "网络", "timeout", "timed out", "连接失败", "http 429",
             "http 500", "http 502", "http 503", "http 504",
             "temporarily", "暂时异常", "请求过于频繁"
-        ).any(value::contains)
+        ).any { value.contains(it) }
     }
 
     companion object {
