@@ -57,6 +57,12 @@ fun AccountConnectorCenter(
         if (Looper.myLooper() == Looper.getMainLooper()) block()
         else mainHandler.post(block)
     }
+    fun persistGithubHealth(ok: Boolean, error: String = "") {
+        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK, ok.toString())
+        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_CHECKED_AT,
+            System.currentTimeMillis().toString())
+        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_ERROR, error.take(240))
+    }
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var connectorStatusTick by remember { mutableIntStateOf(0) }
@@ -375,12 +381,7 @@ fun AccountConnectorCenter(
                 runUi {
                     if (githubStatus != null) {
                         ghVerified = githubStatus.ok
-                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK,
-                            githubStatus.ok.toString())
-                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_CHECKED_AT,
-                            githubStatus.checkedAtMs.toString())
-                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_ERROR,
-                            githubStatus.error.take(240))
+                        persistGithubHealth(githubStatus.ok, githubStatus.error)
                         ghDetail = if (githubStatus.ok) {
                             "连接正常：@${githubStatus.login}（${githubStatus.tokenType}）"
                         } else {
@@ -651,6 +652,7 @@ fun AccountConnectorCenter(
                             val checked = GithubConnector.verifyConnection(ctx)
                             runUi {
                                 ghVerified = checked.ok
+                                persistGithubHealth(checked.ok, checked.error)
                                 ghDetail = if (checked.ok) {
                                     "连接正常：@${checked.login}（${checked.tokenType}）"
                                 } else {
@@ -680,6 +682,7 @@ fun AccountConnectorCenter(
                         runUi {
                             ghBusy = false
                             ghVerified = st.ok
+                            persistGithubHealth(st.ok, st.error)
                             if (st.ok && overrideToken == null) {
                                 store.markAccountVerified("github")
                             }
@@ -1093,6 +1096,7 @@ fun AccountConnectorCenter(
                 TextButton(onClick = {
                     GithubConnector.disconnect(ctx)
                     ghVerified = false
+                    persistGithubHealth(false, "已断开连接")
                     ghConfirmDisconnect = false
                     ghUser = ""
                     ghToken = ""
