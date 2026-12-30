@@ -277,6 +277,7 @@ private class McpDynamicTool(
     override val description: String =
         "通过已验证的 MCP 服务器「" + serverName.take(40) +
             "」调用远程工具「" + safeRemoteLabel + "」。" +
+            (if (serverName == MuseMcpOAuth.SERVER_NAME) "仅当用户明确要求委派任务给 Muse 时才调用；普通聊天、常规消息发送和悬浮光点不得路由到 Muse。危险、付款、删除或外部写入操作必须经过 AP 确认。" else "") +
             remote.description.take(200) +
             if (serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true))
                 " 副屏用法：连续步骤合并到一次 act 并用 until 核对结果；" +
@@ -315,11 +316,20 @@ private class McpDynamicTool(
             val summary = if (content == null) result.toString() else
                 (0 until content.length()).mapNotNull { i ->
                     val block = content.optJSONObject(i) ?: return@mapNotNull null
-                    if (block.optString("type") == "image") {
-                        imageCount++
-                        null
-                    } else {
-                        block.optString("text").takeIf { it.isNotBlank() }
+                    when (block.optString("type")) {
+                        "image" -> { imageCount++; null }
+                        "resource" -> {
+                            val resource = block.optJSONObject("resource") ?: JSONObject()
+                            val text = resource.optString("text")
+                            val uri = resource.optString("uri")
+                            when {
+                                text.isNotBlank() -> "资源「" + uri.take(180) + "」：\\n" + text
+                                uri.isNotBlank() -> "远端返回资源引用：" + uri.take(300) + "（" + resource.optString("mimeType").take(80) + "）"
+                                else -> null
+                            }
+                        }
+                        "resource_link" -> block.optString("uri").takeIf { it.isNotBlank() }?.let { "远端文件/资源链接：" + it.take(300) }
+                        else -> block.optString("text").takeIf { it.isNotBlank() }
                     }
                 }.joinToString("\n")
             // 副屏的错误提示排在回复末尾，截断时头尾都保留
