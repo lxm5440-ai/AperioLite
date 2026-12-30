@@ -60,7 +60,8 @@ finally:
     ap2_gui.http_get = _old_http_get
 
 assert ap2_gui._parse_github_trending_feed('{"items":[]}') == []
-\nprint("test_gui_tools ok")
+
+print("test_gui_tools ok")
 
 
 # 手机 PC 对话必须走电脑端模型代理，并独立持久化上下文；测试不触发真实模型请求。
