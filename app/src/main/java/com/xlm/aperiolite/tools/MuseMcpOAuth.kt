@@ -72,8 +72,23 @@ object MuseMcpOAuth {
         }.getOrNull()
     }
 
+    @Synchronized
     fun saveConfig(ctx: Context, c: Config): Result {
         validate(c)?.let { return Result(false, it) }
+        val previous = loadConfig(ctx)
+        val changed = previous != null && configFingerprint(previous) != configFingerprint(c)
+        if (changed) {
+            // 地址/授权端点/Client ID/Scope 任一变化都使旧令牌失去可信上下文。
+            // 先移除旧 MCP 会话，再清理刷新令牌和未完成 PKCE，绝不拿旧令牌连新服务器。
+            if (McpManager.listServers(ctx).any { it.name == SERVER_NAME }) {
+                val removed = McpManager.removeServer(ctx, SERVER_NAME)
+                if (!removed.ok) return Result(false,
+                    "配置已变化，但旧 Muse 会话无法安全断开；请先手动断开后再保存")
+            }
+            Store.removeAsync(ctx, REFRESH_KEY)
+            Store.removeAsync(ctx, EXPIRY_KEY)
+            Store.putStringSync(ctx, PENDING_KEY, "{}")
+        }
         val saved = Store.putStringSync(ctx, CONFIG_KEY, JSONObject()
             .put("serverUrl", c.serverUrl.trim())
             .put("authorizationEndpoint", c.authorizationEndpoint.trim())
@@ -81,7 +96,10 @@ object MuseMcpOAuth {
             .put("clientId", c.clientId.trim())
             .put("scopes", c.scopes.trim())
             .put("redirectUri", REDIRECT_URI).toString())
-        return Result(saved, if (saved) "OAuth/MCP 配置已保存；尚未授权、尚未连接" else "配置保存失败")
+        return Result(saved, if (saved) {
+            if (changed) "配置已更新；旧授权已失效，请重新连接 Muse"
+            else "OAuth/MCP 配置已保存；尚未授权、尚未连接"
+        } else "配置保存失败")
     }
 
     private fun validate(c: Config): String? {
@@ -249,6 +267,16 @@ object MuseMcpOAuth {
         Store.removeAsync(ctx, EXPIRY_KEY)
         Store.removeAsync(ctx, PENDING_KEY)
         return Result(result.ok, if (result.ok) "Muse MCP 已断开；AP 模型、普通聊天和光点不受影响" else result.message)
+    }
+
+    /** Retry a real tools/list handshake without asking the user to authorize again. */
+    fun retryVerification(ctx: Context): Result {
+        val server = McpManager.listServers(ctx).firstOrNull { it.name == SERVER_NAME }
+            ?: return Result(false, "Muse 尚未取得 OAuth 令牌，请先完成浏览器授权")
+        val result = McpManager.testConnection(ctx, server.name)
+        return Result(result.ok, if (result.ok) {
+            "Muse 已重新验证，发现 ${result.toolCount} 个工具"
+        } else "Muse 验证失败：${result.error}")
     }
 
     fun status(ctx: Context): String {
