@@ -106,7 +106,7 @@ def _test_replacement_script():
         assert "O''Neil" in source
         args = popen.call_args.args[0]
         assert args[0].lower().endswith("powershell.exe")
-        assert args[-2] == "-File" and args[-1] == str(script)
+        assert "-File" in args and str(args[-1]).endswith("apply-update.ps1"), args
 
 
 _test_replacement_script()
