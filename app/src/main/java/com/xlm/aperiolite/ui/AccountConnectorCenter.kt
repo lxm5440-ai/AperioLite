@@ -1032,8 +1032,15 @@ fun AccountConnectorCenter(
                                 modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(8.dp)
                             ) { Text(if (st.clientConfigured) "OAuth 配置" else "填写 Client ID", fontSize = 11.sp) }
+                            val outlookNeedsReauth = provider == MailConnectorFacade.Provider.OUTLOOK &&
+                                (st.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
+                                    (st.state == MailConnectorFacade.HealthState.EXPIRED &&
+                                        listOf("重新授权", "Refresh Token", "invalid_grant",
+                                            "AADSTS700082", "AADSTS700084", "interaction_required")
+                                            .any { st.lastError.contains(it, ignoreCase = true) }))
                             if (st.clientConfigured &&
-                                st.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN) {
+                                (st.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN ||
+                                    outlookNeedsReauth)) {
                                 OutlinedButton(
                                     onClick = {
                                         if (provider == MailConnectorFacade.Provider.GMAIL) {
@@ -1053,7 +1060,7 @@ fun AccountConnectorCenter(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.heightIn(min = 32.dp),
                                     shape = RoundedCornerShape(8.dp)
-                                ) { Text("开始连接", fontSize = 11.sp) }
+                                ) { Text(if (outlookNeedsReauth) "重新连接" else "开始连接", fontSize = 11.sp) }
                             }
                             if (st.state == MailConnectorFacade.HealthState.CONNECTED) {
                                 OutlinedButton(
