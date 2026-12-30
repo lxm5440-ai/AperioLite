@@ -256,7 +256,7 @@ class HarnessLearnATest {
 
     @Test fun parsePickRecoversExplicitTextualFunctionCall() {
         val raw = """{"choices":[{"message":{"content":
-            "准备执行：{\\"name\\":\\"ledger\\",\\"arguments\\":{\\"amount\\":50}}"
+            "准备执行：{\"name\":\"ledger\",\"arguments\":{\"amount\":50}}"
         }}]}"""
         val pick = AutoToolRouter.parsePick(raw)
         assertTrue(pick is AutoToolRouter.Pick.Tools)
