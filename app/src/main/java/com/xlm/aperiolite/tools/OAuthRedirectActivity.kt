@@ -30,6 +30,7 @@ class OAuthRedirectActivity : Activity() {
         if (uri.scheme == "com.xlm.aperiolite" && uri.host == "oauth2redirect" && uri.path == "/mcp") {
             val error = uri.getQueryParameter("error")
             if (!error.isNullOrBlank()) {
+                MuseMcpOAuth.cancelPendingAuthorization(applicationContext)
                 finishWithMessage("Muse OAuth 授权未完成：" + error.take(100))
                 return
             }
