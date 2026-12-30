@@ -266,8 +266,14 @@ class HarnessLearnATest {
         val plain = AutoToolRouter.parsePick(
             """{"choices":[{"message":{"content":"我会使用 ledger 工具"}}]}""")
         assertEquals(AutoToolRouter.Pick.NoTool, plain)
-        val legacy = AutoToolRouter.parsePick(
-            """{"choices":[{"message":{"content":"{\\"function_call\\":{\\"name\\":\\"ledger\\",\\"arguments\\":{\\"amount\\":50}}}"}}]}""")
+        val legacyContent =
+            """{"function_call":{"name":"ledger","arguments":{"amount":50}}}"""
+        val legacyRaw = org.json.JSONObject()
+            .put("choices", org.json.JSONArray().put(
+                org.json.JSONObject().put("message",
+                    org.json.JSONObject().put("content", legacyContent))))
+            .toString()
+        val legacy = AutoToolRouter.parsePick(legacyRaw)
         assertTrue(legacy is AutoToolRouter.Pick.Tools)
         assertEquals("ledger",
             (legacy as AutoToolRouter.Pick.Tools).calls.single().first)
