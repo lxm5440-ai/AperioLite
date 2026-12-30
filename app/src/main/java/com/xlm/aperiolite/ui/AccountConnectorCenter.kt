@@ -621,9 +621,21 @@ fun AccountConnectorCenter(
                     onNotice(msg)
                     if (ok) {
                         ghToken = ""
-                        ghDetail = ""
+                        ghVerified = false
+                        ghDetail = "凭据已保存，正在自动验证连接…"
                         refreshTick++
                         onChanged()
+                        AppExecutors.launch {
+                            val checked = GithubConnector.verifyConnection(ctx)
+                            runUi {
+                                ghVerified = checked.ok
+                                ghDetail = if (checked.ok) {
+                                    "连接正常：@${checked.login}（${checked.tokenType}）"
+                                } else {
+                                    "连接暂不可用：${checked.error}"
+                                }
+                            }
+                        }
                     }
                 },
                 shape = RoundedCornerShape(10.dp),
