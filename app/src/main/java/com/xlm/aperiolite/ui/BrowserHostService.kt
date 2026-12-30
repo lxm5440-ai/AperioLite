@@ -304,6 +304,12 @@ class BrowserHostService : Service() {
         val wv = web
         if (wv != null) {
             captureAndSavePreview(force = true)
+            // Release any WebView/input focus before moving it into the invisible host.
+            wv.clearFocus()
+            runCatching {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+            }.onFailure { AppLog.swallowed("BrowserHostService.hideIme", it) }
             (wv.parent as? ViewGroup)?.removeView(wv)
             attachedContainer = null
             isAttachedToActivity = false
@@ -397,6 +403,10 @@ class BrowserHostService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
+            // Android 12+ bases FLAG_NOT_TOUCHABLE pass-through on the WINDOW alpha,
+            // not View.alpha. The old View.alpha=0f left this full-screen overlay at
+            // window alpha=1f and could block touches in other apps (e.g. Google sign-in).
+            alpha = 0f
         }
         overlayAdded = ServiceGuard.safeAddView("BrowserHostService", windowManager, container, lp)
         if (!overlayAdded) layoutOffscreen(container)
