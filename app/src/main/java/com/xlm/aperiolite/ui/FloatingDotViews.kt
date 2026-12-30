@@ -341,8 +341,8 @@ internal fun tryWakeLocalDirect(ctx: Context, clean: String): String? {
     return runCatching {
         if (PluginRegistry.manifests().isEmpty())
             BuiltinPlugins.registerAll(ctx, 145)
-        val allTools = defaultTools() +
-            PluginRegistry.activeTools()
+        val allTools = com.xlm.aperiolite.tools.McpDynamicTools.withoutMuse(defaultTools() +
+            PluginRegistry.activeTools())
         val tool = DirectRouter.route(clean, allTools)
             ?: return null
         if (gateDecision(tool, clean) !=
