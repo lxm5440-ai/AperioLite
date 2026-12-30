@@ -45,13 +45,13 @@ try:
         _calls.append(url)
         if "github.com/trending" in url:
             raise OSError("simulated official page network failure")
-        return json.dumps({"items": [{
+        return _json_trending.dumps({"items": [{
             "title": "owner/project",
             "url": "https://github.com/owner/project",
             "content_text": "A useful project"
         }]})
     ap2_gui.http_get = _fake_trending_http
-    _trending = ap2_gui.tool_github_trending()
+    import json as _json_trending\n    _trending = ap2_gui.tool_github_trending()
     assert "owner/project" in _trending, _trending
     assert "githubtrending.today" in _trending, _trending
     assert len(_calls) == 2, _calls
