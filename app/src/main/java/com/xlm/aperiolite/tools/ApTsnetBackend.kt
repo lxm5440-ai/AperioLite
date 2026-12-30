@@ -1,10 +1,12 @@
 package com.xlm.aperiolite.tools
 
 import com.xlm.aperiolite.core.AppLog
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.net.NetworkInterface
 
 /**
  * Runtime adapter connecting [MuseMcpTsnetBridge] to the compiled gomobile
@@ -12,6 +14,10 @@ import java.lang.reflect.Modifier
  *
  * Uses reflection so plain JVM unit tests still run when the AAR is absent,
  * while real Android builds call directly into the embedded Tailscale tsnet node.
+ *
+ * Before starting tsnet, feeds a snapshot from [NetworkInterface.getNetworkInterfaces]
+ * into Go's `SetInterfaces(String)` so Tailscale's `netmon` never triggers Android 11+
+ * SELinux `route ip+net: netlinkrib: permission denied`.
  */
 class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
 
@@ -32,11 +38,13 @@ class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
                 error = "未找到内置 ap_tsnet.aar（请在 CI 或本地执行 tools/build_tsnet_aar.sh 后重新构建）"
             )
         return try {
-            // gomobile's generated Java bridge may preserve Go's exported
-            // identifier casing (Start/Stop) or emit lower camel case
-            // (start/stop), depending on the binding generator version.
-            // Resolve case-insensitively and accept Go int's supported Java
-            // primitive mapping (long or int); CI javap verifies the actual AAR.
+            // Supply permitted Java network interface snapshot before tsnet.Start()
+            // to bypass Android 11+ SELinux NETLINK_ROUTE denial.
+            runCatching {
+                val setter = findBridgeMethod(cls, "setInterfaces", arrayOf(String::class.java))
+                setter?.invoke(null, snapshotNetworkInterfacesJson())
+            }.onFailure { AppLog.swallowed("ApTsnetBackend.setInterfaces", it) }
+
             val stringType = String::class.java
             val method = findBridgeMethod(
                 cls, "start",
@@ -77,6 +85,41 @@ class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
                 ?: error("ap_tsnet.aar 缺少 Stop() 方法")
             method.invoke(null)
         }.onFailure { AppLog.swallowed("ApTsnetBackend.stop", it) }
+    }
+
+    private fun snapshotNetworkInterfacesJson(): String {
+        val arr = JSONArray()
+        val enum = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+            ?: return arr.toString()
+        while (enum.hasMoreElements()) {
+            val ni = enum.nextElement() ?: continue
+            val addrs = JSONArray()
+            runCatching {
+                ni.interfaceAddresses.forEach { ia ->
+                    val host = ia.address?.hostAddress?.substringBefore('%')?.trim().orEmpty()
+                    val prefix = ia.networkPrefixLength.toInt()
+                    if (host.isNotEmpty() && prefix in 1..128) {
+                        addrs.put("$host/$prefix")
+                    }
+                }
+            }
+            val hw = runCatching {
+                ni.hardwareAddress?.joinToString(":") { "%02x".format(it) }.orEmpty()
+            }.getOrDefault("")
+            arr.put(
+                JSONObject()
+                    .put("index", ni.index)
+                    .put("mtu", ni.mtu)
+                    .put("name", ni.name.orEmpty())
+                    .put("hardwareAddr", hw)
+                    .put("up", runCatching { ni.isUp }.getOrDefault(false))
+                    .put("loopback", runCatching { ni.isLoopback }.getOrDefault(false))
+                    .put("pointToPoint", runCatching { ni.isPointToPoint }.getOrDefault(false))
+                    .put("multicast", runCatching { ni.supportsMulticast() }.getOrDefault(false))
+                    .put("addrs", addrs)
+            )
+        }
+        return arr.toString()
     }
 }
 
