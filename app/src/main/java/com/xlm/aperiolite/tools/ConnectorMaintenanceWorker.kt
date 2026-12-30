@@ -84,7 +84,7 @@ internal class ConnectorMaintenanceWorker(
         const val KEY_GITHUB_CHECKED_AT = "connector_github_health_checked_at"
         const val KEY_GITHUB_ERROR = "connector_github_health_error"
 
-        /** Idempotent: one immediate check plus a six-hour network-aware cadence. */
+        /** Idempotent: one immediate check plus a 30-minute network-aware cadence. */
         fun schedule(context: Context) {
             val app = context.applicationContext
             val constraints = Constraints.Builder()
