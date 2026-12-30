@@ -84,7 +84,7 @@ jobs:
           if (-not $iscc) { throw 'Inno Setup compiler not found in known install locations' }
           & $iscc 'pc/installer/AP电脑端.iss'
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
-          if (-not (Test-Path 'pc/dist/AP电脑端-Setup.exe')) { throw 'Installer output missing' }
+          if (-not (Test-Path 'pc/dist/AP-PC-Setup.exe')) { throw 'Installer output missing' }
       - name: Build verified PC update manifest and delta
         shell: pwsh
         env:
@@ -146,13 +146,13 @@ jobs:
           Commit: ${{ github.sha }}
           Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          This release contains the tested portable AP2-PC.exe and the AP电脑端 Windows installer.
+          This release contains the tested portable AP2-PC.exe and the AP Windows installer.
           "@
-          gh release create $tag pc/dist/AP2-PC.exe 'pc/dist/AP电脑端-Setup.exe' --repo ${{ github.repository }} --title "AP2 PC build ${{ github.run_number }}" --notes $notes --prerelease
+          gh release create $tag pc/dist/AP2-PC.exe 'pc/dist/AP-PC-Setup.exe' --repo ${{ github.repository }} --title "AP2 PC build ${{ github.run_number }}" --notes $notes --prerelease
       - uses: actions/upload-artifact@v4
         with:
           name: ap2-pc-windows
           path: |
             pc/dist/AP2-PC.exe
-            pc/dist/AP电脑端-Setup.exe
+            pc/dist/AP-PC-Setup.exe
           retention-days: 90
