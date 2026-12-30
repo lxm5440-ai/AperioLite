@@ -335,7 +335,6 @@ private class McpDynamicTool(
                 retryable = false
             ) else ToolOutcome.Success(
                 "MCP工具「" + safeRemoteLabel + "」结果：" +
-                    summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" }
                     clip(summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" },
                         (6000 - imageNote.length).coerceAtLeast(1000)) + imageNote
             )
@@ -343,7 +342,7 @@ private class McpDynamicTool(
             ToolOutcome.Failure(
                 "MCP工具调用被安全检查拒绝或执行失败：" +
                     (e.message ?: "未知错误").take(300) +
-                    "。操作可能已经执行，重试前先查看当前画面确认。"
+                    "。操作可能已经执行，重试前先查看当前画面确认。",
                 retryable = false
             )
         }
