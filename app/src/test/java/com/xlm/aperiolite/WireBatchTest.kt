@@ -284,7 +284,7 @@ class WireBatchTest {
             "登记超时", "script_register", "登记")
         assertTrue("timeout" in hint)
         assertTrue("先核对" in hint)
-        assertTrue("禁止声称已完成" in hint)
+        assertTrue("声称未验证的操作已完成" in hint)
     }
 
     @Test fun modelFirstGateWiredInQueueGate() {
