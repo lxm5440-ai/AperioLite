@@ -12044,9 +12044,9 @@ class MainActivity : ComponentActivity() {
                                     .clickable {
                                         val current = input.trim()
                                         input = if (current.isEmpty()) {
-                                            "请将接下来的任务明确委派给 Muse 执行：\\n"
+                                            "请将接下来的任务明确委派给 Muse 执行：\n"
                                         } else {
-                                            "请将以下任务明确委派给 Muse 执行：\\n" + current
+                                            "请将以下任务明确委派给 Muse 执行：\n" + current
                                         }
                                         notice = "已切换为 Muse 任务委派；发送后由 AP 判断并调用已连接的 Muse MCP 工具"
                                     }
