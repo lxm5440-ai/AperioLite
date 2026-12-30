@@ -276,6 +276,8 @@ private fun MuseMcpCard() {
             modifier = Modifier.fillMaxWidth(), minLines = 1)
         Text("回调地址固定为：${MuseMcpOAuth.REDIRECT_URI}。请在 OAuth 服务端登记此 Public Client 回调，并启用 Authorization Code + PKCE（S256）。",
             color = Color(0xFF687789), fontSize = 11.sp)
+        Text("服务端地址、授权端点、令牌端点、Client ID 和 Scope 需由 Muse 服务端提供；AP 不会猜测或伪造连接信息。",
+            color = Color(0xFF687789), fontSize = 11.sp)
         Button(
             onClick = {
                 if (busy) return@Button
@@ -338,6 +340,22 @@ private fun MuseMcpCard() {
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
         ) { Text("断开 Muse 授权") }
+        OutlinedButton(
+            onClick = {
+                if (busy) return@OutlinedButton
+                busy = true
+                scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            MuseMcpOAuth.retryVerification(context)
+                        }
+                        status = result.message
+                    } finally { busy = false }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+        ) { Text("重试连接验证 / 同步工具") }
         OutlinedButton(
             onClick = {
                 if (!busy) scope.launch {
