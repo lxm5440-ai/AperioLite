@@ -36,7 +36,9 @@ object MuseMcpOAuth {
         val tokenEndpoint: String,
         val clientId: String,
         val scopes: String,
-        val redirectUri: String = REDIRECT_URI
+        val redirectUri: String = REDIRECT_URI,
+        /** Optional RFC 8707 resource indicator for MCP servers that require audience binding. */
+        val resource: String = ""
     )
 
     data class Result(val ok: Boolean, val message: String)
@@ -67,7 +69,8 @@ object MuseMcpOAuth {
             tokenEndpoint = o.optString("tokenEndpoint"),
             clientId = o.optString("clientId"),
             scopes = o.optString("scopes"),
-            redirectUri = o.optString("redirectUri").ifBlank { REDIRECT_URI }
+            redirectUri = o.optString("redirectUri").ifBlank { REDIRECT_URI },
+            resource = o.optString("resource")
         )
         }.getOrNull()
     }
@@ -97,7 +100,8 @@ object MuseMcpOAuth {
             .put("tokenEndpoint", c.tokenEndpoint.trim())
             .put("clientId", c.clientId.trim())
             .put("scopes", c.scopes.trim())
-            .put("redirectUri", REDIRECT_URI).toString())
+            .put("redirectUri", REDIRECT_URI)
+            .put("resource", c.resource.trim()).toString())
         return Result(saved, if (saved) {
             if (changed) "配置已更新；旧授权已失效，请重新连接 Muse"
             else "OAuth/MCP 配置已保存；尚未授权、尚未连接"
@@ -118,6 +122,15 @@ object MuseMcpOAuth {
         }
         if (c.clientId.isBlank()) return "请填写 OAuth Client ID"
         if (c.scopes.isBlank()) return "请填写至少一个 OAuth Scope"
+        if (c.resource.isNotBlank()) {
+            val resource = runCatching { URI(c.resource.trim()) }.getOrNull()
+                ?: return "Resource/Audience 必须是有效 HTTPS URL"
+            if (resource.scheme != "https" || resource.host.isNullOrBlank() ||
+                resource.userInfo != null || resource.fragment != null ||
+                HostGuard.isPrivateOrLocalHost(resource.host) ||
+                HostGuard.resolvesToPrivate(resource.host))
+                return "Resource/Audience 必须是公网 HTTPS 地址"
+        }
         if (c.redirectUri != REDIRECT_URI) return "回调地址必须为 $REDIRECT_URI"
         return null
     }
@@ -148,7 +161,10 @@ object MuseMcpOAuth {
             "code_challenge" to challenge,
             "code_challenge_method" to "S256"
         )
-        val url = c.authorizationEndpoint.trim() + "?" +
+        if (c.resource.isNotBlank()) params["resource"] = c.resource.trim()
+        val authorizationEndpoint = c.authorizationEndpoint.trim()
+        val separator = if ("?" in authorizationEndpoint) "&" else "?"
+        val url = authorizationEndpoint + separator +
             params.entries.joinToString("&") { enc(it.key) + "=" + enc(it.value) }
         return Result(true, url)
     }
@@ -189,6 +205,7 @@ object MuseMcpOAuth {
             .add("grant_type", grantType)
             .add("client_id", c.clientId.trim())
             .apply {
+                if (c.resource.isNotBlank()) add("resource", c.resource.trim())
                 if (grantType == "authorization_code") {
                     add("code", credential)
                     add("redirect_uri", REDIRECT_URI)
@@ -238,7 +255,9 @@ object MuseMcpOAuth {
         if (refresh.isBlank()) throw IllegalStateException("Muse OAuth 令牌已过期，请重新授权")
         val c = loadConfig(ctx) ?: throw IllegalStateException("Muse OAuth 配置缺失，请重新配置")
         val form = FormBody.Builder().add("grant_type", "refresh_token")
-            .add("client_id", c.clientId.trim()).add("refresh_token", refresh).build()
+            .add("client_id", c.clientId.trim()).add("refresh_token", refresh)
+            .apply { if (c.resource.isNotBlank()) add("resource", c.resource.trim()) }
+            .build()
         val req = Request.Builder().url(c.tokenEndpoint.trim())
             .header("Accept", "application/json").post(form).build()
         SharedHttp.client(connectSec = 15, readSec = 30, writeSec = 15, callSec = 45)
