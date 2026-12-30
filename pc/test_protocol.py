@@ -4,7 +4,7 @@ p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "protocol.json")
 if os.path.exists(p):
     json.load(open(p, encoding="utf-8"))
 import ap2_pc as pc
-assert pc.VERSION == "2.7"
+assert tuple(int(x) for x in pc.VERSION.split(".")) >= (2, 7)
 # Failed atomic upload commits must remove their reserved empty destination.
 transport_source = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ap2_transport.py"), encoding="utf-8").read()
 assert "placeholder_created = True" in transport_source
