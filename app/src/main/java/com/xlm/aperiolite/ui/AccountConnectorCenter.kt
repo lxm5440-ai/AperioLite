@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import com.xlm.aperiolite.tools.GmailAuthorizationActivity
 import com.xlm.aperiolite.tools.MailConnectorFacade
 import com.xlm.aperiolite.tools.McpManager
+import kotlinx.coroutines.delay
 
 /**
  * 轻量、细线条、透明背景的「账号与连接器」管理中心。
@@ -340,6 +341,20 @@ fun AccountConnectorCenter(
 
     // Validate saved credentials automatically when this screen is opened.
     // The periodic worker keeps the same connections maintained when the UI is closed.
+    // Reflect worker-updated connection state while this screen remains open.
+    // This only reloads local status; it does not send additional network requests.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000L)
+            if (store.accountConfigured("github")) {
+                ghVerified = Store.liteString(
+                    ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK, "false"
+                ) == "true"
+            }
+            refreshTick++
+        }
+    }
+
     LaunchedEffect(Unit) {
         val hasGithub = store.accountConfigured("github")
         val gmailBeforeCheck = MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
