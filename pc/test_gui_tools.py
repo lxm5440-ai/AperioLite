@@ -41,6 +41,9 @@ assert ap2_gui.parse_textual_tool_calls(
 assert ap2_gui.parse_textual_tool_calls(
     '{"name":"github_trending","arguments":"not-json"}',
     {"github_trending"}) == []
+assert len(ap2_gui.parse_textual_tool_calls(
+    '{"function_call":{"name":"github_trending","arguments":"{\\"range\\":\\"daily\\"}"}}',
+    {"github_trending"})) == 1
 
 # PC 原生能力必须同时出现在模型工具表与真实分发器中，避免“模型会调用但电脑不执行”。
 for name in ("process_list", "process_info", "window_list", "browser_open",
