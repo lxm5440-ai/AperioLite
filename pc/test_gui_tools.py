@@ -51,7 +51,8 @@ try:
             "content_text": "A useful project"
         }]})
     ap2_gui.http_get = _fake_trending_http
-    import json as _json_trending\n    _trending = ap2_gui.tool_github_trending()
+    import json as _json_trending
+    _trending = ap2_gui.tool_github_trending()
     assert "owner/project" in _trending, _trending
     assert "githubtrending.today" in _trending, _trending
     assert len(_calls) == 2, _calls
