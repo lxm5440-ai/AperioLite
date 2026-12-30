@@ -22,6 +22,10 @@ class ApApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ServiceGuard.installCrashLog(this)
+        // Schedule connector health/renewal independently of opening the connector screen.
+        runCatching {
+            com.xlm.aperiolite.tools.ConnectorMaintenanceWorker.schedule(this)
+        }.onFailure { AppLog.swallowed("ConnectorMaintenanceSchedule", it) }
         runCatching {
             ContextFactEngine.attachPersistence(
                 java.io.File(filesDir, "context_facts_v1.json")
