@@ -5253,7 +5253,11 @@ class MainActivity : ComponentActivity() {
                               // 本轮成功只读后传进来，模型
                               // 硬调被摘的也进不了队列
                               toolsOverride: List<Tool>? = null) {
-                    val effTools = toolsOverride ?: tools
+                    val effTools = com.xlm.aperiolite.tools.McpDynamicTools
+                        .filterMuseForRequest(
+                            toolsOverride ?: tools,
+                            taskContextQuery
+                        )
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
