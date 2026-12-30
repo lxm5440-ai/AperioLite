@@ -1005,8 +1005,11 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
                     BuiltinPlugins.registerAll(appCtx, 145)
                 }.onFailure {
                     AppLog.swallowed("AssistPanel", it) }
-            val tools = defaultTools() +
-                PluginRegistry.activeTools()
+            val tools = com.xlm.aperiolite.tools.McpDynamicTools
+                .filterMuseForRequest(
+                    defaultTools() + PluginRegistry.activeTools(),
+                    question
+                )
             val tool = runCatching {
                 DirectRouter.route(question, tools)
                     ?: dormantDirectTool(question)
@@ -1144,8 +1147,11 @@ open class AssistPanelSession(ctx: Context) : VoiceInteractionSession(ctx) {
             runCatching {
                 BuiltinPlugins.registerAll(appCtx, 145)
             }.onFailure { AppLog.swallowed("AssistPanel", it) }
-        val allTools = defaultTools() +
-            PluginRegistry.activeTools()
+        val allTools = com.xlm.aperiolite.tools.McpDynamicTools
+            .filterMuseForRequest(
+                defaultTools() + PluginRegistry.activeTools(),
+                question
+            )
         // 新一问=新任务：只清面板 ASSIST 槽账本/指纹，
         // 不串上一问、也不清底部窗/主聊天正在跑的账
         resetToolLoopLedger(ToolLoopEntry.ASSIST)
