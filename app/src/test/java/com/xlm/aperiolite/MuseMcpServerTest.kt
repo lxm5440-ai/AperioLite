@@ -2,6 +2,7 @@ package com.xlm.aperiolite
 
 import com.xlm.aperiolite.core.NodeServer
 import com.xlm.aperiolite.tools.MuseMcpServer
+import com.xlm.aperiolite.tools.MuseMcpTsnetBridge
 import com.xlm.aperiolite.tools.MuseMcpTunnel
 import com.xlm.aperiolite.tools.Risk
 import com.xlm.aperiolite.tools.Tool
@@ -81,5 +82,19 @@ class MuseMcpServerTest {
             MuseMcpServer.redactSecret("header=$secret done", secret)
         )
         assertEquals("short=abc", MuseMcpServer.redactSecret("short=abc", "abc"))
+    }
+
+    @Test fun tsnetBridgeUsesBoundedExponentialBackoffAndResetsOnStop() {
+        assertEquals(2L, MuseMcpTsnetBridge.backoffSecondsForAttempt(0))
+        assertEquals(4L, MuseMcpTsnetBridge.backoffSecondsForAttempt(1))
+        assertEquals(8L, MuseMcpTsnetBridge.backoffSecondsForAttempt(2))
+        assertEquals(16L, MuseMcpTsnetBridge.backoffSecondsForAttempt(3))
+        assertEquals(30L, MuseMcpTsnetBridge.backoffSecondsForAttempt(4))
+        assertEquals(30L, MuseMcpTsnetBridge.backoffSecondsForAttempt(99))
+
+        MuseMcpTsnetBridge.registerBackend(null)
+        MuseMcpTsnetBridge.stop()
+        assertEquals(MuseMcpTsnetBridge.Phase.OFF, MuseMcpTsnetBridge.currentState().phase)
+        assertFalse(MuseMcpTsnetBridge.currentState().isPublicReady)
     }
 }

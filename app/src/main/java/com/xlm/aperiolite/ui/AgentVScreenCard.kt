@@ -42,6 +42,7 @@ import androidx.compose.material3.Switch
 import com.xlm.aperiolite.core.MuseMcpService
 import com.xlm.aperiolite.tools.MuseMcpServer
 import com.xlm.aperiolite.tools.MuseMcpTokenStore
+import com.xlm.aperiolite.tools.MuseMcpTsnetBridge
 import com.xlm.aperiolite.tools.MuseMcpTunnel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,7 +71,6 @@ internal fun AgentVScreenCard() {
                 configured?.url ?: AgentVScreenIntegration.DEFAULT_MCP_URL
             )
         }
-        running = probe.ok
         // An online process is not enough: re-run initialize/tools/list so
         // stale offline state is cleared and the live tool catalogue returns.
         val discovery = if (probe.ok && configured != null) {
@@ -78,6 +78,7 @@ internal fun AgentVScreenCard() {
                 McpManager.testConnection(context, configured.name)
             }
         } else null
+        running = probe.ok && (configured == null || discovery?.ok == true)
         status = when {
             installed == null -> "尚未安装 Agent-VScreen"
             !probe.ok -> "已安装，服务未运行或暂不可连接"
@@ -247,6 +248,7 @@ private fun MuseMcpCard() {
     var publicMcpUrl by remember { mutableStateOf("") }
     var tokenValue by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
+    var tsnetState by remember { mutableStateOf(MuseMcpTsnetBridge.currentState()) }
     var status by remember { mutableStateOf("正在读取 AP MCP 服务状态…") }
     var busy by remember { mutableStateOf(false) }
 
@@ -287,15 +289,38 @@ private fun MuseMcpCard() {
 
     LaunchedEffect(context) {
         refreshState(revealToken = true)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        MuseMcpTsnetBridge.setStateListener { next ->
+            mainHandler.post {
+                tsnetState = next
+                if (next.publicBaseUrl.isNotBlank()) {
+                    publicUrlInput = next.publicBaseUrl
+                    publicMcpUrl = next.mcpUrl
+                }
+                if (next.reason.isNotBlank()) {
+                    status = next.reason
+                }
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { MuseMcpTsnetBridge.setStateListener(null) }
     }
 
     val badgeText = when {
-        running && publicMcpUrl.isNotBlank() -> "运行中"
-        running -> "本地已开"
-        else -> "已关闭"
+        !running -> "已关闭"
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.CONNECTED -> "运行中"
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.STARTING -> "连接中"
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED -> "需登录"
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.RETRYING -> "重试中"
+        publicMcpUrl.isNotBlank() -> "待验证"
+        else -> "本地已开"
     }
     val badgeColor = when {
-        running -> Color(0xFF218653)
+        !running -> Color(0xFF687789)
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.CONNECTED -> Color(0xFF218653)
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED ||
+            tsnetState.phase == MuseMcpTsnetBridge.Phase.RETRYING -> Color(0xFFB26A00)
         else -> Color(0xFF687789)
     }
     val maskedToken = when {
@@ -397,6 +422,26 @@ private fun MuseMcpCard() {
 
         if (publicMcpUrl.isNotBlank()) {
             Text("完整接入地址：$publicMcpUrl", color = Color(0xFF172334), fontSize = 11.sp)
+        }
+        if (tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED && tsnetState.authUrl.isNotBlank()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(tsnetState.authUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { status = "无法打开 Tailscale 登录页：${it.message}" }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB26A00))
+                ) { Text("打开授权链接") }
+                OutlinedButton(
+                    onClick = { copyText("Tailscale 登录链接", tsnetState.authUrl) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) { Text("复制登录链接") }
+            }
         }
 
         Text("访问令牌（Bearer Token · Android Keystore 加密存储）",

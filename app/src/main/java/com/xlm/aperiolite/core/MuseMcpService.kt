@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import com.xlm.aperiolite.tools.MuseMcpServer
 import com.xlm.aperiolite.tools.MuseMcpTokenStore
+import com.xlm.aperiolite.tools.MuseMcpTsnetBridge
 import com.xlm.aperiolite.tools.MuseMcpTunnel
 
 /**
@@ -40,6 +41,7 @@ class MuseMcpService : Service() {
         if (intent?.action == ACTION_STOP) {
             ServiceGuard.guardUnit("MuseMcpService") {
                 MuseMcpTokenStore.setEnabled(this, false)
+                MuseMcpTsnetBridge.stop()
                 MuseMcpServer.stop()
             }
             ServiceGuard.stopForegroundGuarded(this, "MuseMcpService")
@@ -77,7 +79,7 @@ class MuseMcpService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         ServiceGuard.guardUnit("MuseMcpService") {
-            if (hosting && MuseMcpServer.running) MuseMcpServer.stop()
+            if (hosting && MuseMcpServer.running) { MuseMcpTsnetBridge.stop(); MuseMcpServer.stop() }
         }
         stopSelf()
         ServiceGuard.guardUnit("MuseMcpService") { super.onTaskRemoved(rootIntent) }
@@ -88,7 +90,7 @@ class MuseMcpService : Service() {
         val wasHosting = hosting
         hosting = false
         ServiceGuard.guardUnit("MuseMcpService") {
-            if (wasHosting && MuseMcpServer.running) MuseMcpServer.stop()
+            if (wasHosting && MuseMcpServer.running) { MuseMcpTsnetBridge.stop(); MuseMcpServer.stop() }
         }
         ServiceGuard.guardUnit("MuseMcpService") { super.onDestroy() }
     }
@@ -163,6 +165,7 @@ class MuseMcpService : Service() {
                 MuseMcpTokenStore.setEnabled(app, false)
                 return msg
             }
+            MuseMcpTsnetBridge.start(app, MuseMcpServer.PORT)
             val intent = Intent(app, MuseMcpService::class.java)
             val launched = runCatching {
                 if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent)
@@ -174,6 +177,7 @@ class MuseMcpService : Service() {
         fun stop(ctx: Context) {
             val app = ctx.applicationContext
             MuseMcpTokenStore.setEnabled(app, false)
+            MuseMcpTsnetBridge.stop()
             MuseMcpServer.stop()
             runCatching { app.stopService(Intent(app, MuseMcpService::class.java)) }
                 .onFailure { AppLog.swallowed("MuseMcpService", it) }
