@@ -465,9 +465,15 @@ fun AccountConnectorCenter(
                 OneTapChip(
                     title = "Gmail",
                     statusLabel = when {
+                        gmailSt.state == MailConnectorFacade.HealthState.EXPIRED &&
+                            (gmailSt.lastError.contains("已撤销") ||
+                                gmailSt.lastError.contains("无效") ||
+                                gmailSt.lastError.contains("重新授权")) -> "需要授权"
                         gmailSt.state == MailConnectorFacade.HealthState.EXPIRED -> "后台续期中"
                         gmailSt.state == MailConnectorFacade.HealthState.TOKEN_UNREADABLE ||
                             gmailSt.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN -> "需要授权"
+                        gmailSt.lastError.contains("已撤销") ||
+                            gmailSt.lastError.contains("无效") -> "需要授权"
                         gmailSt.onlineCheckedAtMs > 0L && gmailSt.lastError.isNotBlank() -> "服务暂不可用"
                         gmailSt.onlineCheckedAtMs > 0L -> "在线正常"
                         gmailSt.state == MailConnectorFacade.HealthState.CONNECTED -> "已授权"
@@ -475,7 +481,9 @@ fun AccountConnectorCenter(
                         else -> "去配置"
                     },
                     // Local authorization and current API reachability are separate states.
-                    connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED,
+                    connected = gmailSt.state == MailConnectorFacade.HealthState.CONNECTED &&
+                        !gmailSt.lastError.contains("已撤销") &&
+                        !gmailSt.lastError.contains("无效"),
                     ready = gmailReady,
                     accentColor = accentColor,
                     inkColor = inkColor,
