@@ -1033,6 +1033,13 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
         }
+        // AP 设备互连：设备聊天入口状态。PeerDevice 是本机主动配对的设备，
+        // 不把 HostDevice（只有令牌哈希、不能反向签名）伪装成可主动连接对象。
+        var peerDevices by remember { mutableStateOf(store.loadPeerDevices()) }
+        var activePeerChat by remember { mutableStateOf<PeerDevice?>(null) }
+        LaunchedEffect(settingsSection, resumeTick) {
+            if (settingsSection == "device") peerDevices = store.loadPeerDevices()
+        }
         // 设备空间：设备状态卡
         val settingsDeviceStatus: @Composable ColumnScope.() -> Unit = {
                         if (settingsSection == "device") {
@@ -1116,6 +1123,64 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
                             }
                         }
         }
+        // 已连接的 AP 手机/平板设备：必须在设备空间提供可见列表，
+        // 每台设备都有独立聊天页；此前 DeviceChatDialog 已实现但没有任何入口调用。
+        val settingsDevicePeers: @Composable ColumnScope.() -> Unit = {
+            if (settingsSection == "device") {
+                DeviceCard("已连接的设备", listOf(
+                    Color(0xFFFFFFFF), Color(0xFFF8FAFC), Color(0xFFF1F4F8)
+                )) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("设备互连会话", color = Ink, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text("每台设备单独保存聊天记录，与 AP 助手聊天互不混用",
+                                color = SubInk, fontSize = 12.sp)
+                        }
+                        Text("${peerDevices.size} 台", color = Accent,
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (peerDevices.isEmpty()) {
+                        Text("当前还没有已配对的 AP 手机/平板设备。完成设备互连配对后，会显示在这里。",
+                            color = SubInk, fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                    } else {
+                        peerDevices.sortedByDescending { it.lastSeen }.forEach { peer ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFF5F7FA))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DeviceSpaceIcon(34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(peer.name, color = Ink, fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(peer.address, color = SubInk, fontSize = 11.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (peer.lastSeen > 0L)
+                                        "最近通信：" + android.text.format.DateFormat.format(
+                                            "MM-dd HH:mm", peer.lastSeen)
+                                        else "已配对 · 尚无通信记录",
+                                        color = SubInk, fontSize = 10.sp)
+                                }
+                                Button(
+                                    onClick = { activePeerChat = peer },
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) { Text("对话") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 设备空间：只负责配对；配对成功后进入电脑控制界面。
         val settingsDevicePc: @Composable ColumnScope.() -> Unit = {
             if (settingsSection == "device") {
@@ -1189,7 +1254,18 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
             settingsPermissionsPart(scope, s)
             settingsTerminal()
             if (settingsSection == "device") AgentVScreenCard()
+            settingsDevicePeers()
             settingsDevicePc()
+            activePeerChat?.let { peer ->
+                DeviceChatDialog(
+                    store = store,
+                    peer = peer,
+                    onDismiss = {
+                        activePeerChat = null
+                        peerDevices = store.loadPeerDevices()
+                    }
+                )
+            }
             settingsScripts()
             settingsAccount()
             settingsBackup()
