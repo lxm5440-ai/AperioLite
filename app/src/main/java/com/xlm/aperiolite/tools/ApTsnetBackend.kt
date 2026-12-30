@@ -3,6 +3,8 @@ package com.xlm.aperiolite.tools
 import com.xlm.aperiolite.core.AppLog
 import org.json.JSONObject
 import java.io.File
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * Runtime adapter connecting [MuseMcpTsnetBridge] to the compiled gomobile
@@ -30,13 +32,27 @@ class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
                 error = "未找到内置 ap_tsnet.aar（请在 CI 或本地执行 tools/build_tsnet_aar.sh 后重新构建）"
             )
         return try {
-            val method = cls.getMethod(
-                "start",
-                Long::class.javaPrimitiveType,
-                String::class.java,
-                String::class.java
+            // gomobile's generated Java bridge may preserve Go's exported
+            // identifier casing (Start/Stop) or emit lower camel case
+            // (start/stop), depending on the binding generator version.
+            // Resolve case-insensitively and accept Go int's supported Java
+            // primitive mapping (long or int); CI javap verifies the actual AAR.
+            val stringType = String::class.java
+            val method = findBridgeMethod(
+                cls, "start",
+                arrayOf(Long::class.javaPrimitiveType!!, stringType, stringType)
+            ) ?: findBridgeMethod(
+                cls, "start",
+                arrayOf(Int::class.javaPrimitiveType!!, stringType, stringType)
+            ) ?: return MuseMcpTsnetBridge.Backend.StartResult(
+                false, error = "ap_tsnet.aar 缺少 Start(long/int, String, String) 方法"
             )
-            val raw = method.invoke(null, localPort.toLong(), hostname, stateDir.absolutePath) as? String
+            val portArg: Any = if (method.parameterTypes[0] == Int::class.javaPrimitiveType) {
+                localPort
+            } else {
+                localPort.toLong()
+            }
+            val raw = method.invoke(null, portArg, hostname, stateDir.absolutePath) as? String
                 ?: return MuseMcpTsnetBridge.Backend.StartResult(false, error = "tsnet 返回空结果")
             val json = JSONObject(raw)
             MuseMcpTsnetBridge.Backend.StartResult(
@@ -57,8 +73,20 @@ class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
     override fun stop() {
         val cls = bridgeClass ?: return
         runCatching {
-            val method = cls.getMethod("stop")
+            val method = findBridgeMethod(cls, "stop", emptyArray())
+                ?: error("ap_tsnet.aar 缺少 Stop() 方法")
             method.invoke(null)
         }.onFailure { AppLog.swallowed("ApTsnetBackend.stop", it) }
     }
+}
+
+/** Finds a public static gomobile bridge method without relying on identifier casing. */
+internal fun findBridgeMethod(
+    type: Class<*>,
+    exportedName: String,
+    parameterTypes: Array<Class<*>>
+): Method? = type.methods.firstOrNull { method ->
+    Modifier.isStatic(method.modifiers) &&
+        method.name.equals(exportedName, ignoreCase = true) &&
+        method.parameterTypes.contentEquals(parameterTypes)
 }
