@@ -118,7 +118,11 @@ internal object GithubConnector {
     }
 
     /** 真实调用 GitHub /user 验证连接状态、令牌类型、权限范围及剩余额度。 */
-    fun verifyConnection(ctx: Context, tokenOverride: String? = null): ConnectionStatus {
+    fun verifyConnection(
+        ctx: Context,
+        tokenOverride: String? = null,
+        allowRefreshOnUnauthorized: Boolean = true
+    ): ConnectionStatus {
         val tk = tokenOverride?.trim().takeUnless { it.isNullOrBlank() } ?: token(ctx)
         if (tk.isBlank()) {
             return ConnectionStatus(ok = false, error = "未配置 GitHub 访问令牌")
@@ -135,7 +139,7 @@ internal object GithubConnector {
                 .header("Authorization", "Bearer $tk")
                 .get().build()
             var response = executeGetWithRetry(req)
-            if (response.code == 401) {
+            if (response.code == 401 && allowRefreshOnUnauthorized) {
                 response.close()
                 // A server-rejected OAuth access token may be invalidated before
                 // its local expiry timestamp. Force one refresh attempt, then retry
@@ -315,7 +319,9 @@ internal object GithubConnector {
                         "Rotated GitHub refresh token could not be persisted"))
                     return currentToken
                 }
-                val checked = verifyConnection(ctx, result.accessToken)
+                val checked = verifyConnection(
+                    ctx, result.accessToken, allowRefreshOnUnauthorized = false
+                )
                 if (!checked.ok || checked.login.isBlank()) {
                     Store.putStringSync(ctx, "github_oauth_refresh_retry_after",
                         (System.currentTimeMillis() + 60_000L).toString())
