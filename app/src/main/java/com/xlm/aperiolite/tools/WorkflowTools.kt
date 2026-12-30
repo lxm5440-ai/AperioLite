@@ -634,8 +634,9 @@ object WorkflowTools {
         // 没停过时不动代次，不打断聊天/通话正在跑的任务。
         Stop.reset()
         val token = Stop.token()
-        val tools = (defaultTools() + PluginRegistry.activeTools())
-            .map { it.safe() }
+        val tools = McpDynamicTools.withoutMuse(
+            defaultTools() + PluginRegistry.activeTools()
+        ).map { it.safe() }
             .filter { it.nameEn !in listOf("workflow_manage", "long_task_plan",
                 "plugin_file_io") }
         val lines = mutableListOf<String>()
