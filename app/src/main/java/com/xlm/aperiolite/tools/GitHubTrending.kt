@@ -209,7 +209,8 @@ internal object GitHubTrending {
         AppLog.swallowed("GitHubTrendingFetch", e)
         ToolResult(false, "GitHub Trending 暂时无法访问；官方源和备用网页源均未取得可验证榜单。")
     }
-\n    private fun clean(raw: String): String = raw
+
+    private fun clean(raw: String): String = raw
         .replace(Regex("<[^>]+>"), " ")
         .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
         .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
