@@ -143,13 +143,18 @@ object MuseMcpOAuth {
         val state = pending.optString("state")
         val verifier = pending.optString("verifier")
         val created = pending.optLong("createdAt", 0L)
-        val valid = created > 0L && System.currentTimeMillis() >= created &&
-            System.currentTimeMillis() - created <= TTL_MS &&
-            state.isNotBlank() && verifier.isNotBlank() &&
+        val fresh = created > 0L && System.currentTimeMillis() >= created &&
+            System.currentTimeMillis() - created <= TTL_MS && verifier.isNotBlank()
+        if (!fresh) {
+            Store.putStringSync(ctx, PENDING_KEY, "{}")
+            return Result(false, "OAuth state 已过期或无效，请重新授权")
+        }
+        val stateMatches = state.isNotBlank() &&
             MessageDigest.isEqual(state.toByteArray(), returnedState.toByteArray())
+        // A forged/wrong state must not cancel a legitimate in-flight authorization.
+        if (!stateMatches) return Result(false, "OAuth state 不匹配；原授权仍有效，请等待正确回调")
         // Consume before network exchange: callback replay cannot exchange the same code twice.
         Store.putStringSync(ctx, PENDING_KEY, "{}")
-        if (!valid) return Result(false, "OAuth state 无效、已过期或已被使用，请重新授权")
         val c = loadConfig(ctx) ?: return Result(false, "OAuth 配置已不存在，请重新配置")
         if (pending.optString("configFingerprint") != configFingerprint(c))
             return Result(false, "授权期间 OAuth/MCP 配置发生变化，请重新发起授权")
