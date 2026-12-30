@@ -541,6 +541,8 @@ def parse_textual_tool_calls(content, allowed_names):
         if isinstance(value, dict):
             if isinstance(value.get("tool_calls"), list):
                 candidates.extend(value["tool_calls"])
+            if isinstance(value.get("function_call"), dict):
+                candidates.append(value["function_call"])
             if value.get("name") or value.get("function"):
                 candidates.append(value)
         for item in candidates:
