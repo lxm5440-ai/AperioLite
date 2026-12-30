@@ -35,8 +35,14 @@ import androidx.compose.ui.unit.sp
 import com.xlm.aperiolite.tools.AgentVScreenIntegration
 import com.xlm.aperiolite.tools.AgentVScreenUpdater
 import com.xlm.aperiolite.tools.McpManager
-import com.xlm.aperiolite.tools.MuseMcpOAuth
-import androidx.browser.customtabs.CustomTabsIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.material3.Switch
+import com.xlm.aperiolite.core.MuseMcpService
+import com.xlm.aperiolite.tools.MuseMcpServer
+import com.xlm.aperiolite.tools.MuseMcpTokenStore
+import com.xlm.aperiolite.tools.MuseMcpTunnel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -234,24 +240,67 @@ internal fun AgentVScreenCard() {
 private fun MuseMcpCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var serverUrl by remember { mutableStateOf("") }
-    var authUrl by remember { mutableStateOf("") }
-    var tokenUrl by remember { mutableStateOf("") }
-    var clientId by remember { mutableStateOf("") }
-    var scopes by remember { mutableStateOf("") }
-    var resource by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("正在读取 Muse 授权状态…") }
+    var enabled by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf(false) }
+    var publicUrlInput by remember { mutableStateOf("") }
+    var publicMcpUrl by remember { mutableStateOf("") }
+    var tokenValue by remember { mutableStateOf("") }
+    var showToken by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("正在读取 AP MCP 服务状态…") }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(context) {
+
+    fun copyText(label: String, value: String) {
+        if (value.isBlank()) {
+            status = "$label 为空，无法复制"
+            return
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm == null) {
+            status = "系统剪贴板不可用"
+            return
+        }
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        status = "已复制$label"
+    }
+
+    suspend fun refreshState(revealToken: Boolean = false) {
         val loaded = withContext(Dispatchers.IO) {
-            MuseMcpOAuth.loadConfig(context) to MuseMcpOAuth.status(context)
+            val st = MuseMcpTokenStore.state(context)
+            val isRunning = MuseMcpService.isRunning()
+            val tunnel = MuseMcpTunnel.status(context, isRunning)
+            val tok = if (revealToken && st.hasToken) {
+                MuseMcpTokenStore.revealOrCreate(context).orEmpty()
+            } else ""
+            Triple(st, tunnel, tok)
         }
-        loaded.first?.let {
-            serverUrl = it.serverUrl; authUrl = it.authorizationEndpoint
-            tokenUrl = it.tokenEndpoint; clientId = it.clientId
-            scopes = it.scopes; resource = it.resource
+        enabled = loaded.first.enabled
+        running = loaded.second.localRunning
+        if (publicUrlInput.isBlank() && loaded.second.publicBaseUrl.isNotBlank()) {
+            publicUrlInput = loaded.second.publicBaseUrl
         }
-        status = loaded.second
+        publicMcpUrl = loaded.second.mcpUrl
+        if (revealToken) tokenValue = loaded.third
+        else if (!loaded.first.hasToken) tokenValue = ""
+        status = loaded.second.summary
+    }
+
+    LaunchedEffect(context) {
+        refreshState(revealToken = true)
+    }
+
+    val badgeText = when {
+        running && publicMcpUrl.isNotBlank() -> "运行中"
+        running -> "本地已开"
+        else -> "已关闭"
+    }
+    val badgeColor = when {
+        running -> Color(0xFF218653)
+        else -> Color(0xFF687789)
+    }
+    val maskedToken = when {
+        tokenValue.isBlank() -> "尚未生成（开启服务或点重置令牌生成）"
+        showToken -> tokenValue
+        else -> tokenValue.take(6) + "••••••••••••" + tokenValue.takeLast(4)
     }
 
     Column(
@@ -261,115 +310,163 @@ private fun MuseMcpCard() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Text("Muse 任务代理（可选）", color = Color(0xFF172334),
-            fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(status, color = Color(0xFF687789), fontSize = 12.sp)
-        Text("只在你明确委派任务时使用远程 MCP。普通聊天、消息发送和悬浮光点始终使用 AP 自身模型；未配置或断开时不影响 AP。",
-            color = Color(0xFF687789), fontSize = 12.sp)
-        OutlinedTextField(serverUrl, { serverUrl = it }, label = { Text("远程 MCP 地址（HTTPS）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(authUrl, { authUrl = it }, label = { Text("OAuth Authorization Endpoint（HTTPS）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(tokenUrl, { tokenUrl = it }, label = { Text("OAuth Token Endpoint（HTTPS）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(clientId, { clientId = it }, label = { Text("OAuth Client ID（公开客户端，不填 Client Secret）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(scopes, { scopes = it }, label = { Text("OAuth Scopes（空格分隔）") },
-            modifier = Modifier.fillMaxWidth(), minLines = 1)
-        OutlinedTextField(resource, { resource = it },
-            label = { Text("Resource / Audience（可选，MCP 服务要求时填写）") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
-        Text("回调地址固定为：${MuseMcpOAuth.REDIRECT_URI}。请在 OAuth 服务端登记此 Public Client 回调，并启用 Authorization Code + PKCE（S256）。",
-            color = Color(0xFF687789), fontSize = 11.sp)
-        Text("服务端地址、授权端点、令牌端点、Client ID 和 Scope 需由 Muse 服务端提供；AP 不会猜测或伪造连接信息。",
-            color = Color(0xFF687789), fontSize = 11.sp)
-        Button(
-            onClick = {
-                if (busy) return@Button
-                busy = true
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
-                            serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim(),
-                            resource = resource.trim()))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("AP MCP 服务（Muse 直连令牌）", color = Color(0xFF172334),
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(status, color = badgeColor, fontSize = 12.sp)
+            }
+            Text(badgeText, color = badgeColor, fontSize = 11.sp,
+                modifier = Modifier.background(Color(0xFFF0F4F7), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("开启 AP MCP 服务", color = Color(0xFF172334),
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("默认关闭；仅监听 127.0.0.1:${MuseMcpServer.PORT}，绝不暴露 NodeServer 8765。",
+                    color = Color(0xFF687789), fontSize = 11.sp)
+            }
+            Switch(
+                checked = enabled && running,
+                enabled = !busy,
+                onCheckedChange = { turnOn ->
+                    if (busy) return@Switch
+                    busy = true
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            if (turnOn) {
+                                MuseMcpService.start(context)
+                            } else {
+                                MuseMcpService.stop(context)
+                                "AP MCP 服务已关闭，公网访问已停止"
+                            }
+                        }
+                        refreshState(revealToken = true)
+                        status = msg
+                        busy = false
                     }
-                    status = result.message
-                    busy = false
                 }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
-        ) { Text("保存 OAuth / MCP 配置") }
-        Button(
-            onClick = {
-                if (busy) return@Button
-                busy = true
-                scope.launch {
-                    try {
-                        val savedResult = withContext(Dispatchers.IO) {
-                            MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
-                                serverUrl.trim(), authUrl.trim(), tokenUrl.trim(),
-                                clientId.trim(), scopes.trim(), resource = resource.trim()))
+            )
+        }
+
+        Text("普通聊天、悬浮光点和工作流仍默认使用 AP 自身模型，仅在主聊天明确委派时才调用 Muse。危险/支付/删除/写操作必须经过 AP 本机确认。",
+            color = Color(0xFF687789), fontSize = 11.sp)
+
+        OutlinedTextField(
+            value = publicUrlInput,
+            onValueChange = { publicUrlInput = it },
+            label = { Text("公网 HTTPS MCP 地址（Tailscale Funnel）") },
+            placeholder = { Text("https://<your-node>.ts.net") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    if (busy) return@Button
+                    busy = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            MuseMcpTunnel.savePublicUrl(context, publicUrlInput)
                         }
-                        if (!savedResult.ok) {
-                            status = savedResult.message
-                            return@launch
+                        refreshState(revealToken = false)
+                        status = res.second
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
+            ) { Text("保存地址") }
+            OutlinedButton(
+                onClick = {
+                    val urlToCopy = publicMcpUrl.ifBlank { MuseMcpTunnel.mcpUrlFor(publicUrlInput) }
+                    copyText("公网 MCP 地址", urlToCopy)
+                },
+                enabled = !busy && (publicMcpUrl.isNotBlank() || publicUrlInput.isNotBlank()),
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("复制地址") }
+        }
+
+        if (publicMcpUrl.isNotBlank()) {
+            Text("完整接入地址：$publicMcpUrl", color = Color(0xFF172334), fontSize = 11.sp)
+        }
+
+        Text("访问令牌（Bearer Token · Android Keystore 加密存储）",
+            color = Color(0xFF172334), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(maskedToken, color = Color(0xFF44546A), fontSize = 12.sp,
+            modifier = Modifier.fillMaxWidth()
+                .background(Color(0xFFF4F6F9), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { showToken = !showToken },
+                enabled = !busy && tokenValue.isNotBlank(),
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text(if (showToken) "隐藏令牌" else "显示令牌") }
+            OutlinedButton(
+                onClick = { copyText("访问令牌", tokenValue) },
+                enabled = !busy && tokenValue.isNotBlank(),
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("复制令牌") }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    if (busy) return@OutlinedButton
+                    busy = true
+                    scope.launch {
+                        val newTok = withContext(Dispatchers.IO) {
+                            MuseMcpTokenStore.rotate(context)
                         }
-                        val auth = withContext(Dispatchers.IO) {
-                            MuseMcpOAuth.beginAuthorization(context)
+                        if (newTok != null) {
+                            tokenValue = newTok
+                            showToken = true
+                            status = "令牌已重置，旧令牌已立即失效"
+                        } else {
+                            status = "令牌重置失败，请稍后重试"
                         }
-                        if (!auth.ok) status = auth.message
-                        else {
-                            status = "正在打开 OAuth 授权页面…"
-                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(auth.message))
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("重置令牌") }
+            OutlinedButton(
+                onClick = {
+                    if (busy) return@OutlinedButton
+                    busy = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            MuseMcpService.stop(context)
+                            MuseMcpTokenStore.disableAndRevoke(context)
                         }
-                    } catch (e: Exception) {
-                        status = "无法启动授权：" + (e.message ?: e.javaClass.simpleName).take(120)
-                    } finally { busy = false }
-                }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2878D0))
-        ) { Text(if (busy) "处理中…" else "连接 Muse（浏览器 OAuth 授权）") }
+                        tokenValue = ""
+                        showToken = false
+                        refreshState(revealToken = false)
+                        status = "服务已关闭并撤销令牌"
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("关闭并撤销") }
+        }
+
         OutlinedButton(
-            onClick = {
-                if (busy) return@OutlinedButton
-                busy = true
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) { MuseMcpOAuth.disconnect(context) }
-                    status = result.message
-                    busy = false
-                }
-            },
+            onClick = { copyText("Tailscale Funnel 命令", MuseMcpTunnel.funnelCommand()) },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
-        ) { Text("断开 Muse 授权") }
-        OutlinedButton(
-            onClick = {
-                if (busy) return@OutlinedButton
-                busy = true
-                scope.launch {
-                    try {
-                        val result = withContext(Dispatchers.IO) {
-                            MuseMcpOAuth.retryVerification(context)
-                        }
-                        status = result.message
-                    } finally { busy = false }
-                }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
-        ) { Text("重试连接验证 / 同步工具") }
-        OutlinedButton(
-            onClick = {
-                if (!busy) scope.launch {
-                    status = withContext(Dispatchers.IO) { MuseMcpOAuth.status(context) }
-                }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
-        ) { Text("刷新连接状态") }
+        ) { Text("复制隧道命令（仅转发到 ${MuseMcpServer.PORT}）") }
+        Text("隧道命令：${MuseMcpTunnel.funnelCommand()}。如需检测公网连通性，请先在 Tailscale 中启用 HTTPS Funnel。",
+            color = Color(0xFF687789), fontSize = 11.sp)
     }
 }

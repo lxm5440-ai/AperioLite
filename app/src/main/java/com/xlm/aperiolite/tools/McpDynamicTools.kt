@@ -36,13 +36,13 @@ internal object McpDynamicTools {
             "请将接下来的任务明确委派给Muse执行"
         ).any { it in normalized }
         return tools.filterNot { tool ->
-            tool.name.contains(MuseMcpOAuth.SERVER_NAME) && !explicit
+            tool.name.contains(MuseMcpTokenStore.SERVER_NAME) && !explicit
         }
     }
 
     /** 非主聊天入口（光点/唤醒）始终不暴露 Muse，保证 AP 自身模型默认行为。 */
     internal fun withoutMuse(tools: List<Tool>): List<Tool> =
-        tools.filterNot { it.name.contains(MuseMcpOAuth.SERVER_NAME) }
+        tools.filterNot { it.name.contains(MuseMcpTokenStore.SERVER_NAME) }
 
     @Synchronized
     fun clear() {
@@ -304,7 +304,7 @@ private class McpDynamicTool(
     override val description: String =
         "通过已验证的 MCP 服务器「" + serverName.take(40) +
             "」调用远程工具「" + safeRemoteLabel + "」。" +
-            (if (serverName == MuseMcpOAuth.SERVER_NAME) "仅当用户明确要求委派任务给 Muse 时才调用；普通聊天、常规消息发送和悬浮光点不得路由到 Muse。危险、付款、删除或外部写入操作必须经过 AP 确认。" else "") +
+            (if (serverName == MuseMcpTokenStore.SERVER_NAME) "仅当用户明确要求委派任务给 Muse 时才调用；普通聊天、常规消息发送和悬浮光点不得路由到 Muse。危险、付款、删除或外部写入操作必须经过 AP 确认。" else "") +
             remote.description.take(200) +
             if (serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true))
                 " 副屏用法：连续步骤合并到一次 act 并用 until 核对结果；" +

@@ -16,6 +16,8 @@ import java.security.SecureRandom
  * accepted credential synchronously.
  */
 object MuseMcpTokenStore {
+    const val SERVER_NAME = "Muse任务代理"
+    const val DEFAULT_PORT = 18790
     private const val TOKEN_KEY = "ap2_muse_mcp_bearer_enc"
     private const val ENABLED_KEY = "ap2_muse_mcp_service_enabled"
     private const val TOKEN_BYTES = 32
@@ -49,11 +51,11 @@ object MuseMcpTokenStore {
         return token
     }
 
-    /** Disabled by default. Enabling without a valid stored token is rejected. */
+    /** Disabled by default. Enabling without a valid stored token is rejected. Sync commit stops in-flight auth immediately. */
     @Synchronized
     fun setEnabled(context: Context, enabled: Boolean): Boolean {
         if (enabled && readToken(context) == null) return false
-        return Store.putBoolAsync(context, ENABLED_KEY, enabled)
+        return Store.editSync(context) { it.putBoolean(ENABLED_KEY, enabled) }
     }
 
     /** Constant-time bearer comparison; disabled service never authenticates. */
@@ -68,11 +70,10 @@ object MuseMcpTokenStore {
 
     @Synchronized
     fun disableAndRevoke(context: Context): Boolean {
-        val saved = Store.editSync(context) {
+        return Store.editSync(context) {
             it.putBoolean(ENABLED_KEY, false)
             it.remove(TOKEN_KEY)
         }
-        return saved
     }
 
     private fun readToken(context: Context): String? {

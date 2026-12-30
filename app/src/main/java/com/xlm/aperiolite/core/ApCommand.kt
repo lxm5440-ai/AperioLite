@@ -319,6 +319,8 @@ object ApCommand {
     private const val CONFIRM_TTL_MS = 10 * 60_000L
     /** 界面层注册：新待确认立刻弹窗（后台线程回调，界面切主线程）。 */
     @Volatile var onPendingConfirm: ((PendingConfirm) -> Unit)? = null
+    /** 外部 MCP 确认结果回调：(confirmId, ok, message)。 */
+    @Volatile var onExternalConfirmResolved: ((String, Boolean, String) -> Unit)? = null
 
     private fun loadConfirms(ctx: Context): MutableList<PendingConfirm> {
         val raw = ctx.applicationContext
@@ -363,6 +365,18 @@ object ApCommand {
         val list = loadConfirms(ctx)
         saveConfirms(ctx, list)
         return list
+    }
+
+    /** 供独立 MCP 服务提交需本机确认的操作；返回确认单 ID。 */
+    fun enqueueExternalConfirm(
+        ctx: Context,
+        taskId: String,
+        tool: com.xlm.aperiolite.tools.Tool,
+        text: String
+    ): String {
+        val confirmId = "$taskId#0"
+        enqueueConfirm(ctx.applicationContext, taskId, 0, tool, text)
+        return confirmId
     }
 
     /** 需确认指令送达：落盘 + 通知 + 界面回调弹窗。
@@ -508,6 +522,10 @@ object ApCommand {
                         Stop.token())
                     ok = r.ok; text = r.text
                 }
+            }
+            if (c.taskId.startsWith("mcp_")) {
+                runCatching { onExternalConfirmResolved?.invoke(c.id, ok, text) }
+                    .onFailure { AppLog.swallowed("ApCommand.mcpConfirm", it) }
             }
             updateConfirmReceipt(store, c, ran, ok, text, started)
             if (ran) store.markCommandExecuted(c.taskId)

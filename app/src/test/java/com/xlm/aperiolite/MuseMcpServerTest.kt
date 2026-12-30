@@ -1,0 +1,63 @@
+package com.xlm.aperiolite
+
+import com.xlm.aperiolite.core.NodeServer
+import com.xlm.aperiolite.tools.MuseMcpServer
+import com.xlm.aperiolite.tools.MuseMcpTunnel
+import com.xlm.aperiolite.tools.Risk
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolResult
+import android.content.Context
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MuseMcpServerTest {
+
+    private fun stubTool(nameEn: String, name: String, risk: Risk) = object : Tool {
+        override val name = name
+        override val nameEn = nameEn
+        override val description = ""
+        override val paramsSchema = """{"type":"object","properties":{}}"""
+        override val risk = risk
+        override fun match(text: String) = false
+        override fun describe(text: String) = name
+        override fun run(ctx: Context, text: String) = ToolResult(true, "ok")
+    }
+
+    @Test fun bearerHeaderParserExtractsValidTokenOnly() {
+        assertEquals("abc123", MuseMcpServer.extractBearerToken("Bearer abc123"))
+        assertEquals("abc123", MuseMcpServer.extractBearerToken("bearer   abc123  "))
+        assertNull(MuseMcpServer.extractBearerToken(null))
+        assertNull(MuseMcpServer.extractBearerToken(""))
+        assertNull(MuseMcpServer.extractBearerToken("Basic abc123"))
+        assertNull(MuseMcpServer.extractBearerToken("Bearer "))
+    }
+
+    @Test fun tunnelRejectsHttpPrivateHostsAndPort8765() {
+        assertNotNull(MuseMcpTunnel.validatePublicUrl("http://example.ts.net"))
+        assertNotNull(MuseMcpTunnel.validatePublicUrl("https://127.0.0.1:18790"))
+        assertNotNull(MuseMcpTunnel.validatePublicUrl("https://192.168.1.10:18790"))
+        assertNotNull(MuseMcpTunnel.validatePublicUrl("https://example.ts.net:${NodeServer.PORT}"))
+        assertNull(MuseMcpTunnel.validatePublicUrl("https://phone.tail1234.ts.net"))
+        assertEquals(
+            "https://phone.tail1234.ts.net/mcp",
+            MuseMcpTunnel.mcpUrlFor("https://phone.tail1234.ts.net/")
+        )
+        assertTrue(MuseMcpTunnel.funnelCommand().contains("127.0.0.1:${MuseMcpServer.PORT}"))
+        assertFalse(MuseMcpTunnel.funnelCommand().contains("${NodeServer.PORT}"))
+    }
+
+    @Test fun writeAndDangerousToolsRequireLocalConfirmation() {
+        val confirmTool = stubTool("file_delete", "删除文件", Risk.CONFIRM)
+        val safeReadTool = stubTool("device_battery", "查看电量", Risk.SAFE)
+        val safeNameWithPayArg = stubTool("browser_open", "打开网页", Risk.SAFE)
+
+        assertTrue(MuseMcpServer.requiresLocalConfirmation(confirmTool, ""))
+        assertFalse(MuseMcpServer.requiresLocalConfirmation(safeReadTool, ""))
+        assertTrue(MuseMcpServer.requiresLocalConfirmation(safeNameWithPayArg, "确认付款 99 元"))
+        assertTrue(MuseMcpServer.requiresLocalConfirmation(safeReadTool, "删除文件 /sdcard/test"))
+    }
+}
