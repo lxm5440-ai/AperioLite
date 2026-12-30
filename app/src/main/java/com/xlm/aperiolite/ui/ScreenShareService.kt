@@ -256,6 +256,9 @@ class ScreenShareService : Service() {
                 gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
                 x = 0
                 y = 0
+                // Android 12+ only permits touch-through for untrusted overlays when
+                // the WINDOW alpha is within the system obscuring-opacity limit.
+                alpha = 0.79f
             }
             wm.addView(view, lp)
             topGlowView = view
