@@ -41,7 +41,25 @@ object MuseMcpOAuth {
 
     data class Result(val ok: Boolean, val message: String)
 
-    fun loadConfig(ctx: Context): Config? = runCatching {
+    private fun invalidateLegacyPairing(ctx: Context) {
+        if (Store.liteBool(ctx, "ap1_muse_legacy_pairing_invalidated", false)) return
+        val store = Store(ctx)
+        // Legacy pairing material is never migrated into OAuth. Remove old secrets and queue
+        // identifiers so the retired relay cannot silently continue as the new authorization.
+        store.museRelaySecret = ""
+        store.museRelayEndpoint = ""
+        store.museRelayQueue = ""
+        store.museRelayUser = ""
+        store.museRelayToken = ""
+        store.museRelayLastSync = 0L
+        store.museRelayLastProbe = 0L
+        store.museRelayStatus = "旧版配对已作废"
+        Store.putStringSync(ctx, "ap1_muse_legacy_pairing_invalidated", "true")
+    }
+
+    fun loadConfig(ctx: Context): Config? {
+        invalidateLegacyPairing(ctx)
+        return runCatching {
         val o = JSONObject(Store.liteString(ctx, CONFIG_KEY, "{}").orEmpty())
         Config(
             serverUrl = o.optString("serverUrl"),
@@ -51,7 +69,8 @@ object MuseMcpOAuth {
             scopes = o.optString("scopes"),
             redirectUri = o.optString("redirectUri").ifBlank { REDIRECT_URI }
         )
-    }.getOrNull()
+        }.getOrNull()
+    }
 
     fun saveConfig(ctx: Context, c: Config): Result {
         validate(c)?.let { return Result(false, it) }
