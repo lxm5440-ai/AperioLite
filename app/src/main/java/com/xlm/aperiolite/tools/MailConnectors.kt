@@ -113,7 +113,8 @@ object MailConnectorFacade {
     )
 
     private const val STORE_KEY = "ap1_mail_oauth_records"
-    private const val TOKEN_SKEW_MS = 30L * 60L * 1000L
+    private const val TOKEN_SKEW_MS = 60_000L
+    private const val PROACTIVE_REFRESH_SKEW_MS = 30L * 60L * 1000L
     private const val PENDING_AUTH_TTL_MS = 10 * 60 * 1000L
 
     data class PendingAuthorization(val config: OAuthConfig, val codeVerifier: String)
@@ -834,7 +835,7 @@ object MailConnectorFacade {
         val record = loadRecord(ctx, Provider.GMAIL)
         val now = System.currentTimeMillis()
         val expiresAt = record.optLong("expiresAtMs", 0L)
-        if (!force && expiresAt > now + TOKEN_SKEW_MS) return true
+        if (!force && expiresAt > now + PROACTIVE_REFRESH_SKEW_MS) return true
         val config = getConfig(ctx, Provider.GMAIL) ?: return false
         val scopes = config.scopes
             .filter { it.startsWith("https://www.googleapis.com/auth/gmail.") }
@@ -906,7 +907,10 @@ object MailConnectorFacade {
 
     private fun readValidAccessToken(ctx: Context, provider: Provider): String? {
         var st = status(ctx, provider)
-        if (st.state == HealthState.EXPIRED) {
+        val proactiveGmailRefresh = provider == Provider.GMAIL &&
+            st.expiresAtMs > 0L &&
+            st.expiresAtMs <= System.currentTimeMillis() + PROACTIVE_REFRESH_SKEW_MS
+        if (st.state == HealthState.EXPIRED || proactiveGmailRefresh) {
             val (refreshed, _) = refreshAccessToken(ctx, provider)
             val recovered = refreshed ||
                 (provider == Provider.GMAIL && refreshGmailAccessTokenSilently(ctx))
