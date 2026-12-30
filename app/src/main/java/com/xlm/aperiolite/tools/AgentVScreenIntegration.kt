@@ -63,13 +63,25 @@ internal object AgentVScreenIntegration {
         if (cleanToken.isBlank()) {
             return McpManager.McpOpResult(false, "缺少 Agent-VScreen 接入令牌；请从副屏 App 的「接入」创建本机 Agent 令牌。")
         }
-        val cleanUrl = url.trim().ifBlank { DEFAULT_MCP_URL }
+        var cleanUrl = url.trim().ifBlank { DEFAULT_MCP_URL }
         val urlError = McpManager.validateUrl(cleanUrl, hasToken = true)
         if (urlError != null || !isLoopbackMcpUrl(cleanUrl)) {
             return McpManager.McpOpResult(false,
                 urlError ?: "副屏适配仅接受本机回环地址（127.0.0.1/localhost），未发送令牌。")
         }
-        val state = verifyInstance(cleanUrl, cleanToken)
+        var state = verifyInstance(cleanUrl, cleanToken)
+        // 默认端口被占时副屏会顺延到 18766..18774；逐个用令牌挑战确认身份
+        if (!state.ok && cleanUrl == DEFAULT_MCP_URL) {
+            for (port in 18766..18774) {
+                val candidate = "http://127.0.0.1:$port/mcp"
+                val next = verifyInstance(candidate, cleanToken)
+                if (next.ok) {
+                    cleanUrl = candidate
+                    state = next
+                    break
+                }
+            }
+        }
         if (!state.ok) return McpManager.McpOpResult(
             false,
             state.detail + "。已在发送 MCP Bearer 令牌前停止连接。"

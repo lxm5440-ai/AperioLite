@@ -277,7 +277,11 @@ private class McpDynamicTool(
     override val description: String =
         "通过已验证的 MCP 服务器「" + serverName.take(40) +
             "」调用远程工具「" + safeRemoteLabel + "」。" +
-            remote.description.take(200)
+            remote.description.take(200) +
+            if (serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true))
+                " 副屏用法：连续步骤合并到一次 act 并用 until 核对结果；" +
+                    "超时或结果不明先看一眼画面，不要直接重做；任务完成后执行 done 释放副屏。"
+            else ""
     override val paramsSchema: String =
         McpDynamicTools.safeInputSchema(remote.inputSchemaJson)
     override val risk: Risk =
@@ -318,22 +322,28 @@ private class McpDynamicTool(
                         block.optString("text").takeIf { it.isNotBlank() }
                     }
                 }.joinToString("\n")
+            // 副屏的错误提示排在回复末尾，截断时头尾都保留
+            fun clip(s: String, max: Int): String =
+                if (s.length <= max) s
+                else s.take(max * 6 / 10) + "\n…（中间省略）…\n" + s.takeLast(max * 4 / 10 - 12)
             val imageNote = if (imageCount > 0) {
                 "\n（另附 $imageCount 张图片；当前工具通道仅向模型传递文字，请优先依据上方【状态】与【屏幕文字】判断）"
             } else ""
             if (result.optBoolean("isError")) ToolOutcome.Failure(
                 "MCP工具「" + safeRemoteLabel + "」执行失败：" +
-                    summary.ifBlank { "远端返回错误" }.take(5000) + imageNote,
+                    clip(summary.ifBlank { "远端返回错误" }, 5000) + imageNote,
                 retryable = false
             ) else ToolOutcome.Success(
                 "MCP工具「" + safeRemoteLabel + "」结果：" +
                     summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" }
-                        .take((6000 - imageNote.length).coerceAtLeast(1000)) + imageNote
+                    clip(summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" },
+                        (6000 - imageNote.length).coerceAtLeast(1000)) + imageNote
             )
         } catch (e: Exception) {
             ToolOutcome.Failure(
                 "MCP工具调用被安全检查拒绝或执行失败：" +
-                    (e.message ?: "未知错误").take(300),
+                    (e.message ?: "未知错误").take(300) +
+                    "。操作可能已经执行，重试前先查看当前画面确认。"
                 retryable = false
             )
         }

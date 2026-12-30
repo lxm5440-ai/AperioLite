@@ -1508,6 +1508,17 @@ private fun changeReviewTool() = Ap1Tool(
 /* ================= MCP 客户端（streamable HTTP） ================= */
 
 internal object McpClient {
+    private class McpHttpError(val code: Int, message: String) : IllegalStateException(message)
+
+    /** 只有确认服务端没执行过，tools/call 才允许重发：会话失效(400/404)或根本没连上。 */
+    private fun safeToResend(method: String, e: Throwable?): Boolean =
+        method != "tools/call" || e is java.net.ConnectException ||
+            (e is McpHttpError && (e.code == 400 || e.code == 404))
+
+    private fun isLoopbackUrl(url: String): Boolean = runCatching {
+        java.net.URI(url).host?.lowercase() in setOf("127.0.0.1", "localhost", "::1")
+    }.getOrDefault(false)
+
     data class Server(
         val name: String, val url: String,
         val tokenEnc: String, val enabled: Boolean)
@@ -1572,8 +1583,11 @@ internal object McpClient {
             .header("Content-Type", "application/json")
             .post(body.toString()
                 .toRequestBody("application/json".toMediaType()))
-        val http = SharedHttp.client(connectSec = 10, readSec = 60,
-            writeSec = 15, callSec = 90)
+        // 本机副屏的长步骤（wait/ask）可能超过一分钟；过早超时会变成“结果未知”
+        val longCall = method == "tools/call" && isLoopbackUrl(server.url)
+        val http = SharedHttp.client(connectSec = if (longCall) 3 else 10,
+            readSec = if (longCall) 150 else 60,
+            writeSec = 15, callSec = if (longCall) 180 else 90)
         val call = http.newCall(builder.build())
         val unlisten = Stop.addListener { runCatching { call.cancel() }.onFailure { AppLog.swallowed("Ap1PackTools", it) } }
         try {
@@ -1678,6 +1692,7 @@ internal object McpClient {
                 }
                 if (fast.isSuccess) return fast.getOrThrow()
                 sessionCache.remove(cacheKey)
+                if (!safeToResend(method, fast.exceptionOrNull())) throw fast.exceptionOrNull()!!
             }
         }
         val initParams = JSONObject()
