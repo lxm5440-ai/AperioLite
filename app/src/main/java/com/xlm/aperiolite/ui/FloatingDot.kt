@@ -1707,7 +1707,7 @@ class FloatingDotService : Service() {
             if (PluginRegistry.manifests().isEmpty()) {
                 runCatching { BuiltinPlugins.registerAll(this, 145) }.onFailure { AppLog.swallowed("FloatingDot", it) }
             }
-            val allTools = defaultTools() + PluginRegistry.activeTools()
+            val allTools = com.xlm.aperiolite.tools.McpDynamicTools.withoutMuse(defaultTools() + PluginRegistry.activeTools())
             val directAll = runCatching {
                 DirectRouter.routeAll(clean, allTools)
             }.getOrDefault(emptyList())
