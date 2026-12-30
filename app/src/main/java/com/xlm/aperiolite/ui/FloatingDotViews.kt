@@ -524,8 +524,10 @@ private fun extractTextualWakeToolCalls(content: String): List<Pair<String, Stri
                 if (out.size >= 8) break
             }
         } else {
-            val name = obj.optString("name").trim()
-            val args = obj.opt("arguments")
+            // 兼容旧版 OpenAI function_call（非 tool_calls 数组）。
+            val fn = obj.optJSONObject("function_call") ?: obj
+            val name = fn.optString("name").trim()
+            val args = fn.opt("arguments")
             val argsJson = when (args) {
                 is JSONObject -> args.toString()
                 is String -> args
