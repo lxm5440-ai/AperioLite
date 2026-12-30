@@ -62,6 +62,25 @@ internal class ConnectorMaintenanceWorker(
             }
         }
 
+        // Outlook uses a conventional OAuth refresh token rather than Google's
+        // Play-services silent authorization. Renew it before expiry as part of
+        // the same background maintenance cycle; do not require opening its page.
+        val outlook = MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.OUTLOOK)
+        val outlookNeedsRefresh = outlook.clientConfigured &&
+            outlook.expiresAtMs > 0L &&
+            outlook.expiresAtMs <= System.currentTimeMillis() + 30L * 60L * 1000L
+        if (outlookNeedsRefresh || outlook.state == MailConnectorFacade.HealthState.EXPIRED) {
+            runCatching {
+                val result = MailConnectorFacade.refreshAccessToken(
+                    ctx, MailConnectorFacade.Provider.OUTLOOK
+                )
+                if (!result.first && isTransient(result.second)) transientFailure = true
+            }.onFailure {
+                transientFailure = true
+                AppLog.swallowed("ConnectorMaintenanceOutlook", it)
+            }
+        }
+
         // A failed check is never recorded as connected. WorkManager retries
         // transient failures with backoff; permanent authorization failures
         // remain visible and are retried on the next periodic maintenance run.
