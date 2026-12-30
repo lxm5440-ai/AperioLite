@@ -461,11 +461,29 @@ private fun MuseMcpCard() {
             ) { Text("关闭并撤销") }
         }
 
-        OutlinedButton(
-            onClick = { copyText("Tailscale Funnel 命令", MuseMcpTunnel.funnelCommand()) },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
-        ) { Text("复制隧道命令（仅转发到 ${MuseMcpServer.PORT}）") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { copyText("Tailscale Funnel 命令", MuseMcpTunnel.funnelCommand()) },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("复制隧道命令") }
+            OutlinedButton(
+                onClick = {
+                    if (busy) return@OutlinedButton
+                    busy = true
+                    status = "正在检测本地与公网连通性…"
+                    scope.launch {
+                        val probe = withContext(Dispatchers.IO) {
+                            MuseMcpTunnel.probeBoth(publicUrlInput)
+                        }
+                        status = probe.summary
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp)
+            ) { Text("检测连通性") }
+        }
         Text("隧道命令：${MuseMcpTunnel.funnelCommand()}。如需检测公网连通性，请先在 Tailscale 中启用 HTTPS Funnel。",
             color = Color(0xFF687789), fontSize = 11.sp)
     }

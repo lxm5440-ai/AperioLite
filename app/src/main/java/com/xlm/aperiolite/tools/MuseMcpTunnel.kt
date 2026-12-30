@@ -14,7 +14,8 @@ import java.net.URI
  * Android's official Tailscale app does not expose a public CLI to third-party
  * apps, so this module manages the validated public HTTPS endpoint, generates
  * the exact Funnel forwarding command restricted to the standalone MCP port
- * (18790 — never NodeServer's 8765), and probes local/public liveness.
+ * (18790 — never NodeServer's 8765), and probes local/public liveness without
+ * following redirects.
  */
 object MuseMcpTunnel {
     private const val PUBLIC_URL_KEY = "ap2_muse_mcp_public_url"
@@ -28,6 +29,12 @@ object MuseMcpTunnel {
         val mcpUrl: String,
         val localRunning: Boolean,
         val tunnelConfigured: Boolean,
+        val summary: String
+    )
+
+    data class ProbeResult(
+        val localOk: Boolean,
+        val publicOk: Boolean?,
         val summary: String
     )
 
@@ -85,25 +92,61 @@ object MuseMcpTunnel {
     }
 
     fun probeLocalHealth(): Boolean = runCatching {
+        val client = SharedHttp.client(connectSec = 2, readSec = 3, writeSec = 2, callSec = 4)
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
         val req = Request.Builder()
             .url("${localBaseUrl()}$HEALTH_PATH")
             .get()
             .build()
-        SharedHttp.client(connectSec = 2, readSec = 3, writeSec = 2, callSec = 4)
-            .newCall(req).execute().use { it.isSuccessful }
+        client.newCall(req).execute().use { it.isSuccessful }
     }.getOrDefault(false)
 
+    /** Disables redirects so HTTPS->HTTP or internal-host redirects fail loudly instead of passing. */
     fun probePublicReachability(baseUrl: String): Boolean {
         val url = normalizePublicBaseUrl(baseUrl)
         if (url.isBlank() || validatePublicUrl(url) != null) return false
         return runCatching {
+            val client = SharedHttp.client(connectSec = 4, readSec = 5, writeSec = 4, callSec = 6)
+                .newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
             val req = Request.Builder()
                 .url("$url$HEALTH_PATH")
                 .get()
                 .build()
-            SharedHttp.client(connectSec = 4, readSec = 5, writeSec = 4, callSec = 6)
-                .newCall(req).execute().use { it.isSuccessful }
+            client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    fun probeBoth(rawPublicUrl: String): ProbeResult {
+        val localOk = probeLocalHealth()
+        val trimmed = rawPublicUrl.trim()
+        if (trimmed.isEmpty()) {
+            return ProbeResult(
+                localOk = localOk,
+                publicOk = null,
+                summary = if (localOk) {
+                    "本地 MCP（$LOCAL_HOST:$LOCAL_PORT）连通正常；尚未填写公网 HTTPS 地址"
+                } else {
+                    "本地 MCP（$LOCAL_HOST:$LOCAL_PORT）未响应，请先开启服务"
+                }
+            )
+        }
+        val err = validatePublicUrl(trimmed)
+        if (err != null) {
+            return ProbeResult(localOk = localOk, publicOk = false, summary = err)
+        }
+        val publicOk = probePublicReachability(trimmed)
+        val summary = when {
+            !localOk -> "本地 MCP（$LOCAL_HOST:$LOCAL_PORT）未响应，公网隧道也无法正常工作"
+            publicOk -> "检测通过 · 本地与公网 HTTPS 入口均连通正常"
+            else -> "本地 MCP 正常，但公网 HTTPS 入口暂不可达（请检查 Tailscale Funnel）"
+        }
+        return ProbeResult(localOk = localOk, publicOk = publicOk, summary = summary)
     }
 
     fun status(context: Context, localRunning: Boolean): Status {

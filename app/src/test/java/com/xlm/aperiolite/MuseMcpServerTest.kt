@@ -60,4 +60,26 @@ class MuseMcpServerTest {
         assertTrue(MuseMcpServer.requiresLocalConfirmation(safeNameWithPayArg, "确认付款 99 元"))
         assertTrue(MuseMcpServer.requiresLocalConfirmation(safeReadTool, "删除文件 /sdcard/test"))
     }
+
+    @Test fun authFailureRateLimitTriggersAndExpires() {
+        MuseMcpServer.resetAuthRateLimit()
+        val base = 1_000_000L
+        repeat(14) {
+            MuseMcpServer.recordAuthFailure(base + it * 100L)
+            assertFalse(MuseMcpServer.isAuthRateLimited(base + it * 100L))
+        }
+        MuseMcpServer.recordAuthFailure(base + 2_000L)
+        assertTrue(MuseMcpServer.isAuthRateLimited(base + 2_000L))
+        assertFalse(MuseMcpServer.isAuthRateLimited(base + 65_000L))
+        MuseMcpServer.resetAuthRateLimit()
+    }
+
+    @Test fun toolOutputsRedactActiveBearerToken() {
+        val secret = "tok_1234567890abcdefghijklmnopqrstuvwxyz"
+        assertEquals(
+            "header=[REDACTED] done",
+            MuseMcpServer.redactSecret("header=$secret done", secret)
+        )
+        assertEquals("short=abc", MuseMcpServer.redactSecret("short=abc", "abc"))
+    }
 }

@@ -30,6 +30,8 @@ import java.util.concurrent.ConcurrentHashMap
  *   forwarding exclusively to 127.0.0.1:18790.
  * - Every /mcp request requires a valid Bearer token verified in constant time via
  *   [MuseMcpTokenStore.authenticate]; disabled service or rotated token fails with 401.
+ * - Repeated invalid Bearer attempts are rate-limited with 429 Too Many Requests.
+ * - Tool outputs are scrubbed so the active Bearer token can never leak back to callers.
  * - Risk.BLOCK tools are never exposed or executed.
  * - Payment, purchase, file-deletion, dangerous, or write tools (Risk.CONFIRM) never
  *   run directly from a remote call: they are queued through AP's native confirmation
@@ -47,6 +49,9 @@ object MuseMcpServer {
     private const val SOCKET_TIMEOUT_MS = 15_000
     private const val CONFIRM_STATUS_TOOL = "ap_confirm_status"
 
+    private const val AUTH_FAIL_WINDOW_MS = 60_000L
+    private const val AUTH_FAIL_MAX = 15
+
     private val lock = Any()
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile var running: Boolean = false
@@ -55,6 +60,7 @@ object MuseMcpServer {
     @Volatile private var appContext: Context? = null
 
     private val confirmResults = ConcurrentHashMap<String, ConfirmState>()
+    private val authFailures = ArrayDeque<Long>()
 
     data class ConfirmState(
         val status: String,
@@ -104,6 +110,7 @@ object MuseMcpServer {
             }
             serverSocket = sock
             running = true
+            synchronized(authFailures) { authFailures.clear() }
             AppExecutors.newDaemonThread("ap-muse-mcp-accept") {
                 acceptLoop(sock)
             }.start()
@@ -145,6 +152,35 @@ object MuseMcpServer {
         }
     }
 
+    internal fun isAuthRateLimited(nowMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(authFailures) {
+            val cutoff = nowMs - AUTH_FAIL_WINDOW_MS
+            while (authFailures.isNotEmpty() && authFailures.first() < cutoff) {
+                authFailures.removeFirst()
+            }
+            return authFailures.size >= AUTH_FAIL_MAX
+        }
+    }
+
+    internal fun recordAuthFailure(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(authFailures) {
+            val cutoff = nowMs - AUTH_FAIL_WINDOW_MS
+            while (authFailures.isNotEmpty() && authFailures.first() < cutoff) {
+                authFailures.removeFirst()
+            }
+            authFailures.addLast(nowMs)
+        }
+    }
+
+    internal fun resetAuthRateLimit() {
+        synchronized(authFailures) { authFailures.clear() }
+    }
+
+    internal fun redactSecret(text: String, secret: String?): String {
+        if (secret.isNullOrBlank() || secret.length < 16) return text
+        return text.replace(secret, "[REDACTED]")
+    }
+
     private fun handleClient(client: Socket) {
         client.use { socket ->
             try {
@@ -177,18 +213,29 @@ object MuseMcpServer {
                 }
 
                 // Minimal liveness endpoint (no secrets, no tool inventory).
-                if (method == "GET" && path == MuseMcpTunnel.HEALTH_PATH) {
+                if ((method == "GET" || method == "HEAD") && path == MuseMcpTunnel.HEALTH_PATH) {
                     val ctx = appContext
                     val enabled = ctx != null && MuseMcpTokenStore.state(ctx).enabled
-                    writeJson(
-                        output, 200, "OK",
-                        JSONObject().put("ok", true).put("server", "ap-mcp").put("enabled", enabled)
-                    )
+                    val payload = JSONObject().put("ok", true).put("server", "ap-mcp").put("enabled", enabled)
+                    if (method == "HEAD") {
+                        writeRaw(output, 200, "OK", ByteArray(0), "application/json; charset=utf-8")
+                    } else {
+                        writeJson(output, 200, "OK", payload)
+                    }
                     return
                 }
 
                 if (path != MuseMcpTunnel.MCP_PATH && path != "/") {
                     writeJson(output, 404, "Not Found", errJson(-32601, "Endpoint not found"))
+                    return
+                }
+
+                if (isAuthRateLimited()) {
+                    writeJson(
+                        output, 429, "Too Many Requests",
+                        errJson(-32029, "Too many failed authentication attempts; retry later"),
+                        extraHeaders = mapOf("Retry-After" to "60")
+                    )
                     return
                 }
 
@@ -200,6 +247,7 @@ object MuseMcpServer {
 
                 val bearer = extractBearerToken(headers["authorization"])
                 if (bearer == null || !MuseMcpTokenStore.authenticate(ctx, bearer)) {
+                    recordAuthFailure()
                     writeUnauthorized(output, "Invalid or revoked bearer token")
                     return
                 }
@@ -207,13 +255,29 @@ object MuseMcpServer {
                 if (method != "POST") {
                     writeJson(
                         output, 405, "Method Not Allowed",
-                        errJson(-32600, "Only POST JSON-RPC 2.0 is supported on /mcp")
+                        errJson(-32600, "Only POST JSON-RPC 2.0 is supported on /mcp"),
+                        extraHeaders = mapOf("Allow" to "POST")
                     )
                     return
                 }
 
-                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+                    writeJson(
+                        output, 400, "Bad Request",
+                        errJson(-32600, "Chunked transfer encoding is not supported; send Content-Length")
+                    )
+                    return
+                }
+                val contentLengthHeader = headers["content-length"]
+                if (contentLengthHeader == null) {
+                    writeJson(
+                        output, 411, "Length Required",
+                        errJson(-32600, "Content-Length header is required")
+                    )
+                    return
+                }
+                val contentLength = contentLengthHeader.toIntOrNull()
+                if (contentLength == null || contentLength < 0 || contentLength > MAX_BODY_BYTES) {
                     writeJson(output, 413, "Payload Too Large", errJson(-32600, "Request body exceeds limit"))
                     return
                 }
@@ -223,7 +287,7 @@ object MuseMcpServer {
                     return
                 }
                 val rawBody = String(bodyBytes, StandardCharsets.UTF_8)
-                val response = dispatchJsonRpc(ctx, rawBody)
+                val response = dispatchJsonRpc(ctx, rawBody, activeBearer = bearer)
                 if (response == null) {
                     writeRaw(output, 202, "Accepted", ByteArray(0))
                 } else {
@@ -242,8 +306,12 @@ object MuseMcpServer {
         return raw.substring(7).trim().takeIf { it.isNotBlank() }
     }
 
-    internal fun dispatchJsonRpc(ctx: Context, rawBody: String): JSONObject? {
-        val req = runCatching { JSONObject(rawBody) }.getOrNull()
+    internal fun dispatchJsonRpc(ctx: Context, rawBody: String, activeBearer: String? = null): JSONObject? {
+        val trimmed = rawBody.trim()
+        if (trimmed.startsWith("[")) {
+            return errJson(-32600, "Batch JSON-RPC requests are not supported")
+        }
+        val req = runCatching { JSONObject(trimmed) }.getOrNull()
             ?: return errJson(-32700, "Parse error: invalid JSON")
         val id = if (req.has("id")) req.opt("id") else null
         val method = req.optString("method")
@@ -265,7 +333,7 @@ object MuseMcpServer {
             "notifications/initialized" -> null
             "ping" -> okJson(id, JSONObject())
             "tools/list" -> okJson(id, JSONObject().put("tools", buildToolsList(ctx)))
-            "tools/call" -> handleToolsCall(ctx, id, params)
+            "tools/call" -> handleToolsCall(ctx, id, params, activeBearer)
             else -> errJson(-32601, "Method not found: $method", id)
         }
     }
@@ -287,7 +355,6 @@ object MuseMcpServer {
 
     private fun buildToolsList(ctx: Context): JSONArray {
         val arr = JSONArray()
-        // Built-in status poll for operations queued for local phone confirmation.
         arr.put(
             JSONObject()
                 .put("name", CONFIRM_STATUS_TOOL)
@@ -340,7 +407,12 @@ object MuseMcpServer {
         return DANGEROUS_KEYWORDS.any { it in lowerArg }
     }
 
-    private fun handleToolsCall(ctx: Context, id: Any?, params: JSONObject): JSONObject {
+    private fun handleToolsCall(
+        ctx: Context,
+        id: Any?,
+        params: JSONObject,
+        activeBearer: String?
+    ): JSONObject {
         val toolName = params.optString("name").trim()
         if (toolName.isBlank()) {
             return errJson(-32602, "Missing tool name", id)
@@ -359,7 +431,7 @@ object MuseMcpServer {
                     .put("confirm_id", confirmId)
                     .put("status", resolved.status)
                     .put("ok", resolved.ok)
-                    .put("message", resolved.message)
+                    .put("message", redactSecret(resolved.message, activeBearer))
                 pending -> JSONObject()
                     .put("confirm_id", confirmId)
                     .put("status", "pending_confirmation")
@@ -379,7 +451,6 @@ object MuseMcpServer {
 
         val argText = extractArgText(argsObj)
 
-        // All write/dangerous/payment/confirm tools MUST pass AP's local confirmation flow.
         if (requiresLocalConfirmation(tool, argText)) {
             val taskId = "mcp_" + UUID.randomUUID().toString().replace("-", "").take(16)
             val confirmId = runCatching {
@@ -403,10 +474,12 @@ object MuseMcpServer {
 
         return try {
             val outcome = ToolPipeline.runSingle(ctx, tool, argText, Stop.token())
-            mcpTextResult(id, outcome.text.take(16_000), isError = !outcome.ok)
+            val safeText = redactSecret(outcome.text.take(16_000), activeBearer)
+            mcpTextResult(id, safeText, isError = !outcome.ok)
         } catch (e: Exception) {
             AppLog.swallowed("MuseMcpServer.call", e)
-            mcpTextResult(id, "工具执行失败：" + (e.message ?: e.javaClass.simpleName).take(200), isError = true)
+            val safeMsg = redactSecret((e.message ?: e.javaClass.simpleName).take(200), activeBearer)
+            mcpTextResult(id, "工具执行失败：$safeMsg", isError = true)
         }
     }
 
@@ -468,9 +541,15 @@ object MuseMcpServer {
         output.flush()
     }
 
-    private fun writeJson(output: BufferedOutputStream, status: Int, reason: String, json: JSONObject) {
+    private fun writeJson(
+        output: BufferedOutputStream,
+        status: Int,
+        reason: String,
+        json: JSONObject,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
         val body = json.toString().toByteArray(StandardCharsets.UTF_8)
-        writeRaw(output, status, reason, body, "application/json; charset=utf-8")
+        writeRaw(output, status, reason, body, "application/json; charset=utf-8", extraHeaders)
     }
 
     private fun writeRaw(
@@ -478,12 +557,16 @@ object MuseMcpServer {
         status: Int,
         reason: String,
         body: ByteArray,
-        contentType: String = "application/octet-stream"
+        contentType: String = "application/octet-stream",
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
         val headers = buildString {
             append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Cache-Control: no-store\r\n")
+            for ((k, v) in extraHeaders) {
+                append(k).append(": ").append(v).append("\r\n")
+            }
             append("Connection: close\r\n")
             append("Content-Length: ").append(body.size).append("\r\n\r\n")
         }
