@@ -1014,7 +1014,19 @@ def gui_main():
     root.geometry("1100x720"); root.minsize(760, 520)
     root.configure(bg=P[0]["bg"])
 
+    update_running = [False]
+
     def check_pc_update():
+        # Tray and settings entry points share this guard: never stage two
+        # downloads or launch two replacement processes concurrently.
+        if update_running[0]:
+            return
+        update_running[0] = True
+
+        def finish_error(title, message):
+            update_running[0] = False
+            messagebox.showerror(title, message)
+
         def worker():
             try:
                 current_exe = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
@@ -1022,21 +1034,29 @@ def gui_main():
                     raise RuntimeError("开发运行模式不支持自替换，请使用打包版检查更新")
                 staged, manifest = ap2_updater.stage_update(VERSION, current_exe)
                 if staged is None:
-                    root.after(0, lambda: messagebox.showinfo("AP 更新", f"当前已是最新版本 v{VERSION}"))
+                    root.after(0, lambda: (
+                        update_running.__setitem__(0, False),
+                        messagebox.showinfo("AP 更新", f"当前已是最新版本 v{VERSION}")
+                    ))
                     return
                 exe, new_file, temp_dir = staged
+
                 def confirm():
-                    if not messagebox.askyesno("发现更新", f"发现版本 v{manifest['version']}。\n已完成下载与 SHA-256 校验，是否立即重启安装？"):
+                    if not messagebox.askyesno("发现更新", f"发现版本 v{manifest['version']}。\\n已完成下载与 SHA-256 校验，是否立即重启安装？"):
                         shutil.rmtree(temp_dir, ignore_errors=True)
+                        update_running[0] = False
                         return
                     try:
                         ap2_updater.launch_replacement(exe, new_file, temp_dir, os.getpid())
                         root.destroy()
                     except Exception as exc:
-                        messagebox.showerror("更新失败", f"原版本保持不变。\n{exc}")
+                        shutil.rmtree(temp_dir, ignore_errors=True)
+                        finish_error("更新失败", f"原版本保持不变。\\n{exc}")
+
                 root.after(0, confirm)
             except Exception as exc:
-                root.after(0, lambda: messagebox.showerror("检查更新失败", str(exc)))
+                root.after(0, lambda error=exc: finish_error("检查更新失败", str(error)))
+
         threading.Thread(target=worker, daemon=True, name="ap-pc-update-check").start()
 
 
