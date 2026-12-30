@@ -560,6 +560,19 @@ internal fun parseWakeToolCalls(raw: String?,
         .getOrNull() ?: return emptyList()
     val calls = msg.optJSONArray("tool_calls")
     if (calls == null || calls.length() == 0) {
+        // Preserve the legacy OpenAI function_call response shape used by older providers.
+        val legacy = msg.optJSONObject("function_call")
+        if (legacy != null) {
+            val name = legacy.optString("name")
+            if (name.isNotBlank()) {
+                val args = legacy.opt("arguments")
+                return listOf(name to when (args) {
+                    is String -> args.ifBlank { "{}" }
+                    is JSONObject -> args.toString()
+                    else -> "{}"
+                })
+            }
+        }
         val content = when (val c = msg.opt("content")) {
             is String -> c
             is JSONArray -> buildString {
