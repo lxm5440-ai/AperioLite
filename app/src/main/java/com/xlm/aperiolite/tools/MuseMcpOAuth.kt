@@ -85,9 +85,11 @@ object MuseMcpOAuth {
                 if (!removed.ok) return Result(false,
                     "配置已变化，但旧 Muse 会话无法安全断开；请先手动断开后再保存")
             }
-            Store.removeAsync(ctx, REFRESH_KEY)
-            Store.removeAsync(ctx, EXPIRY_KEY)
-            Store.putStringSync(ctx, PENDING_KEY, "{}")
+            Store.editSync(ctx) {
+                it.remove(REFRESH_KEY)
+                it.remove(EXPIRY_KEY)
+                it.putString(PENDING_KEY, "{}")
+            }
         }
         val saved = Store.putStringSync(ctx, CONFIG_KEY, JSONObject()
             .put("serverUrl", c.serverUrl.trim())
