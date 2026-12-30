@@ -1,5 +1,5 @@
 module aperiolite/tsnet_bridge
 
-go 1.23
+go 1.27.5
 
-require tailscale.com v1.78.1
+require tailscale.com v1.104.5

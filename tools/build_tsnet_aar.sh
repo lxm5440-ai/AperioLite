@@ -31,6 +31,16 @@ echo "Registering gomobile gobind tool dependency..."
 go get -tool golang.org/x/mobile/cmd/gobind
 
 echo "Binding arm64 AAR -> $OUT_AAR"
+# Verify Android Funnel certificate route and ACME feature are linked.
+if ! GOOS=android GOARCH=arm64 go list -f '{{.GoFiles}}' . | grep -q 'localapi_cert_android.go'; then
+  echo "ERROR: missing Android LocalAPI cert route required by tsnet.ListenFunnel" >&2
+  exit 1
+fi
+if ! GOOS=android GOARCH=arm64 go list -deps . | grep -qx 'tailscale.com/feature/acme'; then
+  echo "ERROR: missing tailscale.com/feature/acme" >&2
+  exit 1
+fi
+
 gomobile bind -target=android/arm64 -androidapi=28 -ldflags="-s -w" -o "$OUT_AAR" .
 
 echo "Built $OUT_AAR ($(du -h "$OUT_AAR" | cut -f1))"
