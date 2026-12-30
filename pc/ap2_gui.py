@@ -517,6 +517,62 @@ def normalize_tool_args(name, raw):
     return normalized, missing, ""
 
 
+def parse_textual_tool_calls(content, allowed_names):
+    """Recover strict, explicit JSON tool calls emitted as assistant prose.
+    Only registered tool names and object arguments are accepted; arbitrary
+    prose is never interpreted as an executable command.
+    """
+    text = str(content or "")
+    allowed = set(allowed_names or ())
+    found = []
+    decoder = json.JSONDecoder()
+    i = 0
+    while i < len(text):
+        start = text.find("{", i)
+        if start < 0:
+            break
+        try:
+            value, end = decoder.raw_decode(text[start:])
+        except Exception:
+            i = start + 1
+            continue
+        i = start + max(1, end)
+        candidates = []
+        if isinstance(value, dict):
+            if isinstance(value.get("tool_calls"), list):
+                candidates.extend(value["tool_calls"])
+            if value.get("name") or value.get("function"):
+                candidates.append(value)
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function") if isinstance(item.get("function"), dict) else item
+            name = str(fn.get("name") or "").strip()
+            args = fn.get("arguments", {})
+            if name not in allowed:
+                continue
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args or "{}")
+                except Exception:
+                    continue
+            if not isinstance(args, dict):
+                continue
+            found.append({
+                "id": str(item.get("id") or "text-call-" + str(len(found) + 1)),
+                "type": "function",
+                "function": {"name": name,
+                             "arguments": json.dumps(args, ensure_ascii=False)}
+            })
+    # A repeated JSON object in the same answer must not execute twice.
+    unique, seen = [], set()
+    for call in found:
+        key = (call["function"]["name"], call["function"]["arguments"])
+        if key not in seen:
+            seen.add(key); unique.append(call)
+    return unique[:8]
+
+
 def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
               confirm_payment=lambda what: False,
               on_decision=lambda dec: None,
@@ -557,10 +613,20 @@ def run_agent(cfg, history, on_status=lambda s: None, on_delta=lambda s: None,
             return "电脑端任务已停止；未继续后续模型步骤。"
         calls = m.get("tool_calls") or []
         if not calls:
-            clean, dec = ap2_decision.extract_decision(m.get("content") or "")
-            if dec is not None:
-                on_decision(dec)
-            return clean
+            # 有些兼容模型把 function call 错发成正文里的 JSON。
+            # 仅恢复严格 JSON、已注册工具名和对象参数；不从普通自然语言
+            # 猜命令。恢复后进入下面同一套权限/风险/确认/分发流程。
+            allowed = {x["function"]["name"] for x in catalog}
+            calls = parse_textual_tool_calls(m.get("content") or "", allowed)
+            if calls:
+                m = dict(m)
+                m["tool_calls"] = calls
+                m["content"] = ""
+            else:
+                clean, dec = ap2_decision.extract_decision(m.get("content") or "")
+                if dec is not None:
+                    on_decision(dec)
+                return clean
         msgs.append(m)
         for c in calls:
             if cancel_event is not None and cancel_event.is_set():
