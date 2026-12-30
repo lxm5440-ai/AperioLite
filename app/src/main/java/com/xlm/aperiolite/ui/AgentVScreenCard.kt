@@ -313,6 +313,7 @@ private fun MuseMcpCard() {
         tsnetState.phase == MuseMcpTsnetBridge.Phase.STARTING -> "连接中"
         tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED -> "需登录"
         tsnetState.phase == MuseMcpTsnetBridge.Phase.RETRYING -> "重试中"
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.FAILED -> "失败"
         publicMcpUrl.isNotBlank() -> "待验证"
         else -> "本地已开"
     }
@@ -320,7 +321,9 @@ private fun MuseMcpCard() {
         !running -> Color(0xFF687789)
         tsnetState.phase == MuseMcpTsnetBridge.Phase.CONNECTED -> Color(0xFF218653)
         tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED ||
-            tsnetState.phase == MuseMcpTsnetBridge.Phase.RETRYING -> Color(0xFFB26A00)
+            tsnetState.phase == MuseMcpTsnetBridge.Phase.RETRYING ||
+            tsnetState.phase == MuseMcpTsnetBridge.Phase.STARTING -> Color(0xFFB26A00)
+        tsnetState.phase == MuseMcpTsnetBridge.Phase.FAILED -> Color(0xFFB3261E)
         else -> Color(0xFF687789)
     }
     val maskedToken = when {
@@ -331,7 +334,8 @@ private fun MuseMcpCard() {
 
     DeviceCard("Muse 直连",
         listOf(Color(0xFFFFFFFF), Color(0xFFF4F1FF)),
-        subtitle = badgeText + " · " + status, connected = running) {
+        subtitle = badgeText + " · " + status,
+        connected = running && tsnetState.phase == MuseMcpTsnetBridge.Phase.CONNECTED) {
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp)

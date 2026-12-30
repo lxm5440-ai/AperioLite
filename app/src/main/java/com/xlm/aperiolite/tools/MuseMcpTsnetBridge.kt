@@ -186,6 +186,8 @@ object MuseMcpTsnetBridge {
                         }
                     }
                 } else {
+                    runCatching { impl.stop() }
+                        .onFailure { AppLog.swallowed("MuseMcpTsnetBridge.stopAfterFailure", it) }
                     updateState(
                         TunnelState(
                             phase = Phase.FAILED,
