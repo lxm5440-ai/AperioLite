@@ -138,7 +138,7 @@ internal object GitHubTrending {
 
     fun fetch(ctx: Context, range: String = "",
               language: String = "",
-              excludePreviouslyShown: Boolean = false): ToolResult = try {
+              excludePreviouslyShown: Boolean = false): ToolResult {\n        return try {
         val prefs = ctx.getSharedPreferences(
             "github_trending_history", Context.MODE_PRIVATE)
         val filter = resolveFilter(range, language,
@@ -208,6 +208,7 @@ internal object GitHubTrending {
     } catch (e: Exception) {
         AppLog.swallowed("GitHubTrendingFetch", e)
         ToolResult(false, "GitHub Trending 暂时无法访问；官方源和备用网页源均未取得可验证榜单。")
+        }
     }
 
     private fun clean(raw: String): String = raw
