@@ -133,7 +133,11 @@ object MuseMcpTsnetBridge {
             Backend.StartResult(false, error = e.message ?: e.javaClass.simpleName)
         }
         if (gen != generation.get()) {
-            runCatching { impl.stop() }
+            try {
+                impl.stop()
+            } catch (e: Exception) {
+                AppLog.swallowed("MuseMcpTsnetBridge.stopStaleGeneration", e)
+            }
             return
         }
         when {
