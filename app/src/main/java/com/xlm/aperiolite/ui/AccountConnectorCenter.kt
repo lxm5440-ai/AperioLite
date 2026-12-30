@@ -1004,10 +1004,7 @@ fun AccountConnectorCenter(
                                 shape = RoundedCornerShape(8.dp)
                             ) { Text(if (st.clientConfigured) "OAuth 配置" else "填写 Client ID", fontSize = 11.sp) }
                             if (st.clientConfigured &&
-                                st.state in setOf(
-                                    MailConnectorFacade.HealthState.NEEDS_SIGN_IN,
-                                    MailConnectorFacade.HealthState.TOKEN_UNREADABLE
-                                )) {
+                                st.state == MailConnectorFacade.HealthState.NEEDS_SIGN_IN) {
                                 OutlinedButton(
                                     onClick = {
                                         if (provider == MailConnectorFacade.Provider.GMAIL) {
