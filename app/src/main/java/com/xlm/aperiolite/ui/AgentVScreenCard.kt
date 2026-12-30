@@ -239,6 +239,7 @@ private fun MuseMcpCard() {
     var tokenUrl by remember { mutableStateOf("") }
     var clientId by remember { mutableStateOf("") }
     var scopes by remember { mutableStateOf("") }
+    var resource by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("正在读取 Muse 授权状态…") }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
@@ -247,7 +248,8 @@ private fun MuseMcpCard() {
         }
         loaded.first?.let {
             serverUrl = it.serverUrl; authUrl = it.authorizationEndpoint
-            tokenUrl = it.tokenEndpoint; clientId = it.clientId; scopes = it.scopes
+            tokenUrl = it.tokenEndpoint; clientId = it.clientId
+            scopes = it.scopes; resource = it.resource
         }
         status = loaded.second
     }
@@ -274,6 +276,9 @@ private fun MuseMcpCard() {
             modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(scopes, { scopes = it }, label = { Text("OAuth Scopes（空格分隔）") },
             modifier = Modifier.fillMaxWidth(), minLines = 1)
+        OutlinedTextField(resource, { resource = it },
+            label = { Text("Resource / Audience（可选，MCP 服务要求时填写）") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true)
         Text("回调地址固定为：${MuseMcpOAuth.REDIRECT_URI}。请在 OAuth 服务端登记此 Public Client 回调，并启用 Authorization Code + PKCE（S256）。",
             color = Color(0xFF687789), fontSize = 11.sp)
         Text("服务端地址、授权端点、令牌端点、Client ID 和 Scope 需由 Muse 服务端提供；AP 不会猜测或伪造连接信息。",
@@ -285,7 +290,8 @@ private fun MuseMcpCard() {
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
-                            serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim()))
+                            serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim(),
+                            resource = resource.trim()))
                     }
                     status = result.message
                     busy = false
@@ -304,7 +310,7 @@ private fun MuseMcpCard() {
                         val savedResult = withContext(Dispatchers.IO) {
                             MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
                                 serverUrl.trim(), authUrl.trim(), tokenUrl.trim(),
-                                clientId.trim(), scopes.trim()))
+                                clientId.trim(), scopes.trim(), resource = resource.trim()))
                         }
                         if (!savedResult.ok) {
                             status = savedResult.message
