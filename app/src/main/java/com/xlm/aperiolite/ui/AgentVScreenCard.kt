@@ -234,14 +234,23 @@ internal fun AgentVScreenCard() {
 private fun MuseMcpCard() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val saved = remember { MuseMcpOAuth.loadConfig(context) }
-    var serverUrl by remember { mutableStateOf(saved?.serverUrl.orEmpty()) }
-    var authUrl by remember { mutableStateOf(saved?.authorizationEndpoint.orEmpty()) }
-    var tokenUrl by remember { mutableStateOf(saved?.tokenEndpoint.orEmpty()) }
-    var clientId by remember { mutableStateOf(saved?.clientId.orEmpty()) }
-    var scopes by remember { mutableStateOf(saved?.scopes.orEmpty()) }
-    var status by remember { mutableStateOf(MuseMcpOAuth.status(context)) }
+    var serverUrl by remember { mutableStateOf("") }
+    var authUrl by remember { mutableStateOf("") }
+    var tokenUrl by remember { mutableStateOf("") }
+    var clientId by remember { mutableStateOf("") }
+    var scopes by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("正在读取 Muse 授权状态…") }
     var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        val loaded = withContext(Dispatchers.IO) {
+            MuseMcpOAuth.loadConfig(context) to MuseMcpOAuth.status(context)
+        }
+        loaded.first?.let {
+            serverUrl = it.serverUrl; authUrl = it.authorizationEndpoint
+            tokenUrl = it.tokenEndpoint; clientId = it.clientId; scopes = it.scopes
+        }
+        status = loaded.second
+    }
 
     Column(
         Modifier.fillMaxWidth()
@@ -269,9 +278,16 @@ private fun MuseMcpCard() {
             color = Color(0xFF687789), fontSize = 11.sp)
         Button(
             onClick = {
-                val result = MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
-                    serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim()))
-                status = result.message
+                if (busy) return@Button
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        MuseMcpOAuth.saveConfig(context, MuseMcpOAuth.Config(
+                            serverUrl.trim(), authUrl.trim(), tokenUrl.trim(), clientId.trim(), scopes.trim()))
+                    }
+                    status = result.message
+                    busy = false
+                }
             },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
@@ -323,7 +339,11 @@ private fun MuseMcpCard() {
             modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
         ) { Text("断开 Muse 授权") }
         OutlinedButton(
-            onClick = { status = MuseMcpOAuth.status(context) },
+            onClick = {
+                if (!busy) scope.launch {
+                    status = withContext(Dispatchers.IO) { MuseMcpOAuth.status(context) }
+                }
+            },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
         ) { Text("刷新连接状态") }
