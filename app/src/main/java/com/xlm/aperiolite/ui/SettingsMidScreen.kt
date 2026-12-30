@@ -1258,8 +1258,9 @@ internal fun MainActivity.settingsMid(scope: ColumnScope, s: MainActivity.AppSta
             settingsPermissionsPart(scope, s)
             settingsTerminal()
             if (settingsSection == "device") {
+                val vscreenContext = androidx.compose.ui.platform.LocalContext.current
                 val vscreenInstalled = remember(settingsSection, resumeTick) {
-                    AgentVScreenUpdater.installed(androidx.compose.ui.platform.LocalContext.current) != null
+                    AgentVScreenUpdater.installed(vscreenContext) != null
                 }
                 val connectedCount = listOf(
                     vscreenInstalled,
