@@ -95,7 +95,7 @@ internal class ConnectorMaintenanceWorker(
                 .setConstraints(constraints)
                 .build()
             val periodic = PeriodicWorkRequestBuilder<ConnectorMaintenanceWorker>(
-                6, TimeUnit.HOURS
+                30, TimeUnit.MINUTES
             ).setConstraints(constraints).build()
 
             WorkManager.getInstance(app).apply {
