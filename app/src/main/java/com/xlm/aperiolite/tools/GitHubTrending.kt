@@ -93,7 +93,14 @@ internal object GitHubTrending {
             if (it in setOf("daily", "weekly", "monthly")) it else "daily"
         }
         val effectiveLanguage = language.ifBlank {
-            if (excludePreviouslyShown) previous    /** JSON Feed 备用网页源：数据由第三方定时采集 GitHub Trending，非官方 API。 */
+            if (excludePreviouslyShown) previousLanguage else ""
+        }.trim().takeIf {
+            it.isBlank() || it.matches(Regex("[A-Za-z0-9_+.-]{1,40}"))
+        }.orEmpty()
+        return QueryFilter(effectiveRange, effectiveLanguage)
+    }
+
+    /** JSON Feed 备用网页源：数据由第三方定时采集 GitHub Trending，非官方 API。 */
     fun parseFallbackFeed(json: String, limit: Int = 30): List<Repo> {
         if (json.isBlank() || limit !in 1..30) return emptyList()
         val items = runCatching {
