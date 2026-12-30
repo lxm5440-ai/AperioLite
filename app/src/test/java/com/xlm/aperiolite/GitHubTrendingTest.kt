@@ -68,4 +68,19 @@ class GitHubTrendingTest {
         assertTrue(GitHubTrending.parse("<article class=\"Box-row\">bad</article>").isEmpty())
         assertTrue(GitHubTrending.parse("<article class=\"Box-row\">bad</article>", 0).isEmpty())
     }
+    @Test fun parsesFallbackJsonFeedAndKeepsRepositoryLinks() {
+        val json = """{"version":"https://jsonfeed.org/version/1.1","title":"GitHub Trending","items":[{"title":"owner/project","url":"https://github.com/owner/project","content_text":"A useful developer tool. 123 stars today"}]}"""
+        val parsed = GitHubTrending.parseFallbackFeed(json)
+        assertEquals(1, parsed.size)
+        assertEquals("owner/project", parsed[0].name)
+        assertEquals("https://github.com/owner/project", parsed[0].url)
+        assertEquals("123", parsed[0].todayStars)
+        assertTrue(GitHubTrending.render(parsed, "今日", sourceLabel = "备用网页源").contains("备用网页源"))
+    }
+
+    @Test fun rejectsInvalidFallbackFeed() {
+        assertTrue(GitHubTrending.parseFallbackFeed("not-json").isEmpty())
+        assertTrue(GitHubTrending.parseFallbackFeed("""{"items":[]}""").isEmpty())
+    }
+
 }
