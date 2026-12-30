@@ -1,6 +1,10 @@
 package com.xlm.aperiolite
 
 import com.xlm.aperiolite.tools.McpDynamicTools
+import com.xlm.aperiolite.tools.Tool
+import com.xlm.aperiolite.tools.ToolResult
+import com.xlm.aperiolite.tools.Risk
+import android.content.Context
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -9,6 +13,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class McpDynamicToolsTest {
+
+    private fun stubTool(label: String) = object : Tool {
+        override val name = label
+        override val nameEn = label.lowercase().replace(" ", "_")
+        override val description = ""
+        override val paramsSchema = """{"type":"object","properties":{}}"""
+        override val risk = Risk.CONFIRM
+        override fun match(text: String) = false
+        override fun describe(text: String) = label
+        override fun run(ctx: Context, text: String) = ToolResult(false, "not run")
+    }
+
+    @Test fun museToolsRequireExplicitDelegationMarker() {
+        val ap = stubTool("AP 本地工具")
+        val muse = stubTool("MCP · Muse任务代理 · search")
+        assertEquals(listOf(ap), McpDynamicTools.filterMuseForRequest(listOf(ap, muse), "帮我总结这段文字"))
+        assertEquals(listOf(ap, muse), McpDynamicTools.filterMuseForRequest(
+            listOf(ap, muse), "请将以下任务明确委派给 Muse 执行：整理资料"))
+        assertEquals(listOf(ap), McpDynamicTools.withoutMuse(listOf(ap, muse)))
+    }
+
     @Test fun generatedToolNamesAreStableNamespacedAndBounded() {
         val first = McpDynamicTools.toolNameFor("Work Server", "search/issues")
         assertEquals(first, McpDynamicTools.toolNameFor("Work Server", "search/issues"))
