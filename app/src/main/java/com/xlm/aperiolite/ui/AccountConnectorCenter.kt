@@ -64,6 +64,8 @@ fun AccountConnectorCenter(
     var ghUser by remember(refreshTick) { mutableStateOf(store.accountId("github")) }
     var ghToken by remember { mutableStateOf("") }
     var ghBusy by remember { mutableStateOf(false) }
+    var ghCheckBusy by remember { mutableStateOf(false) }
+    var ghVerified by remember { mutableStateOf(false) }
     var ghDetail by remember { mutableStateOf("") }
     var ghConfirmDisconnect by remember { mutableStateOf(false) }
     var githubExpanded by remember { mutableStateOf(false) }
@@ -187,8 +189,10 @@ fun AccountConnectorCenter(
                         runUi {
                             ghOAuthBusy = false
                             if (saved.first) {
+                                ghVerified = true
                                 store.markAccountVerified("github")
                                 ghUser = status.login
+                                ghVerified = true
                                 ghToken = ""
                                 ghOAuthUserCode = ""
                                 ghDetail = "OAuth 已连接：@${status.login}（${status.scopes.joinToString(", ").ifBlank { "权限由 GitHub 授权页决定" }}）"
@@ -333,12 +337,53 @@ fun AccountConnectorCenter(
         }
     }
 
+    // Validate saved credentials automatically when this screen is opened.
+    // The periodic worker keeps the same connections maintained when the UI is closed.
+    LaunchedEffect(Unit) {
+        val hasGithub = store.accountConfigured("github")
+        val gmailBeforeCheck = MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
+        val shouldCheckGmail = gmailBeforeCheck.clientConfigured &&
+            gmailBeforeCheck.state !in setOf(
+                MailConnectorFacade.HealthState.NEEDS_SIGN_IN,
+                MailConnectorFacade.HealthState.NEEDS_CLIENT_CONFIG,
+                MailConnectorFacade.HealthState.TOKEN_UNREADABLE
+            )
+        if (hasGithub || shouldCheckGmail) {
+            ghCheckBusy = hasGithub
+            AppExecutors.launch {
+                val githubStatus = if (hasGithub) GithubConnector.verifyConnection(ctx) else null
+                if (shouldCheckGmail) {
+                    MailConnectorFacade.checkConnection(ctx, MailConnectorFacade.Provider.GMAIL)
+                }
+                runUi {
+                    if (githubStatus != null) {
+                        ghVerified = githubStatus.ok
+                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_OK,
+                            githubStatus.ok.toString())
+                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_CHECKED_AT,
+                            githubStatus.checkedAtMs.toString())
+                        Store.putStringSync(ctx, ConnectorMaintenanceWorker.KEY_GITHUB_ERROR,
+                            githubStatus.error.take(240))
+                        ghDetail = if (githubStatus.ok) {
+                            "连接正常：@${githubStatus.login}（${githubStatus.tokenType}）"
+                        } else {
+                            "连接暂不可用：${githubStatus.error}"
+                        }
+                    }
+                    ghCheckBusy = false
+                    refreshTick++
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // ================= 一键快捷连接 =================
-        val ghConnected = store.accountConfigured("github")
+        val ghHasCredentials = store.accountConfigured("github")
+        val ghConnected = ghVerified
         val ghHasClient = ghClientId.trim().isNotBlank()
         val gmailSt = remember(refreshTick) {
             MailConnectorFacade.status(ctx, MailConnectorFacade.Provider.GMAIL)
@@ -378,7 +423,9 @@ fun AccountConnectorCenter(
                     title = "GitHub",
                     statusLabel = when {
                         ghOAuthBusy -> "授权中…"
-                        ghConnected -> "已连接"
+                        ghCheckBusy -> "自动检查中"
+                        ghConnected -> "连接正常"
+                        ghHasCredentials -> "连接异常"
                         ghHasClient -> "一键授权"
                         else -> "去配置"
                     },
@@ -390,7 +437,7 @@ fun AccountConnectorCenter(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         when {
-                            ghConnected -> githubExpanded = true
+                            ghConnected || ghHasCredentials -> githubExpanded = true
                             ghHasClient -> startGithubDeviceFlow()
                             else -> githubExpanded = true
                         }
@@ -451,8 +498,12 @@ fun AccountConnectorCenter(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text("GitHub", color = inkColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (store.accountConfigured("github")) "凭据已保存 · 点击验证连接"
-                    else "未连接 · 使用访问令牌连接",
+                    when {
+                        ghCheckBusy -> "正在自动检查连接与续期状态"
+                        ghConnected -> "连接正常 · 后台自动维护"
+                        ghHasCredentials -> "凭据已保存 · 连接异常，后台会自动恢复"
+                        else -> "未连接 · 使用访问令牌连接"
+                    },
                     color = subInkColor,
                     fontSize = 10.sp
                 )
@@ -593,6 +644,7 @@ fun AccountConnectorCenter(
                         }
                         runUi {
                             ghBusy = false
+                            ghVerified = st.ok
                             if (st.ok && overrideToken == null) {
                                 store.markAccountVerified("github")
                             }
@@ -991,6 +1043,7 @@ fun AccountConnectorCenter(
             confirmButton = {
                 TextButton(onClick = {
                     GithubConnector.disconnect(ctx)
+                    ghVerified = false
                     ghConfirmDisconnect = false
                     ghUser = ""
                     ghToken = ""
