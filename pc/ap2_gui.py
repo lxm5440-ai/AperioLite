@@ -29,7 +29,7 @@ from pathlib import Path
 HOME_PATH = Path.home()
 PAIR_PORT = 18766  # 兼容配对/遥控独立端口，避免与 LanServer(8765) 冲突
 # 安装到 Program Files 后程序目录不可写；配置统一放用户可写目录。
-DATA_DIR = Path(os.environ.get("APPDATA") or HOME_PATH) / "AP2-PC"
+DATA_DIR = Path(pc_core.DATA_DIR)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 BASE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CFG_PATH = DATA_DIR / "ap_pc_config.json"
@@ -46,7 +46,7 @@ _DEVICE_CHAT_CONFIRM_PREFIX = "AP2_CONFIRM_REQUIRED:"
 MCP_CFG = DATA_DIR / "ap_pc_mcp.json"
 # 兼容便携版：首次升级到安装版时迁移原程序目录中的本地数据。
 for _name in ("ap_pc_config.json", "ap_pc_memory.json",
-              "ap_pc_chats.json", "ap_pc_mcp.json"):
+              "ap_pc_chats.json", "ap_pc_device_chats.json", "ap_pc_mcp.json"):
     _old = BASE / _name
     _new = DATA_DIR / _name
     if not _new.exists() and _old.is_file():
