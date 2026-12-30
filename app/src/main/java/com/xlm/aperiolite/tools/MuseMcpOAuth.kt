@@ -314,7 +314,8 @@ object MuseMcpOAuth {
 
     private fun configFingerprint(c: Config): String {
         val raw = listOf(c.serverUrl.trim(), c.authorizationEndpoint.trim(),
-            c.tokenEndpoint.trim(), c.clientId.trim(), c.scopes.trim(), REDIRECT_URI)
+            c.tokenEndpoint.trim(), c.clientId.trim(), c.scopes.trim(),
+            c.resource.trim(), REDIRECT_URI)
             .joinToString("\u0000")
         return Base64.encodeToString(MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8)),
