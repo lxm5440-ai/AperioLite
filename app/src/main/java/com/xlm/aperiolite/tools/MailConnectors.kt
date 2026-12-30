@@ -389,7 +389,6 @@ object MailConnectorFacade {
                         "Gmail 当前没有可用访问令牌。Android 原生授权令牌已过期或被撤销时，需要重新获取授权；请在账号与连接器中重新授权。"
                     else "${provider.displayName} 已无可用访问令牌，请重新授权。"
                 }
-                val record = loadRecord(ctx, provider)
                 record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
                     .put("lastOnlineError", reason)
                 saveRecord(ctx, provider, record)
