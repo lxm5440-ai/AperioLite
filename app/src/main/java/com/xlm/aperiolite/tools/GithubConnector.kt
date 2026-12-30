@@ -139,8 +139,17 @@ internal object GithubConnector {
                 .header("Authorization", "Bearer $tk")
                 .get().build()
             var response = executeGetWithRetry(req)
-            if (response.code == 401 && allowRefreshOnUnauthorized) {
+            if (response.code == 401 && allowRefreshOnUnauthorized && tokenOverride == null) {
                 response.close()
+                val refreshConfigured = Store.liteString(
+                    ctx, "github_oauth_refresh_token_enc", ""
+                ).orEmpty().isNotBlank()
+                if (!refreshConfigured) {
+                    return ConnectionStatus(
+                        ok = false,
+                        error = "GitHub 令牌已失效。当前凭据没有 OAuth Refresh Token（例如 PAT），无法自动续期；请更换令牌或改用 OAuth Device Flow。"
+                    )
+                }
                 // A server-rejected OAuth access token may be invalidated before
                 // its local expiry timestamp. Force one refresh attempt, then retry
                 // this read-only identity request once with the rotated token.
@@ -148,7 +157,7 @@ internal object GithubConnector {
                 if (refreshedToken.isBlank() || refreshedToken == tk) {
                     return ConnectionStatus(
                         ok = false,
-                        error = "GitHub 令牌已失效，后台自动续期未能恢复；请检查 OAuth 授权"
+                        error = "GitHub OAuth 令牌已失效，后台自动续期未能恢复；请重新授权"
                     )
                 }
                 val retryRequest = req.newBuilder()
