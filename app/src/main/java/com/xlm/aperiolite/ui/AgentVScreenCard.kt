@@ -444,6 +444,25 @@ private fun MuseMcpCard() {
             }
         }
 
+        if (tsnetState.phase == MuseMcpTsnetBridge.Phase.AUTH_REQUIRED) {
+            OutlinedButton(
+                onClick = {
+                    if (busy) return@OutlinedButton
+                    busy = true
+                    val next = MuseMcpTsnetBridge.start(context, MuseMcpServer.PORT)
+                    tsnetState = next
+                    status = "正在使用已登录的 Tailscale 状态重新建立 Funnel…"
+                    scope.launch {
+                        kotlinx.coroutines.delay(600)
+                        refreshState(revealToken = false)
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("登录完成，重试生成公网地址") }
+        }
+
         Text("访问令牌（Bearer Token · Android Keystore 加密存储）",
             color = Color(0xFF172334), fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Text(maskedToken, color = Color(0xFF44546A), fontSize = 12.sp,
