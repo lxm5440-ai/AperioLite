@@ -31,6 +31,11 @@ class McpDynamicToolsTest {
         assertEquals(listOf(ap), McpDynamicTools.filterMuseForRequest(listOf(ap, muse), "帮我总结这段文字"))
         assertEquals(listOf(ap, muse), McpDynamicTools.filterMuseForRequest(
             listOf(ap, muse), "请将以下任务明确委派给 Muse 执行：整理资料"))
+        assertEquals(listOf(ap, muse), McpDynamicTools.filterMuseForRequest(
+            listOf(ap, muse), "请将接下来的任务明确委派给 Muse 执行：\n整理资料"))
+        assertEquals(listOf(ap), McpDynamicTools.filterMuseForRequest(
+            listOf(ap, muse), "请将以下任务明确委派给 Muse 执行：整理资料",
+            allowExplicitDelegation = false))
         assertEquals(listOf(ap), McpDynamicTools.withoutMuse(listOf(ap, muse)))
     }
 
