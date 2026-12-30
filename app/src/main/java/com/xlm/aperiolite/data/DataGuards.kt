@@ -627,8 +627,8 @@ object ModelToolSupport {
 object FakeToolCallGuard {
     const val replacement: String =
         "这条回复只是把工具写成了文字，没有真正执行，也没有拿到结果。" +
-        "这件先没办成（本地直达没保证命中）；再说一次我结合" +
-        "上下文接着办，不用换说法。"
+        "这次没有算作成功；原请求和上下文已保留，你不用重说。" +
+        "系统会继续尝试可用的执行路径；需要权限、确认或关键参数时才会询问。"
 
     const val falseToolScopeReplacement: String =
         "刚才那句工具范围说错了：核心工具和插件工具都在本机同一份" +
@@ -1143,11 +1143,12 @@ object ZeroActionGuard {
             com.xlm.aperiolite.core.RealtimeFacts
                 .UNVERIFIED_REPLACEMENT
         else if (alreadyRetried)
-            "这件没办成：已让模型重试一次仍没真执行。" +
-                "再说一次我结合上下文接着办，也可以点停止后自己接管。"
+            "这件没办成：已自动重试一次仍没真执行。" +
+                "原请求和上下文已保留，你不用重说；可点停止后自己接管。"
         else if (!withTools)
             "这件没办成：这轮模型没有真执行，本地直达也" +
-                "没保证命中。再说一次我结合上下文接着办，不用换说法。"
+                "没保证命中。原请求和上下文已保留，你不用重说；" +
+                "系统不会把这条文字冒充成执行结果。"
         else FakeToolCallGuard.replacement
 }
 
