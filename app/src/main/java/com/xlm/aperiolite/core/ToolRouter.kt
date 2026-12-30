@@ -632,9 +632,13 @@ object AutoToolRouter {
                 JSONObject(content.substring(start, end))
             }.getOrNull() ?: continue
             val nested = obj.optJSONArray("tool_calls")
-            val entries = if (nested != null)
-                (0 until nested.length()).mapNotNull { nested.optJSONObject(it) }
-            else listOf(obj)
+            val legacy = obj.optJSONObject("function_call")
+            val entries = when {
+                nested != null ->
+                    (0 until nested.length()).mapNotNull { nested.optJSONObject(it) }
+                legacy != null -> listOf(legacy)
+                else -> listOf(obj)
+            }
             for (entry in entries) {
                 val fn = entry.optJSONObject("function") ?: entry
                 val name = fn.optString("name").trim()
