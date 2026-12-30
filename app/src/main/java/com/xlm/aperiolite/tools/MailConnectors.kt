@@ -759,6 +759,7 @@ object MailConnectorFacade {
 
     /** 使用已加密保存的 refresh_token 向 OAuth 端点刷新 Access Token（真实 HTTP POST）。 */
     @Synchronized
+    @Synchronized
     fun refreshAccessToken(ctx: Context, provider: Provider): Pair<Boolean, String> {
         val config = getConfig(ctx, provider)
             ?: return false to "${provider.displayName} 未配置 OAuth Client ID，无法刷新令牌"
