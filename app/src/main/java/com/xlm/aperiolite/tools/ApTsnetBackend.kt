@@ -94,13 +94,17 @@ class ApTsnetBackend : MuseMcpTsnetBridge.Backend {
         while (enum.hasMoreElements()) {
             val ni = enum.nextElement() ?: continue
             val addrs = JSONArray()
-            runCatching {
-                ni.interfaceAddresses.forEach { ia ->
-                    val host = ia.address?.hostAddress?.substringBefore('%')?.trim().orEmpty()
-                    val prefix = ia.networkPrefixLength.toInt()
-                    if (host.isNotEmpty() && prefix in 1..128) {
-                        addrs.put("$host/$prefix")
-                    }
+            val interfaceAddresses = try {
+                ni.interfaceAddresses
+            } catch (e: Exception) {
+                AppLog.swallowed("ApTsnetBackend.interfaceAddresses", e)
+                emptyList()
+            }
+            interfaceAddresses.forEach { ia ->
+                val host = ia.address?.hostAddress?.substringBefore('%')?.trim().orEmpty()
+                val prefix = ia.networkPrefixLength.toInt()
+                if (host.isNotEmpty() && prefix in 1..128) {
+                    addrs.put("$host/$prefix")
                 }
             }
             val hw = runCatching {
