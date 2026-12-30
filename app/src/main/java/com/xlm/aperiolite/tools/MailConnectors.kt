@@ -284,6 +284,7 @@ object MailConnectorFacade {
         if (accountEmail.isNotBlank()) obj.put("accountEmail", accountEmail.trim())
         obj.put("lastError", "")
         obj.put("lastOnlineError", "")
+        obj.remove("silentRefreshError")
         obj.remove("refreshRetryAfterMs")
         obj.remove("lastOnlineCheckAtMs")
         return saveRecord(ctx, provider, obj)
@@ -380,9 +381,14 @@ object MailConnectorFacade {
         }
         val token = readValidAccessToken(ctx, provider)
             ?: run {
-                val reason = if (provider == Provider.GMAIL)
-                    "Gmail 当前没有可用访问令牌。Android 原生授权令牌已过期或被撤销时，需要重新获取授权；请在账号与连接器中重新授权。"
-                else "${provider.displayName} 已无可用访问令牌，请重新授权。"
+                val record = loadRecord(ctx, provider)
+                val silentFailure = if (provider == Provider.GMAIL)
+                    record.optString("silentRefreshError").trim() else ""
+                val reason = silentFailure.ifBlank {
+                    if (provider == Provider.GMAIL)
+                        "Gmail 当前没有可用访问令牌。Android 原生授权令牌已过期或被撤销时，需要重新获取授权；请在账号与连接器中重新授权。"
+                    else "${provider.displayName} 已无可用访问令牌，请重新授权。"
+                }
                 val record = loadRecord(ctx, provider)
                 record.put("lastOnlineCheckAtMs", System.currentTimeMillis())
                     .put("lastOnlineError", reason)
@@ -844,13 +850,25 @@ object MailConnectorFacade {
                 35L, TimeUnit.SECONDS
             )
             val token = result.accessToken.orEmpty().trim()
-            if (token.isBlank() || result.hasResolution()) return false
+            if (result.hasResolution()) {
+                record.put("silentRefreshError", "Google 授权需要用户交互，请在连接器中重新授权")
+                saveRecord(ctx, Provider.GMAIL, record)
+                return false
+            }
+            if (token.isBlank()) {
+                record.put("silentRefreshError", "Google 静默授权没有返回访问令牌，需要重新检查账号授权")
+                saveRecord(ctx, Provider.GMAIL, record)
+                return false
+            }
             saveTokens(
                 ctx, Provider.GMAIL, accessToken = token,
                 refreshToken = "", expiresInSec = 3600L,
                 accountEmail = record.optString("accountEmail")
             )
         } catch (e: Exception) {
+            val reason = "Google 静默续期暂时失败：${ErrorText.of(e, "网络异常").take(140)}"
+            record.put("silentRefreshError", reason)
+            saveRecord(ctx, Provider.GMAIL, record)
             AppLog.swallowed("GmailSilentAuthorization", e)
             false
         }
