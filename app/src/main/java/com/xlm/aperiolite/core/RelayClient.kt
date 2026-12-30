@@ -57,8 +57,9 @@ object RelayClient {
                 writeSec = 10, callSec = 0)
             var failStreak = 0
             while (true) {
-                val secret = runCatching { store.museRelaySecret }
-                    .getOrDefault("")
+                // Retired Muse pairing codes must not keep the legacy HMAC relay alive.
+                val secret = if (MuseRelay.hasPairing(store))
+                    runCatching { store.museRelaySecret }.getOrDefault("") else ""
                 if (secret.length < 12) {
                     sleepQuiet(30_000L)
                     continue
