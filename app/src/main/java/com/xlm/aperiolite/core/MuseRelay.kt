@@ -290,9 +290,7 @@ object MuseRelay {
                     store.accountConfigured("github")))
 
     /** 已扫码配对（密钥+通道齐全），可能还没同步成功过。 */
-    fun hasPairing(store: Store): Boolean =
-        store.museLinkMode == "cloud" &&
-            store.museRelaySecret.isNotEmpty() && hasTransport(store)
+    fun hasPairing(store: Store): Boolean = false // Legacy pairing codes are retired; OAuth MCP is the only new Muse authorization.
 
     /** 已配对且成功同步过一次，备份/恢复/发任务可直接一键走。 */
     fun isPaired(store: Store): Boolean =
@@ -302,7 +300,11 @@ object MuseRelay {
      * 扫码配对一次完成：校验连接码全部字段后才写入，坏码不半写入、
      * 不冲掉已有配对。返回 是否成功 to 中文说明。调用方随后 sync 一次确认。
      */
-    fun applyPairing(store: Store, o: JSONObject): Pair<Boolean, String> {
+    fun applyPairing(store: Store, o: JSONObject): Pair<Boolean, String> =
+        false to "旧版 Muse 配对码已作废，不会升级为 OAuth 授权；请在设备空间配置 OAuth / MCP。"
+
+    /* Retired legacy parser retained only for reading historical formats; never used for authorization.
+    private fun applyPairingLegacyDisabled(store: Store, o: JSONObject): Pair<Boolean, String> {
         val kind = o.optString("kind")
         if (kind != "muse-connect" && kind != "muse-relay") {
             return false to "这不是 Muse 连接码"
@@ -416,6 +418,8 @@ object MuseRelay {
         }
         return null
     }
+    */
+
 
     /** 粘贴文字配对码连接：与扫码走同一校验写入，坏码不冲已有配对。 */
     fun applyPairingText(store: Store, raw: String): Pair<Boolean, String> {
