@@ -279,7 +279,7 @@ internal object GithubConnector {
         val expiresAt = Store.liteString(ctx, "github_oauth_access_expires_at", "")
             ?.toLongOrNull() ?: 0L
         // PAT / 旧版不带过期时间的 OAuth 凭据不触碰；新 OAuth token 提前 3 分钟续期。
-        if (expiresAt <= 0L || expiresAt > System.currentTimeMillis() + 180_000L)
+        if (expiresAt <= 0L || expiresAt > System.currentTimeMillis() + 30L * 60L * 1000L)
             return current
         return refreshOAuthTokenIfNeeded(ctx, current).ifBlank { current }
     }
@@ -292,7 +292,7 @@ internal object GithubConnector {
     ): String {
         val expiresAt = Store.liteString(ctx, "github_oauth_access_expires_at", "")
             ?.toLongOrNull() ?: return currentToken
-        if (!force && expiresAt > System.currentTimeMillis() + 180_000L) return currentToken
+        if (!force && expiresAt > System.currentTimeMillis() + 30L * 60L * 1000L) return currentToken
         val retryAfter = Store.liteString(ctx, "github_oauth_refresh_retry_after", "")
             ?.toLongOrNull() ?: 0L
         if (retryAfter > System.currentTimeMillis()) return currentToken
