@@ -28,6 +28,7 @@ import com.xlm.aperiolite.BuildConfig
 import com.xlm.aperiolite.core.AppExecutors
 import com.xlm.aperiolite.data.Store
 import com.xlm.aperiolite.tools.GithubConnector
+import com.xlm.aperiolite.tools.ConnectorMaintenanceWorker
 import com.xlm.aperiolite.tools.GithubOAuthDeviceFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import com.xlm.aperiolite.tools.GmailAuthorizationActivity
