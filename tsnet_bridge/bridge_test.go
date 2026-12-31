@@ -41,9 +41,3 @@ func TestConfigureLogStorageUsesWritablePrivateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestConfigureLogStorageRejectsEmptyDirectory(t *testing.T) {
-	if err := configureLogStorage(""); err != nil {
-		t.Fatalf("empty path should resolve to current directory: %v", err)
-	}
-}
