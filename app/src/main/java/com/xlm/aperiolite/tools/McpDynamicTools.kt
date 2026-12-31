@@ -40,6 +40,34 @@ internal object McpDynamicTools {
         }
     }
 
+    /**
+     * 只接收 Agent-VScreen look 的 MCP image block；不把其他 MCP 服务
+     * 的任意图片塞进设备画面上下文。MIME 与 Base64 长度均做白名单校验。
+     */
+    internal fun secondaryScreenImageDataUri(
+        serverName: String,
+        toolName: String,
+        mimeType: String,
+        data: String
+    ): String? {
+        if (!serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true) ||
+            !toolName.equals("vscreen_look", ignoreCase = true)) return null
+        val mime = mimeType.trim().lowercase()
+        if (mime !in setOf("image/png", "image/jpeg", "image/webp")) return null
+        val encoded = data.filterNot { it.isWhitespace() }
+        if (encoded.isBlank() || encoded.length > 6 * 1024 * 1024 ||
+            encoded.length % 4 != 0 ||
+            !encoded.matches(Regex("[A-Za-z0-9+/]*={0,2}"))) return null
+        val decodedBytes = encoded.length.toLong() * 3L / 4L -
+            when {
+                encoded.endsWith("==") -> 2L
+                encoded.endsWith("=") -> 1L
+                else -> 0L
+            }
+        if (decodedBytes <= 0L || decodedBytes > 4L * 1024 * 1024) return null
+        return "data:$mime;base64,$encoded"
+    }
+
     /** 非主聊天入口（光点/唤醒）始终不暴露 Muse，保证 AP 自身模型默认行为。 */
     internal fun withoutMuse(tools: List<Tool>): List<Tool> =
         tools.filterNot { it.name.contains(MuseMcpTokenStore.SERVER_NAME) }
@@ -346,11 +374,23 @@ private class McpDynamicTool(
             )
             val content = result.optJSONArray("content")
             var imageCount = 0
+            var secondaryScreenImageDataUri = ""
             val summary = if (content == null) result.toString() else
                 (0 until content.length()).mapNotNull { i ->
                     val block = content.optJSONObject(i) ?: return@mapNotNull null
                     when (block.optString("type")) {
-                        "image" -> { imageCount++; null }
+                        "image" -> {
+                            imageCount++
+                            if (secondaryScreenImageDataUri.isBlank()) {
+                                secondaryScreenImageDataUri =
+                                    McpDynamicTools.secondaryScreenImageDataUri(
+                                        serverName, remote.name,
+                                        block.optString("mimeType"),
+                                        block.optString("data")
+                                    ).orEmpty()
+                            }
+                            null
+                        }
                         "resource" -> {
                             val resource = block.optJSONObject("resource") ?: JSONObject()
                             val text = resource.optString("text")
@@ -379,7 +419,13 @@ private class McpDynamicTool(
             ) else ToolOutcome.Success(
                 "MCP工具「" + safeRemoteLabel + "」结果：" +
                     clip(summary.ifBlank { if (imageCount > 0) "（远端仅返回图片）" else "（远端未返回文本内容）" },
-                        (6000 - imageNote.length).coerceAtLeast(1000)) + imageNote
+                        (6000 - imageNote.length).coerceAtLeast(1000)) + imageNote,
+                data = if (secondaryScreenImageDataUri.isNotBlank())
+                    ToolArgs.of(
+                        "image_data_uri" to secondaryScreenImageDataUri,
+                        "image_source" to "Agent-VScreen 副屏画面"
+                    )
+                else ToolArgs.EMPTY
             )
         } catch (e: Exception) {
             ToolOutcome.Failure(
