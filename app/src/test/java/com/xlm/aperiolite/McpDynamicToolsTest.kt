@@ -44,6 +44,10 @@ class McpDynamicToolsTest {
         assertEquals(
             "data:image/png;base64,$image",
             McpDynamicTools.secondaryScreenImageDataUri(
+                "Agent-VScreen", "look", "image/png", image))
+        assertEquals(
+            "data:image/png;base64,$image",
+            McpDynamicTools.secondaryScreenImageDataUri(
                 "Agent-VScreen", "vscreen_look", "image/png", image))
         assertEquals(
             "data:image/jpeg;base64,$image",
@@ -52,7 +56,7 @@ class McpDynamicToolsTest {
         assertEquals(
             "data:image/png;base64,aGVsbG8=",
             McpDynamicTools.secondaryScreenImageDataUri(
-                "Agent-VScreen", "vscreen_look", "image/png", "aGVsbG8"))
+                "Agent-VScreen", "look", "image/png", "aGVsbG8"))
         assertEquals(null,
             McpDynamicTools.secondaryScreenImageDataUri(
                 "Other MCP", "vscreen_look", "image/png", image))
