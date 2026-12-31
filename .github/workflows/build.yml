@@ -68,7 +68,11 @@ jobs:
    # Exercise the Android-private log-directory fallback before generating the AAR.
    - name: Test embedded tsnet bridge
      working-directory: tsnet_bridge
-     run: go test ./...
+     run: |
+      # Match the AAR build's dependency-resolution step so a clean CI checkout
+      # creates the module checksums before compiling the bridge tests.
+      go mod tidy
+      go test ./...
    - name: Build embedded Tailscale tsnet AAR
      run: bash tools/build_tsnet_aar.sh
    - uses: actions/upload-artifact@v4
