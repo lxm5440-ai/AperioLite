@@ -5261,6 +5261,33 @@ class MainActivity : ComponentActivity() {
                             toolsOverride ?: tools,
                             text
                         )
+                    // look 返回副屏图像后，优先使用明确支持视觉的路由模型；
+                    // 若路由模型不支持视觉，则解析已配置的 VISION 角色，
+                    // 不把副屏截图交给纯文本模型后假装看过。
+                    val routeCanSeeLoopImage = route?.chat?.let { resolved ->
+                        resolved.profile.caps.vision == ModelCapabilities.YES ||
+                            (resolved.profile.caps.vision != ModelCapabilities.NO &&
+                                com.xlm.aperiolite.data.ModelRoles
+                                    .looksVision(resolved.profile.model))
+                    } == true
+                    val loopVisionChatProfile =
+                        if (loopVisionDataUri.isBlank()) null
+                        else if (routeCanSeeLoopImage) route?.chat
+                        else visionProfile ?: runCatching {
+                            val candidate = store.resolveModelRole(
+                                ModelRole.VISION).candidate
+                            val profile = candidate?.let { c ->
+                                store.profiles().firstOrNull {
+                                    it.id == c.id
+                                }
+                            }
+                            profile?.let { AutoToolRouter.Resolved(it) }
+                        }.getOrNull()
+                    val effectiveChatProfile =
+                        if (loopVisionDataUri.isNotBlank())
+                            loopVisionChatProfile ?: route?.chat
+                                ?: fastProfile
+                        else route?.chat ?: visionProfile ?: fastProfile
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
@@ -5297,8 +5324,7 @@ class MainActivity : ComponentActivity() {
                         // 照常带工具（看图与工具不再互斥，
                         // 纯聊天模型由 streamChat 按能力事实
                         // 不带、loop 经选工具模型再选）
-                        chatProfile = route?.chat ?: visionProfile
-                            ?: fastProfile,
+                        chatProfile = effectiveChatProfile,
                         toolPolicyOverride = policyOverride,
                         hasToolObservation = hasToolObservation ||
                             fallbackText.isNotEmpty(),
