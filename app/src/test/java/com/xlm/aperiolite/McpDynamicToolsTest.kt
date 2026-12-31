@@ -39,6 +39,30 @@ class McpDynamicToolsTest {
         assertEquals(listOf(ap), McpDynamicTools.withoutMuse(listOf(ap, muse)))
     }
 
+    @Test fun onlyAgentVScreenLookImagesBecomeSecondaryScreenVisionInput() {
+        val image = "aGVsbG8="
+        assertEquals(
+            "data:image/png;base64,$image",
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "Agent-VScreen", "vscreen_look", "image/png", image))
+        assertEquals(
+            "data:image/jpeg;base64,$image",
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "agent-vscreen", "VSCREEN_LOOK", "image/jpeg", image))
+        assertEquals(null,
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "Other MCP", "vscreen_look", "image/png", image))
+        assertEquals(null,
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "Agent-VScreen", "vscreen_act", "image/png", image))
+        assertEquals(null,
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "Agent-VScreen", "vscreen_look", "text/plain", image))
+        assertEquals(null,
+            McpDynamicTools.secondaryScreenImageDataUri(
+                "Agent-VScreen", "vscreen_look", "image/png", "not-base64!"))
+    }
+
     @Test fun generatedToolNamesAreStableNamespacedAndBounded() {
         val first = McpDynamicTools.toolNameFor("Work Server", "search/issues")
         assertEquals(first, McpDynamicTools.toolNameFor("Work Server", "search/issues"))
