@@ -5236,8 +5236,13 @@ class MainActivity : ComponentActivity() {
                 fun updateLoopVisionImage(outcome: ToolQueueOutcome) {
                     // 普通工具结果不清除最近一次副屏截图；新 look 无图/失败
                     // 时必须清除旧图，避免把过期画面冒充当前副屏状态。
-                    val containsLook = outcome.results.any {
-                        it.first.contains("vscreen_look", ignoreCase = true)
+                    val containsLook = outcome.results.any { result ->
+                        val label = result.first.trim()
+                        label.contains("Agent-VScreen", ignoreCase = true) &&
+                            label.substringAfterLast("·").trim().let {
+                                it.equals("look", ignoreCase = true) ||
+                                    it.equals("vscreen_look", ignoreCase = true)
+                            }
                     }
                     if (containsLook) {
                         loopVisionDataUri = outcome.typedResults
