@@ -411,7 +411,7 @@ private class McpDynamicTool(
                 else s.take(max * 6 / 10) + "\n…（中间省略）…\n" + s.takeLast(max * 4 / 10 - 12)
             val imageNote = when {
                 secondaryScreenImageDataUri.isNotBlank() ->
-                    "\n（已将 Agent-VScreen 副屏截图附给视觉模型，必须按这张副屏图核对；不要用主屏画面替代）"
+                    "\n（Agent-VScreen 副屏截图已附入下一轮视觉输入；必须使用支持看图的模型核对，不得用主屏画面替代）"
                 imageCount > 0 ->
                     "\n（远端返回 $imageCount 张图片，但不是可安全识别的副屏 look 图；本轮仅能依据文字结果判断）"
                 else -> ""
