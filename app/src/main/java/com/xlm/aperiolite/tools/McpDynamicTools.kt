@@ -54,10 +54,17 @@ internal object McpDynamicTools {
             !toolName.equals("vscreen_look", ignoreCase = true)) return null
         val mime = mimeType.trim().lowercase()
         if (mime !in setOf("image/png", "image/jpeg", "image/webp")) return null
-        val encoded = data.filterNot { it.isWhitespace() }
-        if (encoded.isBlank() || encoded.length > 6 * 1024 * 1024 ||
-            encoded.length % 4 != 0 ||
-            !encoded.matches(Regex("[A-Za-z0-9+/]*={0,2}"))) return null
+        val compact = data.filterNot { it.isWhitespace() }
+        if (compact.isBlank() || compact.length > 6 * 1024 * 1024 ||
+            compact.length % 4 == 1 ||
+            !compact.matches(Regex("[A-Za-z0-9+/]*={0,2}"))) return null
+        // Some MCP servers omit Base64 padding; normalize it before building
+        // the data URI instead of rejecting an otherwise valid image block.
+        val encoded = compact + when (compact.length % 4) {
+            2 -> "=="
+            3 -> "="
+            else -> ""
+        }
         val decodedBytes = encoded.length.toLong() * 3L / 4L -
             when {
                 encoded.endsWith("==") -> 2L
