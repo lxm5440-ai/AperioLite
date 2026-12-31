@@ -5233,6 +5233,21 @@ class MainActivity : ComponentActivity() {
                 // 仅保存最近一批 Agent-VScreen look 返回的副屏图像；
                 // 随下一轮工具结果更新，不读取或替代 Android 主屏截图。
                 var loopVisionDataUri = ""
+                fun updateLoopVisionImage(outcome: ToolQueueOutcome) {
+                    // 普通工具结果不清除最近一次副屏截图；新 look 无图/失败
+                    // 时必须清除旧图，避免把过期画面冒充当前副屏状态。
+                    val containsLook = outcome.results.any {
+                        it.first.contains("vscreen_look", ignoreCase = true)
+                    }
+                    if (containsLook) {
+                        loopVisionDataUri = outcome.typedResults
+                            .asReversed()
+                            .firstNotNullOfOrNull { typed ->
+                                (typed as? com.xlm.aperiolite.tools.ToolOutcome.Success)
+                                    ?.data?.text("image_data_uri")
+                            }.orEmpty()
+                    }
+                }
                 val loopHistoryBase = msgs.dropLast(1)
                 // startChat 在本地闭包中组装提示；这里独立构造任务语境，
                 // 不引用 streamChat 内部的局部变量，避免 Kotlin 作用域编译失败。
@@ -5633,12 +5648,7 @@ class MainActivity : ComponentActivity() {
                                 workId, text, fromVoice,
                                 epoch = sendEpoch,
                                 onOutcome = { outcome ->
-                                    loopVisionDataUri = outcome.typedResults
-                                        .asReversed()
-                                        .firstNotNullOfOrNull { typed ->
-                                            (typed as? com.xlm.aperiolite.tools.ToolOutcome.Success)
-                                                ?.data?.text("image_data_uri")
-                                        }.orEmpty()
+                                    updateLoopVisionImage(outcome)
                                     val plan = planToolLoopNext(
                                         outcome, ++loopRound,
                                         listOf(
@@ -5672,12 +5682,7 @@ class MainActivity : ComponentActivity() {
                         fromVoice, epoch = sendEpoch,
                         round = maxOf(loopRound + 1, 1),
                         onOutcome = { outcome ->
-                            loopVisionDataUri = outcome.typedResults
-                                .asReversed()
-                                .firstNotNullOfOrNull { typed ->
-                                    (typed as? com.xlm.aperiolite.tools.ToolOutcome.Success)
-                                        ?.data?.text("image_data_uri")
-                                }.orEmpty()
+                            updateLoopVisionImage(outcome)
                             val plan = planToolLoopNext(
                                 outcome, ++loopRound,
                                 fallbackObservation,
@@ -5758,7 +5763,8 @@ class MainActivity : ComponentActivity() {
                         lastLoopObs = observation0
                         val chatPure = route != null &&
                             route.chat.profile.caps.tools ==
-                                ModelCapabilities.NO
+                                ModelCapabilities.NO &&
+                            loopVisionDataUri.isBlank()
                         // 本轮成功只读摘工具（逐件记账，
                         // 混合批也摘成功只读；只摘下一轮）：
                         // 查到了就别原样重查，失败不摘，
