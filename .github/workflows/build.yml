@@ -65,6 +65,7 @@ jobs:
       sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
       echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+   # Exercise the Android-private log-directory fallback before generating the AAR.
    - name: Test embedded tsnet bridge
      working-directory: tsnet_bridge
      run: go test ./...
