@@ -1597,7 +1597,7 @@ internal object McpClient {
                 // 再加 MCP JSON、中文文字和 structuredContent，tools/call 预留 6MB。
                 // 握手/工具目录仍用 4MB，避免无必要地扩大普通响应上限。
                 val responseLimit = if (method == "tools/call")
-                    6 * 1024 * 1024 else 4 * 1024 * 1024
+                    6L * 1024 * 1024 else 4L * 1024 * 1024
                 val raw = SharedHttp.limitedTruncate(r, responseLimit)
                 if (!r.isSuccessful) throw IllegalStateException(
                     "MCP服务器返回 HTTP " + r.code + "：" +
