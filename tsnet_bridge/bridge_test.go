@@ -6,32 +6,22 @@ import (
 	"testing"
 )
 
-func TestConfigureLogStorageUsesWritablePrivateDirectory(t *testing.T) {
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "tsnet-state")
-	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"} {
-		t.Setenv(key, "")
+func TestPrepareLogStorageCreatesWritablePrivateDirectory(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "tsnet-state")
+	logDir, err := prepareLogStorage(stateDir)
+	if err != nil {
+		t.Fatalf("prepareLogStorage() error = %v", err)
 	}
-	if err := configureLogStorage(stateDir); err != nil {
-		t.Fatalf("configureLogStorage() error = %v", err)
-	}
-	wantState, err := filepath.Abs(stateDir)
+	want, err := filepath.Abs(filepath.Join(stateDir, "logs"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLogs := filepath.Join(wantState, "logs")
-	if got := os.Getenv("HOME"); got != wantState {
-		t.Errorf("HOME = %q, want %q", got, wantState)
+	if logDir != want {
+		t.Fatalf("logDir = %q, want %q", logDir, want)
 	}
-	if got := os.Getenv("XDG_CACHE_HOME"); got != wantLogs {
-		t.Errorf("XDG_CACHE_HOME = %q, want %q", got, wantLogs)
-	}
-	if got := os.Getenv("TMPDIR"); got != wantLogs {
-		t.Errorf("TMPDIR = %q, want %q", got, wantLogs)
-	}
-	probe, err := os.CreateTemp(os.Getenv("TMPDIR"), "tsnet-test-*")
+	probe, err := os.CreateTemp(logDir, "test-*")
 	if err != nil {
-		t.Fatalf("temporary-file fallback is not writable: %v", err)
+		t.Fatalf("log directory is not writable: %v", err)
 	}
 	name := probe.Name()
 	if err := probe.Close(); err != nil {
@@ -39,5 +29,38 @@ func TestConfigureLogStorageUsesWritablePrivateDirectory(t *testing.T) {
 	}
 	if err := os.Remove(name); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWithLogStorageEnvRestoresProcessEnvironment(t *testing.T) {
+	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"} {
+		t.Setenv(key, "original-"+key)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	logDir := filepath.Join(stateDir, "logs")
+	called := false
+	err := withLogStorageEnv(stateDir, logDir, func() error {
+		called = true
+		if got := os.Getenv("HOME"); got != stateDir {
+			t.Errorf("HOME = %q, want %q", got, stateDir)
+		}
+		if got := os.Getenv("XDG_CACHE_HOME"); got != logDir {
+			t.Errorf("XDG_CACHE_HOME = %q, want %q", got, logDir)
+		}
+		if got := os.Getenv("TMPDIR"); got != logDir {
+			t.Errorf("TMPDIR = %q, want %q", got, logDir)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("withLogStorageEnv() error = %v", err)
+	}
+	if !called {
+		t.Fatal("startup callback was not called")
+	}
+	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"} {
+		if got, want := os.Getenv(key), "original-"+key; got != want {
+			t.Errorf("%s after callback = %q, want %q", key, got, want)
+		}
 	}
 }
