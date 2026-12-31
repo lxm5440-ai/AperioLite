@@ -5287,8 +5287,16 @@ class MainActivity : ComponentActivity() {
                     val routeCanSeeLoopImage = route?.chat?.let { resolved ->
                         resolved.profile.caps.vision == ModelCapabilities.YES ||
                             (resolved.profile.caps.vision != ModelCapabilities.NO &&
-                                com.xlm.aperiolite.data.ModelRoles
-                                    .looksVision(resolved.profile.model))
+                                com.xlm.aperiolite.data.ModelRoles.looksVision(
+                                    com.xlm.aperiolite.data.RoleCandidate(
+                                        resolved.profile.id,
+                                        resolved.profile.name,
+                                        resolved.profile.baseUrl,
+                                        resolved.profile.model,
+                                        store.profileHasKey(resolved.profile.id),
+                                        visionState = resolved.profile.caps.vision
+                                    )
+                                ))
                     } == true
                     val loopVisionChatProfile =
                         if (loopVisionDataUri.isBlank()) null
