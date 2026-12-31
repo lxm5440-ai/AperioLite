@@ -5290,6 +5290,8 @@ class MainActivity : ComponentActivity() {
                     streamChat(store, effTools, msgs, heavy = isWork,
                         toolLedgerHistory = loopLedgerHistory,
                         imageDataUri = loopVisionDataUri.ifBlank { imageData },
+                        // 副屏图像只来自 Agent-VScreen look 的 MCP 返回，
+                        // 明确标注来源，避免模型误当作手机主屏。
                         // 看图改走的配置只发这一轮，不切换当前
                         // 配置；附图/visionProfile/自动路由都
                         // 照常带工具（看图与工具不再互斥，
@@ -5303,6 +5305,10 @@ class MainActivity : ComponentActivity() {
                         contextHint = listOf(
                             nextMergeHint.also { nextMergeHint = "" },
                             if (fromVoice) HeardText.MODEL_HINT else "",
+                            if (loopVisionDataUri.isNotBlank())
+                                "以下附图来自 Agent-VScreen 副屏 look 工具，不是手机主屏截图；" +
+                                    "只根据这张副屏图判断副屏状态，不得引用主屏画面替代。"
+                            else "",
                             CapabilityScanner.summaryForModel(capabilities,
                                 // 能力摘要与真带工具口径一致：
                                 // 附图/路由也带（纯聊天配置除外）
