@@ -37,10 +37,14 @@ func TestWithLogStorageEnvRestoresProcessEnvironment(t *testing.T) {
 	// the current TMPDIR and would otherwise try to create under a fake path.
 	originalTempRoot := t.TempDir()
 	stateDir := filepath.Join(originalTempRoot, "state")
-	for _, key := range []string{"HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, "original-"+key)
+	originalValues := map[string]string{
+		"HOME": "original-HOME",
+		"XDG_CACHE_HOME": "original-XDG_CACHE_HOME",
+		"TMPDIR": originalTempRoot,
 	}
-	t.Setenv("TMPDIR", originalTempRoot)
+	for key, value := range originalValues {
+		t.Setenv(key, value)
+	}
 	logDir := filepath.Join(stateDir, "logs")
 	called := false
 	err := withLogStorageEnv(stateDir, logDir, func() error {
@@ -62,8 +66,8 @@ func TestWithLogStorageEnvRestoresProcessEnvironment(t *testing.T) {
 	if !called {
 		t.Fatal("startup callback was not called")
 	}
-	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"} {
-		if got, want := os.Getenv(key), "original-"+key; got != want {
+	for key, want := range originalValues {
+		if got := os.Getenv(key); got != want {
 			t.Errorf("%s after callback = %q, want %q", key, got, want)
 		}
 	}
