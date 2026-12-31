@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -53,8 +55,16 @@ func startInternal(localPort int, hostname string, stateDir string) StartResult 
 	if strings.TrimSpace(hostname) == "" {
 		hostname = "aperio-mcp"
 	}
-	if strings.TrimSpace(stateDir) == "" {
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
 		return StartResult{Ok: false, Error: "stateDir is required"}
+	}
+	// Android processes do not necessarily have a usable HOME, XDG cache, or
+	// /tmp. Tailscale's logpolicy falls back to os.MkdirTemp and panics when
+	// none of those locations is writable. Give it app-private writable paths
+	// before tsnet.Server.Start initializes logpolicy.
+	if err := configureLogStorage(stateDir); err != nil {
+		return StartResult{Ok: false, Error: fmt.Sprintf("prepare tsnet log storage: %v", err)}
 	}
 
 	// Ensure any previous instance is torn down cleanly before starting a new one.
@@ -199,4 +209,52 @@ func Stop() {
 	if s != nil {
 		_ = s.Close()
 	}
+}
+
+
+// configureLogStorage gives Tailscale logpolicy and Go's temporary-file
+// fallback explicit writable locations inside the app's private data area.
+func configureLogStorage(stateDir string) error {
+	absStateDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return fmt.Errorf("resolve state directory: %w", err)
+	}
+	logDir := filepath.Join(absStateDir, "logs")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		return fmt.Errorf("create log directory %q: %w", logDir, err)
+	}
+	if err := os.Chmod(logDir, 0700); err != nil {
+		return fmt.Errorf("secure log directory %q: %w", logDir, err)
+	}
+	// Probe actual create/write/remove access before entering Tailscale code.
+	probe, err := os.CreateTemp(logDir, ".write-check-*")
+	if err != nil {
+		return fmt.Errorf("log directory is not writable: %w", err)
+	}
+	probeName := probe.Name()
+	if _, err := probe.Write([]byte("ok")); err != nil {
+		_ = probe.Close()
+		_ = os.Remove(probeName)
+		return fmt.Errorf("write log directory probe: %w", err)
+	}
+	if err := probe.Close(); err != nil {
+		_ = os.Remove(probeName)
+		return fmt.Errorf("close log directory probe: %w", err)
+	}
+	if err := os.Remove(probeName); err != nil {
+		return fmt.Errorf("remove log directory probe: %w", err)
+	}
+	// Set all locations consulted by Go/Tailscale. These are process-wide,
+	// intentionally pinned to this app-private directory for this singleton
+	// embedded tsnet node.
+	for key, value := range map[string]string{
+		"HOME": absStateDir,
+		"XDG_CACHE_HOME": logDir,
+		"TMPDIR": logDir,
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("set %s: %w", key, err)
+		}
+	}
+	return nil
 }
