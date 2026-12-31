@@ -209,35 +209,46 @@ func Stop() {
 // tsnet initializes logpolicy. Restoring the process environment immediately
 // afterwards avoids leaking Go-specific path overrides into the Android app.
 func startTsnetWithLogStorage(s *tsnet.Server, stateDir string) error {
+	logDir, err := prepareLogStorage(stateDir)
+	if err != nil {
+		return err
+	}
+	return withLogStorageEnv(stateDir, logDir, s.Start)
+}
+
+func prepareLogStorage(stateDir string) (string, error) {
 	absStateDir, err := filepath.Abs(stateDir)
 	if err != nil {
-		return fmt.Errorf("resolve state directory: %w", err)
+		return "", fmt.Errorf("resolve state directory: %w", err)
 	}
 	logDir := filepath.Join(absStateDir, "logs")
 	if err := os.MkdirAll(logDir, 0700); err != nil {
-		return fmt.Errorf("create log directory %q: %w", logDir, err)
+		return "", fmt.Errorf("create log directory %q: %w", logDir, err)
 	}
 	if err := os.Chmod(logDir, 0700); err != nil {
-		return fmt.Errorf("secure log directory %q: %w", logDir, err)
+		return "", fmt.Errorf("secure log directory %q: %w", logDir, err)
 	}
 	probe, err := os.CreateTemp(logDir, ".write-check-*")
 	if err != nil {
-		return fmt.Errorf("log directory is not writable: %w", err)
+		return "", fmt.Errorf("log directory is not writable: %w", err)
 	}
 	probeName := probe.Name()
 	if _, err := probe.Write([]byte("ok")); err != nil {
 		_ = probe.Close()
 		_ = os.Remove(probeName)
-		return fmt.Errorf("write log directory probe: %w", err)
+		return "", fmt.Errorf("write log directory probe: %w", err)
 	}
 	if err := probe.Close(); err != nil {
 		_ = os.Remove(probeName)
-		return fmt.Errorf("close log directory probe: %w", err)
+		return "", fmt.Errorf("close log directory probe: %w", err)
 	}
 	if err := os.Remove(probeName); err != nil {
-		return fmt.Errorf("remove log directory probe: %w", err)
+		return "", fmt.Errorf("remove log directory probe: %w", err)
 	}
+	return logDir, nil
+}
 
+func withLogStorageEnv(stateDir, logDir string, start func() error) error {
 	keys := []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"}
 	previous := make(map[string]string, len(keys))
 	present := make(map[string]bool, len(keys))
@@ -254,7 +265,7 @@ func startTsnetWithLogStorage(s *tsnet.Server, stateDir string) error {
 		}
 	}
 	for key, value := range map[string]string{
-		"HOME": absStateDir,
+		"HOME": stateDir,
 		"XDG_CACHE_HOME": logDir,
 		"TMPDIR": logDir,
 	} {
@@ -264,5 +275,5 @@ func startTsnetWithLogStorage(s *tsnet.Server, stateDir string) error {
 		}
 	}
 	defer restore()
-	return s.Start()
+	return start()
 }
