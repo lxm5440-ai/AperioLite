@@ -5285,9 +5285,21 @@ class MainActivity : ComponentActivity() {
                         }.getOrNull()
                     val effectiveChatProfile =
                         if (loopVisionDataUri.isNotBlank())
-                            loopVisionChatProfile ?: route?.chat
-                                ?: fastProfile
+                            loopVisionChatProfile
                         else route?.chat ?: visionProfile ?: fastProfile
+                    if (loopVisionDataUri.isNotBlank() &&
+                        effectiveChatProfile == null) {
+                        clearStreaming()
+                        busy = false
+                        activity = "副屏画面暂时无法核对"
+                        val note = "已从 Agent-VScreen 收到副屏截图，但当前没有可用的视觉模型配置，" +
+                            "因此无法核对画面；没有读取或用手机主屏截图代替。"
+                        msgs = msgs + assistantMsg(note,
+                            "副屏截图已收到，缺少视觉模型")
+                        store.saveHistory(msgs)
+                        syncWorkPageById(workId)
+                        return
+                    }
                     // 路由/工具汇总期间恢复过：旧任务不再发模型，
                     // 旧回复/旧汇总丢弃明说
                     if (discardStaleReply(sendEpoch, "旧回复")) {
