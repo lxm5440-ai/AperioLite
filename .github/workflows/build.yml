@@ -94,7 +94,30 @@ jobs:
      run: python3 tools/check_pc_protocol.py
    - name: Run AP stability gate
      run: python3 tools/check_stability.py
-   - run: gradle :app:testDebugUnitTest --stacktrace
+   - name: Run unit tests (retry transient Maven Central throttling)
+     run: |
+      set +e
+      for attempt in 1 2 3; do
+       log="$RUNNER_TEMP/unit-tests-$attempt.log"
+       echo "Unit test attempt $attempt/3"
+       gradle :app:testDebugUnitTest --stacktrace > "$log" 2>&1
+       status=$?
+       cat "$log"
+       if [ "$status" -eq 0 ]; then
+        exit 0
+       fi
+       # Only retry transient repository/network failures. Real compile,
+       # assertion, and test failures must fail immediately.
+       if ! grep -Eqi 'status code (429|5[0-9][0-9])|Too Many Requests|Read timed out|Connection reset|Temporary failure in name resolution|Could not GET' "$log"; then
+        exit "$status"
+       fi
+       if [ "$attempt" -lt 3 ]; then
+        delay=$((attempt * 30))
+        echo "Transient dependency download failure; retrying in $delay seconds."
+        sleep "$delay"
+       fi
+      done
+      exit 1
    # lint 存量问题先报告不挡构建，清零后再去掉 continue-on-error
    - run: gradle :app:lintDebug --stacktrace
      continue-on-error: true
