@@ -5230,6 +5230,9 @@ class MainActivity : ComponentActivity() {
                 resetToolLoopLedger(ToolLoopEntry.MAIN)
                 var loopLedgerHistory:
                     List<Pair<String, String>> = emptyList()
+                // 仅保存最近一批 Agent-VScreen look 返回的副屏图像；
+                // 随下一轮工具结果更新，不读取或替代 Android 主屏截图。
+                var loopVisionDataUri = ""
                 val loopHistoryBase = msgs.dropLast(1)
                 // startChat 在本地闭包中组装提示；这里独立构造任务语境，
                 // 不引用 streamChat 内部的局部变量，避免 Kotlin 作用域编译失败。
@@ -5286,7 +5289,7 @@ class MainActivity : ComponentActivity() {
                         "，等待模型第一个字…")
                     streamChat(store, effTools, msgs, heavy = isWork,
                         toolLedgerHistory = loopLedgerHistory,
-                        imageDataUri = imageData,
+                        imageDataUri = loopVisionDataUri.ifBlank { imageData },
                         // 看图改走的配置只发这一轮，不切换当前
                         // 配置；附图/visionProfile/自动路由都
                         // 照常带工具（看图与工具不再互斥，
@@ -5586,6 +5589,12 @@ class MainActivity : ComponentActivity() {
                                 workId, text, fromVoice,
                                 epoch = sendEpoch,
                                 onOutcome = { outcome ->
+                                    loopVisionDataUri = outcome.typedResults
+                                        .asReversed()
+                                        .firstNotNullOfOrNull { typed ->
+                                            (typed as? com.xlm.aperiolite.tools.ToolOutcome.Success)
+                                                ?.data?.text("image_data_uri")
+                                        }.orEmpty()
                                     val plan = planToolLoopNext(
                                         outcome, ++loopRound,
                                         listOf(
@@ -5619,6 +5628,12 @@ class MainActivity : ComponentActivity() {
                         fromVoice, epoch = sendEpoch,
                         round = maxOf(loopRound + 1, 1),
                         onOutcome = { outcome ->
+                            loopVisionDataUri = outcome.typedResults
+                                .asReversed()
+                                .firstNotNullOfOrNull { typed ->
+                                    (typed as? com.xlm.aperiolite.tools.ToolOutcome.Success)
+                                        ?.data?.text("image_data_uri")
+                                }.orEmpty()
                             val plan = planToolLoopNext(
                                 outcome, ++loopRound,
                                 fallbackObservation,
