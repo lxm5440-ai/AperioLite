@@ -1593,8 +1593,12 @@ internal object McpClient {
         try {
             call.execute().use { r ->
                 val newSession = r.header("Mcp-Session-Id") ?: sessionId
-                // 预留 4MB 上限，避免副屏 MCP 内联 JPEG Base64 + 中文文本 + structuredContent 超过 2MB 被截断
-                val raw = SharedHttp.limitedTruncate(r, 4 * 1024 * 1024)
+                // 副屏 look 的 JPEG 以内联 Base64 返回；3MB 图片预算编码后约 4MB，
+                // 再加 MCP JSON、中文文字和 structuredContent，tools/call 预留 6MB。
+                // 握手/工具目录仍用 4MB，避免无必要地扩大普通响应上限。
+                val responseLimit = if (method == "tools/call")
+                    6 * 1024 * 1024 else 4 * 1024 * 1024
+                val raw = SharedHttp.limitedTruncate(r, responseLimit)
                 if (!r.isSuccessful) throw IllegalStateException(
                     "MCP服务器返回 HTTP " + r.code + "：" +
                         LogRedact.redact(raw).take(200))
