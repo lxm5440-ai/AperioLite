@@ -33,10 +33,14 @@ func TestPrepareLogStorageCreatesWritablePrivateDirectory(t *testing.T) {
 }
 
 func TestWithLogStorageEnvRestoresProcessEnvironment(t *testing.T) {
-	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"} {
+	// Allocate temp paths before changing TMPDIR: testing.T.TempDir uses
+	// the current TMPDIR and would otherwise try to create under a fake path.
+	originalTempRoot := t.TempDir()
+	stateDir := filepath.Join(originalTempRoot, "state")
+	for _, key := range []string{"HOME", "XDG_CACHE_HOME"} {
 		t.Setenv(key, "original-"+key)
 	}
-	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("TMPDIR", originalTempRoot)
 	logDir := filepath.Join(stateDir, "logs")
 	called := false
 	err := withLogStorageEnv(stateDir, logDir, func() error {
