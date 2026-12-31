@@ -34,6 +34,7 @@ var (
 	srv      *tsnet.Server
 	httpSrv  *http.Server
 	listener net.Listener
+	logEnvMu sync.Mutex
 )
 
 // Start boots an embedded Tailscale node and exposes a public HTTPS Funnel endpoint
@@ -213,7 +214,7 @@ func startTsnetWithLogStorage(s *tsnet.Server, stateDir string) error {
 	if err != nil {
 		return err
 	}
-	return withLogStorageEnv(stateDir, logDir, s.Start)
+	return withLogStorageEnv(filepath.Dir(logDir), logDir, s.Start)
 }
 
 func prepareLogStorage(stateDir string) (string, error) {
@@ -249,6 +250,8 @@ func prepareLogStorage(stateDir string) (string, error) {
 }
 
 func withLogStorageEnv(stateDir, logDir string, start func() error) error {
+	logEnvMu.Lock()
+	defer logEnvMu.Unlock()
 	keys := []string{"HOME", "XDG_CACHE_HOME", "TMPDIR"}
 	previous := make(map[string]string, len(keys))
 	present := make(map[string]bool, len(keys))
