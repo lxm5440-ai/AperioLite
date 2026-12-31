@@ -306,10 +306,16 @@ private class McpDynamicTool(
             "」调用远程工具「" + safeRemoteLabel + "」。" +
             (if (serverName == MuseMcpTokenStore.SERVER_NAME) "仅当用户明确要求委派任务给 Muse 时才调用；普通聊天、常规消息发送和悬浮光点不得路由到 Muse。危险、付款、删除或外部写入操作必须经过 AP 确认。" else "") +
             remote.description.take(200) +
-            if (serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true))
-                " 副屏用法：连续步骤合并到一次 act 并用 until 核对结果；" +
-                    "超时或结果不明先看一眼画面，不要直接重做；任务完成后执行 done 释放副屏。"
-            else ""
+            if (serverName.equals(AgentVScreenIntegration.SERVER_NAME, ignoreCase = true)) {
+                if (remote.name.equals("vscreen_look", ignoreCase = true))
+                    " 副屏画面核对专用工具：需要查看/核对副屏当前画面时必须调用本工具（vscreen_look）；" +
+                        "严禁用 Android 主屏的 screen、screenshot、screen_elements 或其他主屏截图工具替代，" +
+                        "也不得根据主屏内容推断副屏状态。若本工具未发现、调用失败或没有返回可读画面，必须明确说明无法核对，不能报已验证。"
+                else
+                    " 副屏用法：核对副屏当前画面必须调用同服务器的 vscreen_look，绝不能读取主屏代替；" +
+                        "连续步骤合并到一次 act 并用 until 核对结果；超时或结果不明先 look，不要直接重做；" +
+                        "任务完成后执行 done 释放副屏。"
+            } else ""
     override val paramsSchema: String =
         McpDynamicTools.safeInputSchema(remote.inputSchemaJson)
     override val risk: Risk =
